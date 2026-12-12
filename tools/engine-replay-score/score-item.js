@@ -29,6 +29,7 @@ const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { layOver } = require('./merged-tests');
+const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
@@ -298,7 +299,7 @@ function silencesInARow(ends) {
   return k;
 }
 
-async function score({ item, root, scratch, proc, card, models, route, deps, signal }) {
+async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null }) {
   const n = item.name;
   const number = Number(n);
   const itemDir = path.join(scratch, 'items', `replay-${n}`);
@@ -453,15 +454,24 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     tokens: sumTokens(...buildBlocks, ...reviewBlocks), findings: doc, ...(held ? { held } : {}),
   };
   const judged = { ceilings, trips, testsLastTime };
+  // points: Build's tokens under the implement model's family, Review's under the read model's (summed when the same)
+  const tokensByKey = {};
+  for (const [blocks, m] of [[buildBlocks, models.implement.model], [reviewBlocks, models.read.model]]) {
+    const key = familyOf(m) || m;
+    const t = sumTokens(...blocks);
+    const into = tokensByKey[key] || (tokensByKey[key] = Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])));
+    for (const k of TOKEN_KINDS) into[k] += t[k];
+  }
+  const points = weights ? pointsOf(tokensByKey, weights) : null;
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   const mergedTests = final === null ? 'not laid over: Build left no change'
     : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv: ID_ENV });
   const { pass, failed } = passOf({ ...line, ...judged });
-  return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests };
+  return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests, points };
 }
 
 // -> { line } | { notRun }. Never throws.
-async function scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', deps = {}, signal }) {
+async function scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', deps = {}, signal, weights = null }) {
   const seams = {
     launchWorker: deps.launchWorker || worker.launchWorker,
     runTestCommand: deps.runTestCommand || worker.runTestCommand,
@@ -470,7 +480,7 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
     now: deps.now || (() => new Date()),
   };
   try {
-    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal });
+    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights });
     return { line: scrubDeep(line, scrub) };
   } catch (err) {
     const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;

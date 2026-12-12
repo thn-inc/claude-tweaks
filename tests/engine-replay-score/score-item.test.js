@@ -110,13 +110,13 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal } = {}) {
+async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles, diff };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
-    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps },
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps }, weights,
   });
   return { r, launcher, runner, scratch: dir, fx };
 }
@@ -132,7 +132,7 @@ test('AC1.1: a scored item gives the four fields', async () => {
   assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
   assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
   assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
-  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime', 'mergedTests']);
+  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime', 'mergedTests', 'points']);
   assert.strictEqual(line.route, 'small');
   assert.strictEqual(line.pass, true);
   assert.strictEqual(line.ceilings, 0);
@@ -452,7 +452,7 @@ test("Build's tries: a last try that ended with no valid card is held and scored
 const emptyLine = (held, builds, { ceilings = 0, trips = 0 } = {}) => ({
   item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
   tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
-  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false, mergedTests: 'not laid over: Build left no change',
+  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false, mergedTests: 'not laid over: Build left no change', points: null,
 });
 
 test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
@@ -1103,4 +1103,33 @@ test('a test renamed to a non-test path is removed; a file renamed to a test pat
   assert.deepStrictEqual(mergedTestPaths(rename('src/a.js', 'tests/a.test.js')), { write: ['tests/a.test.js'], remove: [], binary: false });
   assert.deepStrictEqual(mergedTestPaths(rename('tests/a.test.js', 'tests/b.test.js')), { write: ['tests/b.test.js'], remove: ['tests/a.test.js'], binary: false });
   assert.deepStrictEqual(mergedTestPaths(undefined), { write: [], remove: [], binary: false });
+});
+
+const WEIGHT = (input) => ({ input, output: 0, cacheWrite: 0, cacheRead: 0 });
+
+test('points weigh Build under the implement model and Review under the read model', async () => {
+  const models = { implement: { model: 'claude-sonnet-4-5', effort: 'medium' }, read: { model: 'claude-opus-4-5', effort: 'medium' } };
+  const fx = fixture();
+  const dir = scratchDir('replay-score-scratch-');
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: fx.base, mergedFiles: ['src/b.js'] };
+  const r = await scoreItem({
+    item, root: fx.root, scratch: dir, proc: PROC, card: CARD, models,
+    scrub: scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }),
+    deps: { launchWorker: fakeLauncher(), runTestCommand: fakeRunner(), now: NOW },
+    weights: { sonnet: WEIGHT(1e6), opus: WEIGHT(1e7) },
+  });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  // each worker reports input 10: Build 10 x 1 + Review 10 x 10
+  assert.ok(Math.abs(r.line.points - 110) < 1e-9, String(r.line.points));
+});
+
+test('AC12.2: points are null without weights', async () => {
+  const { r } = await score({ weights: null });
+  assert.strictEqual(r.line.points, null);
+});
+
+test('a family weights.json has no entry for adds no points', async () => {
+  const { r } = await score({ weights: { sonnet: WEIGHT(1e6) } });
+  // MODELS: implement 'sonnet' weighed (Build 10 input), read 'opus' has no entry
+  assert.strictEqual(r.line.points, 10);
 });
