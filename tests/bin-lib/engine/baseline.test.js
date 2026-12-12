@@ -1337,7 +1337,14 @@ test('AC8.1, AC8.2: with no root dep the file goes under the folder above tools/
   const io = w.io();
   io.deps.git = () => `${path.join(main, '.git')}\n`;
   io.deps.writeFile = (file, text) => { written.push(file); assert.ok(text.endsWith('\n')); };
-  assert.strictEqual(await run(['--size', 'medium', '--config-dir', w.config, '--engine-dir', w.engine], io.deps), 0, io.stderr);
+  // Run from another folder: under npm test the cwd is the checkout, so a cwd default would pass unnoticed there.
+  const cwd = process.cwd();
+  process.chdir(w.root);
+  try {
+    assert.strictEqual(await run(['--size', 'medium', '--config-dir', w.config, '--engine-dir', w.engine], io.deps), 0, io.stderr);
+  } finally {
+    process.chdir(cwd);
+  }
   assert.deepStrictEqual(written, [MEDIUM_FILE(path.join(__dirname, '..', '..', '..'))]);
 });
 
