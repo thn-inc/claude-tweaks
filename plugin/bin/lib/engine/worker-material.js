@@ -3,7 +3,7 @@
 // material's limits and its sections, and the setup-fault result a launch returns.
 //
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
-// array of strings and `{ read, text }` documents. A cut kind is cut to its last `limit` characters after a first line
+// array of strings and `{ read, text }` documents. A cut kind is cut to its last `limit` characters (an `order` keeps its first `limit`) after a first line
 // saying how much was cut (a `failing-output` that holds failure blocks is cut to those blocks first, then the tail);
 // any other kind over its limit refuses the visit before a worker starts.
 const files = require('./files');
@@ -55,7 +55,7 @@ function cutTail(kind, value, limit) {
 }
 
 // Whether a line is one the engine wrote when it cut a kind (the line above, or one of failing-output.js' banners), never a line of the material.
-const isBannerLine = (line) => /^\[[a-z-]+: the first \d+ characters are cut; the last \d+ follow\]$/.test(String(line).trim()) || /^\[order: the last \d+ characters are cut; the first \d+ follow\]$/.test(String(line).trim()) || isFailingBanner(line);
+const isBannerLine = (line) => /^\[(?:[a-z-]+: the first \d+ characters are cut; the last \d+ follow|order: the last \d+ characters are cut; the first \d+ follow)\]$/.test(String(line).trim()) || isFailingBanner(line);
 
 const renderItem = (item) => (item !== null && typeof item === 'object' && typeof item.read === 'string' ? `#### ${printable(item.read)}\n${textOf(item)}` : textOf(item));
 
