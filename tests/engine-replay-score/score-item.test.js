@@ -110,9 +110,9 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal } = {}) {
+async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
-  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles };
+  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles, diff };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
@@ -132,7 +132,7 @@ test('AC1.1: a scored item gives the four fields', async () => {
   assert.deepStrictEqual(line.filesBesideMerged, ['src/a.js']);
   assert.deepStrictEqual(line.tokens, { input: 20, output: 4, cacheWrite: 6, cacheRead: 8 });
   assert.strictEqual(line.findings.findings[0].where, 'src/a.js:2');
-  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime']);
+  assert.deepStrictEqual(Object.keys(line), ['item', 'testsFirstTime', 'filesChanged', 'filesBesideMerged', 'tokens', 'findings', 'route', 'pass', 'ceilings', 'trips', 'testsLastTime', 'mergedTests']);
   assert.strictEqual(line.route, 'small');
   assert.strictEqual(line.pass, true);
   assert.strictEqual(line.ceilings, 0);
@@ -452,7 +452,7 @@ test("Build's tries: a last try that ended with no valid card is held and scored
 const emptyLine = (held, builds, { ceilings = 0, trips = 0 } = {}) => ({
   item: '42', testsFirstTime: false, filesChanged: [], filesBesideMerged: [],
   tokens: { input: 10 * builds, output: 2 * builds, cacheWrite: 3 * builds, cacheRead: 4 * builds }, findings: null, held,
-  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false,
+  route: 'small', pass: false, failed: `held: ${held}`, ceilings, trips, testsLastTime: false, mergedTests: 'not laid over: Build left no change',
 });
 
 test("Build's tries: an end that left no change is scored, not run: nothing tested, no files, Build's tokens, no Review", async () => {
@@ -980,4 +980,104 @@ test('STATIONS: the small route replays; a station not in the table is named', (
   assert.strictEqual(unreplayable(['schedule', 'build', 'test', 'review', 'merge', 'accept']), null);
   assert.strictEqual(unreplayable(['schedule', 'plan', 'build']), 'plan');
   assert.ok(Object.isFrozen(STATIONS));
+});
+
+// ---- the merged change's own tests, laid over (mergedTests) ----
+const { mergedTestPaths } = require('../../tools/engine-replay-score/merged-tests');
+
+// A repository whose seed holds `files`; `change` edits it, and the merged diff is what git says that change is.
+function mergedFixture(files, change) {
+  const fx = fixture({ files });
+  gitIn(fx.root, 'branch', '-m', 'work');
+  change(fx.root);
+  gitIn(fx.root, 'add', '-A');
+  gitIn(fx.root, 'commit', '--quiet', '-m', 'merged');
+  const diff = execFileSync('git', ['diff', '-M', fx.base, 'HEAD'], { cwd: fx.root, env: gitEnv(fx.root), encoding: 'utf8' });
+  return { fx, diff };
+}
+const put = (root, rel, text) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), text); };
+// a runner that records the command and what the working copy holds at each call
+function watching(files, result = () => PASSED) {
+  const seen = [];
+  const fn = fakeRunner((n) => result(n));
+  const run = async (opts) => {
+    seen.push({ command: opts.command, files: Object.fromEntries(files.map((f) => [f, fs.existsSync(path.join(opts.workingCopy, f)) ? fs.readFileSync(path.join(opts.workingCopy, f), 'utf8') : null])) });
+    return fn(opts);
+  };
+  run.seen = seen;
+  return run;
+}
+const scoreMerged = (m, runner, extra = {}) => score({ fx: m.fx, runner, mergedFiles: ['tests/a.test.js'], ...extra, deps: { ...(extra.deps || {}) }, item: undefined, diff: m.diff });
+
+test('AC10.1: a merged test file is laid over at its merged bytes and its path is given to the test command', async () => {
+  const m = mergedFixture({ 'tests/a.test.js': 'base\n' }, (r) => put(r, 'tests/a.test.js', 'merged\n'));
+  const ok = watching(['tests/a.test.js']);
+  const { r } = await scoreMerged(m, ok);
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.strictEqual(ok.seen.length, 2);
+  assert.ok(ok.seen[1].command.endsWith(' tests/a.test.js'), ok.seen[1].command);
+  assert.strictEqual(ok.seen[1].files['tests/a.test.js'], 'merged\n');
+  assert.strictEqual(ok.seen[0].files['tests/a.test.js'], 'base\n');
+  const bad = await scoreMerged(m, watching(['tests/a.test.js'], (n) => (n === 1 ? PASSED : FAILED)));
+  assert.strictEqual(bad.r.line.mergedTests, 'failed');
+});
+
+test('AC10.2: the merged tests never change the pass', async () => {
+  const m = mergedFixture({ 'tests/a.test.js': 'base\n' }, (r) => put(r, 'tests/a.test.js', 'merged\n'));
+  const { r } = await scoreMerged(m, watching([], (n) => (n === 1 ? PASSED : FAILED)));
+  assert.strictEqual(r.line.mergedTests, 'failed');
+  assert.strictEqual(r.line.pass, true);
+  assert.strictEqual(r.line.failed, undefined);
+});
+
+test('AC10.3: no test file in the merged diff is not laid over', async () => {
+  const runner = fakeRunner();
+  const { r } = await score({ runner, diff: 'diff --git a/src/b.js b/src/b.js\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.js\n@@ -0,0 +1 @@\n+x\n' });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: the merged change touches no test file');
+  assert.strictEqual(runner.calls.length, 1);
+});
+
+test('AC7.1: a deleted and a renamed test file are removed and moved', async () => {
+  const body = (s) => `${s}\n`.repeat(8);
+  const m = mergedFixture({ 'tests/b.test.js': 'bee\n', 'tests/c.test.js': body('see') }, (r) => {
+    fs.rmSync(path.join(r, 'tests/b.test.js'));
+    fs.renameSync(path.join(r, 'tests/c.test.js'), path.join(r, 'tests/d.test.js'));
+    fs.appendFileSync(path.join(r, 'tests/d.test.js'), 'more\n');
+  });
+  const run = watching(['tests/b.test.js', 'tests/c.test.js', 'tests/d.test.js']);
+  const { r } = await scoreMerged(m, run);
+  assert.strictEqual(r.line.mergedTests, 'passed');
+  assert.deepStrictEqual(run.seen[1].files, { 'tests/b.test.js': null, 'tests/c.test.js': null, 'tests/d.test.js': body('see') + 'more\n' });
+  assert.strictEqual(run.seen[0].files['tests/b.test.js'], 'bee\n', 'the first Test ran on the route tree, before the lay-over');
+});
+
+test('a binary test hunk is not laid over', async () => {
+  const diff = 'diff --git a/tests/x.test.js b/tests/x.test.js\nindex 1..2 100644\nBinary files a/tests/x.test.js and b/tests/x.test.js differ\n';
+  const { r } = await score({ diff });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: a binary test file');
+});
+
+test('a failure to apply is not laid over, cut to 200 characters and scrubbed', async () => {
+  const diff = `diff --git a/tests/z.test.js b/tests/z.test.js\n--- a/tests/z.test.js\n+++ b/tests/z.test.js\n@@ -1 +1 @@\n-nothing like this\n+${'x'.repeat(300)}\n`;
+  const { r, scratch } = await score({ diff });
+  assert.ok(r.line.mergedTests.startsWith('not laid over: '), r.line.mergedTests);
+  assert.ok(r.line.mergedTests.length <= 215, r.line.mergedTests.length);
+  assert.ok(!r.line.mergedTests.includes(scratch));
+  assert.ok(!r.line.mergedTests.includes('\n'));
+});
+
+test('an empty Build takes no lay-over', async () => {
+  const runner = fakeRunner();
+  const { r } = await score({ runner, launcher: fakeLauncher({ edit: false }), diff: 'diff --git a/tests/a.test.js b/tests/a.test.js\n--- a/tests/a.test.js\n+++ b/tests/a.test.js\n@@ -1 +1 @@\n-a\n+b\n' });
+  assert.strictEqual(r.line.mergedTests, 'not laid over: Build left no change');
+  assert.strictEqual(runner.calls.length, 0);
+});
+
+test('a test renamed to a non-test path is removed; a file renamed to a test path is written', () => {
+  const rename = (a, b) => `diff --git a/${a} b/${b}\nsimilarity index 90%\nrename from ${a}\nrename to ${b}\n`;
+  assert.deepStrictEqual(mergedTestPaths(rename('tests/a.test.js', 'tests/helpers/a.js')), { write: [], remove: ['tests/a.test.js'], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(rename('src/a.js', 'tests/a.test.js')), { write: ['tests/a.test.js'], remove: [], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(rename('tests/a.test.js', 'tests/b.test.js')), { write: ['tests/b.test.js'], remove: ['tests/a.test.js'], binary: false });
+  assert.deepStrictEqual(mergedTestPaths(undefined), { write: [], remove: [], binary: false });
 });

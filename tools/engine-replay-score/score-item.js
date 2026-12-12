@@ -28,6 +28,7 @@ const { parseProjectCard, workerSteps, TOKEN_KINDS } = require('../../plugin/bin
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
+const { layOver } = require('./merged-tests');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
@@ -375,6 +376,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let testsLastTime = false;
   let held;
   let changed = [];
+  let final = null; // the last local commit and its tree, where the merged change's tests are laid over
   for (;;) {
     const visit = await buildVisits({ ctx, itemDir, workDir, github, base, material: handed, start, trips, streams, signal, proc, projectCard, root, deps });
     buildBlocks.push(...visit.blocks);
@@ -405,6 +407,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       git(['-C', workDir, 'update-ref', 'HEAD', made]);
       return made;
     }, (msg) => `the local commit failed: ${msg}`);
+    final = { commit, tree: tree.tree };
     const tested = await step('Test', () => testStep.runTest({
       ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
       runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
@@ -450,8 +453,12 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     tokens: sumTokens(...buildBlocks, ...reviewBlocks), findings: doc, ...(held ? { held } : {}),
   };
   const judged = { ceilings, trips, testsLastTime };
+  // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
+  const idEnv = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
+  const mergedTests = final === null ? 'not laid over: Build left no change'
+    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, git, firstLine, idEnv });
   const { pass, failed } = passOf({ ...line, ...judged });
-  return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged };
+  return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests };
 }
 
 // -> { line } | { notRun }. Never throws.
