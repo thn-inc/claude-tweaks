@@ -163,11 +163,23 @@ function startWait({ dir, scope, event, now, account, validate = validateEvent, 
   return { written, healed };
 }
 
-// Ends a wait; one recorded but not yet appended is appended first, so its event is never lost.
-function endWait({ dir, scope, now, account, validate = validateEvent }) {
+// Ends a wait; one recorded but not yet appended is appended first, so its event is never lost. With `event`, the wait's
+// end is also an event: completed once and stored on the record as `ending` (one write), appended by key, and only then
+// is the scope removed, so a kill in between replays the same stored event (same key) once on the next endWait.
+function endWait({ dir, scope, now, account, validate = validateEvent, event }) {
   const waits = readWaiting(dir);
   if (!waits[scope]) return false;
   settle(dir, waits, scope, { now, account, validate });
+  if (event || waits[scope].ending) {
+    if (!waits[scope].ending) {
+      const full = completeEvent({ event, now, account });
+      const verdict = validate(full);
+      if (!verdict.ok) throw invalid(full, verdict.errors);
+      waits[scope].ending = full;
+      files.writeJsonAtomic(waitingFile(dir), waits);
+    }
+    appendEvent({ dir, event: waits[scope].ending, now, account, validate });
+  }
   delete waits[scope];
   files.writeJsonAtomic(waitingFile(dir), waits);
   return true;
