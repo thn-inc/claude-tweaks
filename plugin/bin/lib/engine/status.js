@@ -172,7 +172,7 @@ function notTakenLines({ dir, github, now, machine, proc, identity: ident = null
   const head = lines.length;
   let code = ident ? ident.code : 0;
   for (const b of doorRows({ github, dir, repos, now, machine, proc })) {
-    if (b.error !== undefined) { code = 1; lines.push(`  ${b.repo} (could not be read: ${b.error})`); } else { for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason])); if (b.more) lines.push(MORE_LINE); }
+    if (b.error !== undefined) { code = 1; lines.push(`  ${b.repo} (could not be read: ${b.error})`); } else { for (const it of b.items) lines.push(row(label({ repo: b.repo, number: it.number }), door.REASON_WORDS[it.reason])); if (b.more) lines.push(`  ${b.repo}: ${MORE_LINE.trim()}`); }
   }
   return { lines: lines.length > head ? lines : [...lines, NONE], code };
 }

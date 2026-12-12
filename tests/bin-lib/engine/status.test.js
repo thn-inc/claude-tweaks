@@ -1284,11 +1284,11 @@ test('AC12: a list that stopped at the cap says so in the count block and in --n
   issuesModule.listOpenIssues = (...a) => ({ ...real(...a), more: true }); // the cap is 1000 issues: the list says it stopped
   t.after(() => { issuesModule.listOpenIssues = real; });
   assert.deepStrictEqual(blockOf(ask(w, { github: capped.github }).lines, SLUG).slice(-1), [MORE]);
-  assert.strictEqual(status.notTakenLines({ dir: w.dir, github: capped.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.at(-1), MORE);
+  assert.strictEqual(status.notTakenLines({ dir: w.dir, github: capped.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.at(-1), `  ${SLUG}: ${MORE.trim()}`);
   issuesModule.listOpenIssues = real;
   const whole = anyLabelList(w);
   assert.ok(!blockOf(ask(w, { github: whole.github }).lines, SLUG).includes(MORE));
-  assert.ok(!status.notTakenLines({ dir: w.dir, github: whole.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.includes(MORE));
+  assert.ok(!status.notTakenLines({ dir: w.dir, github: whole.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess() }).lines.some((l) => l.includes('the list stopped')));
 });
 
 test('AC12: --not-taken names the repository whose read failed', (t) => {
