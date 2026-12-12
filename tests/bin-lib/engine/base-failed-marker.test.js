@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const MOD = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'base-failed-marker.js');
-const { markerLine, hasBaseFailedMarker } = require(MOD);
+const { markerLine, hasBaseFailedMarker, CHANGED } = require(MOD);
 const SHA = 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f';
 const MAIN = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
 const CANNOT = '<!-- engine-base-failed claude-tweaks a0f99e6 cannot-tell -->';
@@ -27,6 +27,10 @@ test('round trip: each value with a sha of 7, 12 and 40 characters', () => {
   for (const changed of ['main', 'machine', 'cannot-tell']) {
     for (const n of [7, 12, 40]) assert.strictEqual(hasBaseFailedMarker(markerLine('claude-tweaks', SHA.slice(0, n), changed)), true, `${changed} ${n}`);
   }
+});
+
+test('every CHANGED value round-trips through the reader', () => {
+  for (const changed of CHANGED) assert.strictEqual(hasBaseFailedMarker(markerLine('claude-tweaks', SHA, changed)), true, changed);
 });
 
 test('markerLine throws for a 6-character, an uppercase or a non-hex sha, an unknown value and a bad repository name', () => {

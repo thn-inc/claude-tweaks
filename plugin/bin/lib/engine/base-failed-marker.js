@@ -17,7 +17,8 @@
 const CHANGED = Object.freeze(['main', 'machine', 'cannot-tell']);
 const REPO = /^[A-Za-z0-9_.-]+$/;
 const SHA = /^[0-9a-f]{7,40}$/;
-const LINE = /^<!-- engine-base-failed [A-Za-z0-9_.-]+ [0-9a-f]{7,40} (main|machine|cannot-tell) -->$/;
+// built from the same fragments, so a value added to CHANGED is read as well as written
+const LINE = new RegExp(`^<!-- engine-base-failed ${REPO.source.slice(1, -1)} ${SHA.source.slice(1, -1)} (${CHANGED.join('|')}) -->$`);
 
 function markerLine(repoName, sha, changed) {
   if (!CHANGED.includes(changed)) throw new TypeError(`markerLine: changed must be one of ${CHANGED.join(', ')}, got ${String(changed)}`);
