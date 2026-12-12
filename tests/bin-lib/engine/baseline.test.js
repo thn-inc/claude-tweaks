@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scratchDir } = require('../../helpers/tmp-dir');
+const { scratchDir, removeScratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
@@ -1381,4 +1381,43 @@ test('the last --size wins', async () => {
   const io = sizeIo(w, root);
   assert.strictEqual(await run(sizeArgv(w, '--size', 'low', '--size', 'medium'), io.deps), 0, io.stderr);
   assert.ok(fs.existsSync(MEDIUM_FILE(root)));
+});
+
+const MEDIUM_BASELINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'baseline-medium.json');
+
+test('AC5.1, AC5.2: the committed medium baseline exists, validates and is size:medium (red while the file is absent)', () => {
+  assert.ok(fs.existsSync(MEDIUM_BASELINE), 'plugin/engine/baseline-medium.json is committed');
+  const text = readText(MEDIUM_BASELINE);
+  const committed = JSON.parse(text);
+  assert.deepStrictEqual(validateCommittedBaseline(committed), { ok: true, errors: [] });
+  assert.strictEqual(committed.size, 'size:medium');
+  const ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m;
+  assert.ok(!ABSOLUTE.test(text));
+  assert.ok(!text.includes('sessionId'));
+  assert.ok(!text.includes('runId'));
+});
+
+test('AC6.1: the medium baseline is on both guarded lists', () => {
+  const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radius-cli.js');
+  const { isSensitivePath } = require('../../../plugin/bin/lib/issues/blast-radius.js');
+  const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
+  const { matchesAny } = require('../../../plugin/bin/lib/engine/paths.js');
+  const root = path.join(__dirname, '..', '..', '..');
+  const policy = path.join(root, '.claude-tweaks', 'policy.yml');
+  const home = scratchDir('ct-medium-home-');
+  let mergeSensitivePaths;
+  try {
+    ({ mergeSensitivePaths } = resolveBlastRadiusConfig({
+    git: () => root + '\n',
+    readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(policy) : null),
+    runDir: null,
+    env: { HOME: home },
+    homeDir: home,
+    }));
+  } finally {
+    removeScratchDir(home);
+  }
+  const card = parseProjectCard(readText(path.join(root, '.claude-tweaks', 'project-card.yml')));
+  assert.strictEqual(isSensitivePath('plugin/engine/baseline-medium.json', mergeSensitivePaths), true);
+  assert.strictEqual(matchesAny('plugin/engine/baseline-medium.json', card.guarded), true);
 });
