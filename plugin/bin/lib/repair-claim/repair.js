@@ -44,7 +44,7 @@ const { pluginRelease } = require('../plugin-version');
 function repairClaim({
   owner, repo, ghHost, issueNumber, runId, mode, reason, link, sessionId = '', host = '',
   runner = releaseLib.defaultRunner, gitRunner, now = Date.now(),
-  writeTombstone = releaseLib.writeTombstone, release = pluginRelease(),
+  writeTombstone = releaseLib.writeTombstone, release,
 }) {
   const result = {
     outcome: 'failed', state: null, calls: [], commentPosted: false, note: null, error: null,
@@ -70,7 +70,8 @@ function repairClaim({
       issueNumber, runId, reason: `repair-force-release: ${reason}`, link: link || undefined, now,
     })
     : claimPayload({
-      issueNumber, runId, sessionId, host, note: `repair-and-claim: ${reason}`, now, release,
+      issueNumber, runId, sessionId, host, note: `repair-and-claim: ${reason}`, now,
+      release: release === undefined ? pluginRelease() : release,
     });
   const content = mode === 'release' ? payload.tombstoneContent : payload.fileContent;
   try {

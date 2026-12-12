@@ -105,6 +105,7 @@ test('AC10.2: an engine claim holds engineVersion()', () => {
   const v = engineVersion();
   assert.strictEqual(blob.release, v);
   assert.match(v, /^\d+\.\d+\.\d+$/);
+  assert.ok(w.comments[0].body.includes(`"release":"${v}"`), w.comments[0].body);
 });
 
 test('an absent blob is created create-only; the label and the claim comment follow', () => {
