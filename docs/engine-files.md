@@ -270,7 +270,7 @@ The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-bac
 
 The `tasks` field is a positive integer on a `finished` event at `plan.write` or `plan.split` only. It is the plan's whole task count after that step. A split's count replaces the one before.
 
-Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`. The count of kinds stays sixteen.
+Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`.
 
 ## The failing base
 
