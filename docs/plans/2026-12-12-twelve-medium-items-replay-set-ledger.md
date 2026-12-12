@@ -16,3 +16,4 @@
 | 12 | build | SDD ruling — final-review minor "QUERY hardcodes size:medium beside SIZE_LABEL": ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 13 | build | SDD ruling (procedural) carried as audit, not staged: final-review minor "void root in buildSet" | observation | — |
 | 14 | build | SDD ruling — fix-wave re-review out-of-scope "--path-format=absolute needs git 2.31+; submodule common-: ratify or reverse at the Review Console (staged/sdd-ruling-7.md) | open | — |
+| 15 | build/skill | gh-api-module-pattern's windowsHide and path-guard rules are machine-checked only under plugin/bin/ (tests/windows-hide-spawn-conformance.test.js, tests/path-guard-conformance.test.js), so a tools/ CLI such as tools/engine-replay-set.js relies on hand-copying engine-baseline.js's runner shapes; the skill could say so. | open | — |
