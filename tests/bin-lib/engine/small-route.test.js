@@ -1,46 +1,31 @@
 'use strict';
-// The small route's predicate (#6395): the engine's loop and v6's queue pull read one definition of "small, ready, granted, single".
+// The engine loop's size label (#6395); which record the engine takes is the door's to decide (#7013).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { isSmallRoute, SMALL } = require(path.join(LIB, 'engine', 'small-route'));
+const { SMALL } = require(path.join(LIB, 'engine', 'small-route'));
 const loop = require(path.join(LIB, 'engine', 'loop'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const { readText } = require('../../helpers/read-skill');
 
 const FULL = ['size:low', 'ready', 'auto:build'];
 
-test('isSmallRoute: size:low + ready + auto:build single issue is small', () => {
+test('small-route exports SMALL only: size:low', () => {
+  assert.deepStrictEqual(Object.keys(require(path.join(LIB, 'engine', 'small-route'))), ['SMALL']);
   assert.strictEqual(SMALL, 'size:low');
-  assert.strictEqual(isSmallRoute({ labels: FULL, parent: null, subIssues: 0 }), true);
 });
 
-test('isSmallRoute: each missing label refuses', () => {
-  for (const drop of FULL) {
-    assert.strictEqual(isSmallRoute({ labels: FULL.filter((l) => l !== drop), parent: null, subIssues: 0 }), false, `without ${drop}`);
-  }
+test('no file under plugin/bin/lib/dispatch requires small-route', () => {
+  const dir = path.join(LIB, 'dispatch');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'));
+  assert.ok(files.length > 10, 'the dispatch directory was read');
+  for (const f of files) assert.doesNotMatch(readText(path.join(dir, f)), /require\([^)]*small-route/, f);
 });
 
-test('isSmallRoute: a parent or a sub-issue refuses', () => {
-  assert.strictEqual(isSmallRoute({ labels: FULL, parent: 12, subIssues: 0 }), false);
-  assert.strictEqual(isSmallRoute({ labels: FULL, parent: null, subIssues: 2 }), false);
-});
-
-test('isSmallRoute: absent parent/subIssues fields read as single', () => {
-  assert.strictEqual(isSmallRoute({ labels: FULL }), true);
-});
-
-test('isSmallRoute: gh label objects are read by name; a missing labels field refuses', () => {
-  assert.strictEqual(isSmallRoute({ labels: FULL.map((name) => ({ name })) }), true);
-  assert.strictEqual(isSmallRoute({}), false);
-  assert.strictEqual(isSmallRoute(null), false);
-  assert.strictEqual(isSmallRoute(undefined), false);
-});
-
-test('loop candidatesOf takes what isSmallRoute admits once the grant is counted, minus claimed', (t) => {
+test('loop candidatesOf takes single size:low ready granted issues once the grant is counted, minus claimed', (t) => {
   const repo = 'acme/widgets';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-small-route-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -82,7 +67,8 @@ test('loop candidatesOf takes what isSmallRoute admits once the grant is counted
     },
   };
   const { items } = loop.listCandidates({ github, dir });
-  const expected = issues.filter(isSmallRoute).filter((i) => !i.labels.includes('bot:in-progress')).map((i) => i.number).sort((a, b) => a - b);
+  const single = (i) => i.parent === null && i.subIssues === 0;
+  const expected = issues.filter((i) => single(i) && FULL.every((l) => i.labels.includes(l)) && !i.labels.includes('bot:in-progress')).map((i) => i.number).sort((a, b) => a - b);
   assert.deepStrictEqual(items.map((i) => i.number).sort((a, b) => a - b), expected);
   assert.deepStrictEqual(expected, [1, 6]);
 });

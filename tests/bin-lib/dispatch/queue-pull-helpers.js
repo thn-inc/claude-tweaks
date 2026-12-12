@@ -620,7 +620,9 @@ function pull(scenario, o = {}) {
       now: () => NOW,
       expressQueuePolicy: EXPRESS_OFF,
       readDriverRunner: () => 'session',
-      readEngineTakesSmall: () => false,
+      // #7013: the engine-small pass's door seams, quiet: no door client and no process data unless a test hands its own.
+      doorClient: () => null,
+      loadProcess: () => null,
       // Production lets the library spawn resolve-foreign-blockers.js; tests inject through the seam.
       foreignDeps: { spawn: o.foreignSpawn || ((argv) => spawnCli(path.basename(argv[0]), argv.slice(1))) },
       queueOrder: {
