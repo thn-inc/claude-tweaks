@@ -28,7 +28,7 @@ function gitRoot() {
 const realDeps = {
   gh: (args) => execFileSync('gh', args, ghOptions(args, { encoding: 'utf8', windowsHide: true, timeout: GH_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 })),
   // A failed git read keeps execFileSync's error and its .status: gitItem reads exit 1 of rev-parse as "no parent".
-  git: (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }),
+  git: (args) => execFileSync('git', args, { cwd: realDeps.root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }),
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
   now: () => new Date(),

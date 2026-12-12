@@ -580,3 +580,13 @@ test('an unreadable or invalid rule.json is exit 1 and writes nothing', () => {
   assert.equal(unreadable.code, 1); assert.match(unreadable.err, /rule\.json could not be read/);
   assert.deepEqual(fs.readdirSync(dirSet), ['rule.json']);
 });
+
+test('realDeps.git runs git in the checkout and keeps the exit status on a thrown error', () => {
+  const { realDeps } = require('../../tools/engine-replay-set');
+  const top = realDeps.git(['rev-parse', '--show-toplevel']).trim();
+  assert.equal(fs.realpathSync(top), fs.realpathSync(path.join(__dirname, '..', '..')));
+  const first = realDeps.git(['rev-list', '--max-parents=0', 'HEAD']).split('\n')[0].trim();
+  assert.ok(first);
+  assert.throws(() => realDeps.git(['rev-parse', '--verify', '--quiet', first + '^1']), (e) => e.status === 1);
+  assert.throws(() => realDeps.git(['rev-parse', '--verify', 'no-such-ref-7007']), (e) => e.status === 128);
+});
