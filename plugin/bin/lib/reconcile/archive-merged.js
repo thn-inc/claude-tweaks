@@ -1339,6 +1339,44 @@ function findRefusingArchiveCollision(runDir, archiveDir, runStateDestIsRealPrio
   return null;
 }
 
+// #4330: a plan doc's `**Spec:**` header cites the run's live spec path; once the
+// run moves under `archive/` that path dangles. Rewrites, in every
+// docs/superpowers/plans/*.md, the live `.claude-tweaks/pipelines/{runId}/` prefix
+// on `**Spec:**` header lines to its archive twin, and stages each changed file.
+// Only header lines: a plan's prose may cite a live path as an example.
+// -> { files: [abs paths staged], originals: Map<abs, original text>, failed?: true }
+function repointPlanSpecHeaders(root, runId, env) {
+  const plansDir = path.join(root, 'docs', 'superpowers', 'plans');
+  const live = `.claude-tweaks/pipelines/${runId}/`;
+  const archived = `.claude-tweaks/pipelines/archive/${runId}/`;
+  const result = { files: [], originals: new Map() };
+  let names;
+  try { names = fs.readdirSync(plansDir).filter((n) => n.endsWith('.md')).sort(); } catch { return result; }
+  for (const name of names) {
+    const file = path.join(plansDir, name);
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (!text.includes(live)) continue;
+    const next = text.split('\n')
+      .map((line) => (line.startsWith('**Spec:**') ? line.split(live).join(archived) : line))
+      .join('\n');
+    if (next === text) continue;
+    result.originals.set(file, text);
+    try { fs.writeFileSync(file, next); } catch { result.failed = true; break; }
+    if (runGit(['add', '--', file], root, { env }).failure) { result.failed = true; result.files.push(file); break; }
+    result.files.push(file);
+  }
+  return result;
+}
+
+// Undo repointPlanSpecHeaders: restore each file's text and unstage it. Best-effort.
+function revertPlanRepoints(root, repoint, env) {
+  for (const [file, original] of repoint.originals) {
+    try { fs.writeFileSync(file, original); } catch { /* best-effort */ }
+    runGit(['reset', '--', file], root, { env });
+  }
+}
+
 // opts.env: the environment every git child inherits (default process.env, as before).
 function archiveRunDir(root, runDir, { env } = {}) {
   const runId = path.basename(runDir);
@@ -1639,7 +1677,15 @@ function archiveRunDir(root, runDir, { env } = {}) {
     // to have staged in this shared main checkout at the same moment.
     // #3975: a twin-only archival (workMoves empty) must still name the twin
     // paths it staged — an empty pathspec after `--` commits the whole index.
+    // #4330: the plan docs citing this run's live spec path are repointed in the same commit.
+    const repoint = repointPlanSpecHeaders(root, runId, env);
+    if (repoint.failed) {
+      revertPlanRepoints(root, repoint, env);
+      const fullyReverted = revertStagedOps(root, stagedOps, env);
+      return refuseAfterMarker(fullyReverted ? 'plan-repoint-failed' : 'plan-repoint-failed-partial-revert');
+    }
     const commitPaths = [
+      ...repoint.files,
       ...workMoves.flatMap(([src, dest]) => [src, dest]),
       ...stagedOps.flatMap((op) => {
         if (op.kind === 'twin-rm') return [op.srcFile];
@@ -1656,6 +1702,7 @@ function archiveRunDir(root, runDir, { env } = {}) {
       // `commit-failed-partial-revert` makes that distinction visible to
       // callers/logs rather than collapsing both into the same reason
       // string.
+      revertPlanRepoints(root, repoint, env);
       const fullyReverted = revertStagedOps(root, stagedOps, env);
       return refuseAfterMarker(fullyReverted ? 'commit-failed' : 'commit-failed-partial-revert');
     }

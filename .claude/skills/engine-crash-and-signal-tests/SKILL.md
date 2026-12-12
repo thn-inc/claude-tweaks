@@ -146,6 +146,7 @@ Everything a worker launch computes that can throw, such as the launch env from 
 | Reading GitHub between a worker's end and its closing event | A failed read throws the paid worker away (#6384, `b2e69871c6`; `headless-worker-launch`) |
 | Asserting a signal name on win32 | The engine's signals are POSIX ones; skip there, as the suite does |
 | Checking a worker-thread timer's effect after an `await` that follows the block | A main-thread timer fires in that turn too, so the test passes with no worker at all (#6393's planned test shape) |
+| Pinning an engine-written comment or event in a golden fixture with the plugin release left in it | The claim comment carries `engineVersion()`'s X.Y.Z since #7010, so every release-please bump turns the golden red on main after the release merges. Map the release to a placeholder in the test's reader, as `deputy.test.js`'s `levelOf` maps `"release":"X.Y.Z"` to `"release":"<release>"` |
 
 ## Reference
 

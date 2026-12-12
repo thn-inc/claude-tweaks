@@ -33,13 +33,13 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 
 const GIVE_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
 const NEED_LABELS = Object.freeze({
-  network: 'the network',
-  tool: 'a tool that is not there',
+  github: 'an edit on GitHub',
   sandbox: 'what the test sandbox refuses',
   protected: 'a path no worker may write',
+  network: 'the network',
+  tool: 'a tool that is not there',
   remove: 'a file removed',
   rename: 'a file renamed',
-  github: 'an edit on GitHub',
 });
 
 const givenBackMarker = (repoName, number, need) => `<!-- engine-given-back ${repoName}#${number} ${need} -->`;

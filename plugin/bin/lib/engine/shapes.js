@@ -227,12 +227,6 @@ const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
 const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, githubTokenReport: 1, repositories: 1 };
 
-// The needs a worker or a plan can name for a piece of work the engine cannot do on this machine (#7017); `other` is a
-// need no word names, which a give-back never accepts.
-const NEEDS_WORDS = Object.freeze(['network', 'tool', 'sandbox', 'protected', 'remove', 'rename', 'github', 'other']);
-// What a `given-back` event's `need` may be: the needs a give-back can name, and `large`, a piece of work too big.
-const GIVEN_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
-const GIVEN_BACK_WHERE = Object.freeze(['plan', 'build']);
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
@@ -299,6 +293,12 @@ const QUESTION_REQUIRED = Object.freeze([
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
+// The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
+// Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
+const NEEDS_WORDS = Object.freeze(['github', 'sandbox', 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
+// What a `given-back` event's `need` may be (#7017): the needs a give-back can name, and `large`, a piece of work too big.
+const GIVEN_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
+const GIVEN_BACK_WHERE = Object.freeze(['plan', 'build']);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
 // What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
@@ -375,6 +375,8 @@ const FIELD_TYPES = Object.freeze({
     branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
     // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
     about: ['object'],
+    // the medium route's task of a visit and the plan's task count (#7020)
+    task: ['object'], tasks: ['integer'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -797,6 +799,23 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
   errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
+  // task rides on visit events only; tasks is the plan's count after a plan step that writes or splits. task.of against the
+  // latest tasks is left to the engine on purpose: events are history, so an older task.of may differ from the current count.
+  if ('task' in event) {
+    if (!['started', 'finished', 'sent-back'].includes(event.kind)) errors.push('task is allowed only on started, finished and sent-back events');
+    const task = event.task;
+    if (task !== null && typeof task === 'object' && !Array.isArray(task)) {
+      const nOk = isInt(task.n) && task.n >= 1;
+      const ofOk = isInt(task.of) && task.of >= 1;
+      if (!nOk) errors.push('task.n must be a positive integer');
+      if (!ofOk) errors.push('task.of must be a positive integer');
+      if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
+    }
+  }
+  if (isInt(event.tasks) && event.tasks < 1) errors.push('tasks must be a positive integer');
+  if ('tasks' in event && !(event.kind === 'finished' && event.station === 'plan' && ['write', 'split'].includes(event.step))) {
+    errors.push('tasks is allowed only on a finished event at plan.write or plan.split');
+  }
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
