@@ -69,6 +69,13 @@ Three conventions follow from how this repo works, and all are visible below:
 
 * Make the ps-dependent tests pass under the engine's test… ([#6945](https://github.com/thn-inc/claude-tweaks/issues/6945)) ([3cdb9b8](https://github.com/thn-inc/claude-tweaks/commit/3cdb9b80554e0364ed5f50aad095606a93fdf5d7))
 
+### Highlights
+* Added an engine setting, off by default, that brings an item's branch up to date with main before a worker's visit when it does not conflict, and a count of visits that started behind main.
+* Added a setting line that marks the moment from which the engine counts the questions that reached you and the items merged.
+* Added a drafts level for the deputy: it writes its suggested answer into the question for you to send, and the engine records what you did with each draft and what became of the item. To move from answers to drafts while an older engine still runs here, post /set deputy off first.
+* Added the worker's own card to the issue of a stopped item, as a comment the engine posts and keeps up to date.
+* Added the worker's own account and the item's title to every question the engine asks, on the issue and on its events.
+
 ## [6.194.0](https://github.com/thn-inc/claude-tweaks/compare/v6.193.0...v6.194.0) (2026-12-10)
 
 
