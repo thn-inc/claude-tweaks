@@ -155,7 +155,7 @@ test('AC7.2: the parenthesis is not printed', () => {
   const root = fixtureRoot();
   stampBoth(root);
   appendTo(root, 'plugin/engine/briefs/plan.md');
-  assert.ok(errorsOf(root).every((l) => !l.includes('(Under its bar')));
+  assert.equal(errorsOf(root)[2], '  The last stamp of this route met its bar: one run, about 6 points.');
 });
 
 test('AC7.3: under its bar the third line says two runs', () => {
@@ -325,9 +325,55 @@ test('a v1 stamp is read as the small route\'s entry and the next small run writ
   assert.deepEqual(errorsOf(root), []);
 });
 
+test('a small entry holding only a comparison run on the medium items fails the small route\'s check', () => {
+  const root = fixtureRoot();
+  writeStampFile(root, record(null, 'small', smallOnMedium(), state(root, 'small')));
+  assert.deepEqual(errorsOf(root), [
+    'scored-stamp · the stamp of the small route holds no run on its own small items',
+    "  A score is the maintainer's to start:  node tools/engine-replay-score.js <the replay set> --route small",
+    '  This route has no bar: one run on its small items.',
+    '  The tool writes plugin/engine/scored.json. Commit it to this pull request. No worker can make this test pass.',
+  ]);
+  // A run on the small items on the same files clears it, and the comparison run stays kept.
+  const read = readStampFile(root);
+  const s = record(read.stamps, 'small', run(3, { items: 'small', of: 3, points: 0.4 }), state(root, 'small'));
+  assert.equal(s.routes.small.runs.length, 2);
+  writeStampFile(root, s);
+  assert.deepEqual(errorsOf(root), []);
+});
+
+test('a comparison run on changed small files starts an entry that fails until the small items are scored', () => {
+  const root = fixtureRoot();
+  const s = stampBoth(root, { medium: false });
+  appendTo(root, 'plugin/engine/briefs/implement.md');
+  const next = record(s, 'small', smallOnMedium(), state(root, 'small'));
+  assert.equal(next.history.small.length, 1);
+  writeStampFile(root, next);
+  assert.equal(errorsOf(root)[0], 'scored-stamp · the stamp of the small route holds no run on its own small items');
+});
+
+test('a route with earlier stamps in its history but no current stamp fails with a named line', () => {
+  const root = fixtureRoot();
+  const s = stampBoth(root, { medium: false });
+  writeStampFile(root, { routes: {}, history: { small: [s.routes.small] } });
+  assert.deepEqual(errorsOf(root), [
+    'scored-stamp · the small route has earlier stamps in its history but no current stamp: restore it from git (git checkout -- plugin/engine/scored.json), or score it:  node tools/engine-replay-score.js <the replay set> --route small',
+  ]);
+});
+
 test('readStampFile gives null stamps when the file is absent and an error when it does not parse', () => {
   const root = fixtureRoot();
   assert.deepEqual(readStampFile(root), { ok: true, stamps: null });
   fs.writeFileSync(path.join(root, STAMP_PATH), '{ nope');
   assert.equal(readStampFile(root).ok, false);
+  assert.match(readStampFile(root).error, /^plugin\/engine\/scored\.json: does not parse: /);
+});
+
+test('readStampFile names the file and the code when the file is there but cannot be read', () => {
+  const root = fixtureRoot();
+  fs.mkdirSync(path.join(root, STAMP_PATH));
+  let read;
+  assert.doesNotThrow(() => { read = readStampFile(root); });
+  assert.equal(read.ok, false);
+  assert.match(read.error, /^plugin\/engine\/scored\.json: cannot be read \(E[A-Z]+\)$/);
 });

@@ -8,7 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { normalise } = require('../../plugin/bin/lib/engine/conventions.js');
-const { readStamps, readBar, evaluateRoute } = require('../../plugin/bin/lib/engine/stamps.js');
+const { readStamps, readBar, evaluateRoute, isObj, own } = require('../../plugin/bin/lib/engine/stamps.js');
+const { canonicalJson } = require('../../plugin/bin/lib/run-manifest/facts.js');
+const { median } = require('../../plugin/bin/lib/engine/baseline.js');
 
 const STAMP_PATH = 'plugin/engine/scored.json';
 const BAR_PATH = 'plugin/engine/bar.json';
@@ -22,12 +24,11 @@ const ROUTE_ROWS = {
 };
 const NOTE = 'Scored on the replay set, not judged acceptable: a ritual gate, not a regression check. Rewrite it only by running node tools/engine-replay-score.js <replay set>.';
 const RERUN = 'run node tools/engine-replay-score.js <replay set>';
+const RESTORE = `restore it from git (git checkout -- ${STAMP_PATH})`;
 const COMMIT = '  The tool writes plugin/engine/scored.json. Commit it to this pull request. No worker can make this test pass.';
 const PROCESS_KEY = 'process.json#';
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
-const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const own = (o, key) => (isObj(o) && Object.hasOwn(o, key) ? o[key] : undefined);
 const clone = (v) => (v === undefined || v === null ? v : JSON.parse(JSON.stringify(v)));
 
 // Only a folder that is not there lists nothing: a folder that cannot be read, or an entry that is neither a file nor a
@@ -50,11 +51,13 @@ function walk(root, rel, out) {
   }
 }
 
+// Only a path that is not there is no file: any other stat failure throws, as walk does, so a row file is never left out.
 function isFile(p) {
   try {
     return fs.statSync(p).isFile();
-  } catch (_) {
-    return false;
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return false;
+    throw err;
   }
 }
 
@@ -67,16 +70,6 @@ function stampHash(root, names) {
     h.update(`${name}\0${Buffer.byteLength(text, 'utf8')}\0${text}`);
   }
   return h.digest('hex');
-}
-
-// JSON with the keys sorted at every depth and no whitespace; an undefined value is left out, as JSON.stringify does.
-function canonical(value) {
-  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined ? 'null' : canonical(v))).join(',')}]`;
-  if (isObj(value)) {
-    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
 }
 
 // The route's part of the process data: its station list, each step of those stations with no routes tag or a tag naming
@@ -125,7 +118,7 @@ function routeState(root, route, { rows = ROUTE_ROWS } = {}) {
     } catch (err) {
       throw new Error(`${PROCESS_PATH} does not parse: ${err.message}`);
     }
-    files[`${PROCESS_KEY}${route}`] = sha256(canonical(processPart(proc, route)));
+    files[`${PROCESS_KEY}${route}`] = sha256(canonicalJson(processPart(proc, route)));
     scored.push(PROCESS_PATH);
   }
   for (const name of rowFiles(root, row)) {
@@ -138,11 +131,17 @@ function routeState(root, route, { rows = ROUTE_ROWS } = {}) {
   return { hash, scored: [...new Set(scored)].sort(), files: sortedFiles };
 }
 
+// Read once, never checked first: a file that is not there is no stamp; any other failure names the file and its code.
 function readStampFile(root) {
-  const file = path.join(root, STAMP_PATH);
-  if (!fs.existsSync(file)) return { ok: true, stamps: null };
-  const read = readStamps(fs.readFileSync(file, 'utf8'));
-  if (!read.ok) return { ok: false, error: read.error };
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, STAMP_PATH), 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, stamps: null };
+    return { ok: false, error: `${STAMP_PATH}: cannot be read (${(err && err.code) || 'an error'})` };
+  }
+  const read = readStamps(text);
+  if (!read.ok) return { ok: false, error: `${STAMP_PATH}: ${read.error}` };
   return { ok: true, stamps: read };
 }
 
@@ -151,6 +150,33 @@ function writeStampFile(root, stamps) {
   fs.mkdirSync(path.dirname(path.join(root, STAMP_PATH)), { recursive: true });
   fs.writeFileSync(path.join(root, STAMP_PATH), `${JSON.stringify(out, null, 2)}\n`);
   return out;
+}
+
+// The share, in whole percent, of what the ran lines' visits were sent that was read from another visit's cache.
+function cacheShare(ran) {
+  const sum = { input: 0, cacheWrite: 0, cacheRead: 0 };
+  for (const l of ran) for (const k of Object.keys(sum)) sum[k] += (l.tokens && l.tokens[k]) || 0;
+  const all = sum.input + sum.cacheWrite + sum.cacheRead;
+  return all === 0 ? 0 : Math.round((100 * sum.cacheRead) / all);
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// One run for a stamp, counted from the printed lines (a not-run line counts as not passed and adds nothing else).
+function runOf(lines, { date, items, of, weightsRead }) {
+  const ran = lines.filter((l) => !l.notRun);
+  const pointed = ran.filter((l) => typeof l.points === 'number').map((l) => l.points);
+  const read = weightsRead && pointed.length > 0;
+  return {
+    date, items, of,
+    passes: ran.filter((l) => l.pass === true).length,
+    points: read ? round2(pointed.reduce((a, b) => a + b, 0)) : null,
+    median: read ? round2(median(pointed)) : null,
+    merged: ran.filter((l) => l.mergedTests === 'passed').length,
+    ceilings: ran.filter((l) => l.ceilings > 0).length,
+    cache: cacheShare(ran),
+    pass: ran.filter((l) => l.pass === true).map((l) => l.item),
+  };
 }
 
 // The comparison run frozen when a barred route's entry starts: the latest run of the beaten route on this route's items
@@ -186,12 +212,17 @@ function recordRun(stamps, { route, run, state, bar }) {
     const entry = { hash: state.hash, scored: [...state.scored], files: { ...state.files }, runs: [clone(run)] };
     const rule = own(bar, route);
     if (isObj(rule)) {
+      // Judged after the old entry moved to the history and before the new one is added, so ev counts every earlier
+      // stamp and no more. A new entry is an attempt only while no stamp of the route has met its bar: once one met,
+      // attempts no longer apply. against is frozen here, when the entry starts, so a later comparison run never moves it.
       const ev = evaluateRoute(next, bar, route);
       if (!ev.everMet) entry.attempt = ev.attempts + 1;
       entry.against = frozenAgainst(next, route, rule);
     }
     next.routes[route] = entry;
   }
+  // The stored verdict and spread are advisory, for a person reading the file: no reader trusts them, every reader
+  // recomputes both from the runs, against and the bar it is given.
   for (const [name, entry] of Object.entries(next.routes)) {
     if (!isObj(own(bar, name))) continue;
     const ev = evaluateRoute(next, bar, name);
@@ -262,18 +293,27 @@ function changedNames(entry, st) {
   return [...names].sort();
 }
 
-function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
-  const file = path.join(root, STAMP_PATH);
-  if (!fs.existsSync(file)) return { ok: false, errors: [`${STAMP_PATH} does not exist: ${RERUN}`] };
-  const read = readStampFile(root);
-  if (!read.ok) return { ok: false, errors: [`${STAMP_PATH} does not parse or lacks hash/scored: ${RERUN}`] };
-  const stamps = read.stamps;
-  let bar = null;
-  if (fs.existsSync(path.join(root, BAR_PATH))) {
-    const b = readBar(fs.readFileSync(path.join(root, BAR_PATH), 'utf8'));
-    if (!b.ok) return { ok: false, errors: [`scored-stamp · ${BAR_PATH} cannot be read: ${b.error}`] };
-    bar = b.bar;
+// The bar file, read once: absent is no bar; a file that cannot be read or parsed is the named line, never a throw.
+function readBarFile(root) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, BAR_PATH), 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, bar: null };
+    return { ok: false, error: (err && err.code) || 'an error' };
   }
+  return readBar(text);
+}
+
+function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
+  const read = readStampFile(root);
+  // The tool refuses to score over a stamp it cannot read, so the remedy is to restore the file first.
+  if (!read.ok) return { ok: false, errors: [`${read.error}. Restore it from git (git checkout -- ${STAMP_PATH}), then ${RERUN}`] };
+  if (read.stamps === null) return { ok: false, errors: [`${STAMP_PATH} does not exist: ${RERUN}`] };
+  const stamps = read.stamps;
+  const b = readBarFile(root);
+  if (!b.ok) return { ok: false, errors: [`scored-stamp · ${BAR_PATH} cannot be read: ${b.error}`] };
+  const bar = b.bar;
   const errors = [];
   const covered = new Set();
   for (const row of Object.values(rows)) for (const name of rowFiles(root, row)) covered.add(name);
@@ -284,7 +324,13 @@ function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
   }
   for (const route of Object.keys(rows)) {
     const entry = own(stamps.routes, route);
-    if (!entry) continue;
+    // A route with no stamp yet needs none to change. One with earlier stamps but no current one lost its stamp.
+    if (!entry) {
+      if ((own(stamps.history, route) || []).length > 0) {
+        errors.push(`scored-stamp · the ${route} route has earlier stamps in its history but no current stamp: ${RESTORE}, or score it:  node tools/engine-replay-score.js <the replay set> --route ${route}`);
+      }
+      continue;
+    }
     const st = routeState(root, route, { rows });
     if (entry.legacy) {
       if (legacyChanged(root, entry, st)) errors.push(...message(`the scored files of the ${route} route changed after its last score`, route, stamps, bar));
@@ -293,11 +339,13 @@ function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
     const names = changedNames(entry, st);
     if (names.length > 0) errors.push(...message(`${names.join(', ')} changed after the last score of the ${route} route`, route, stamps, bar));
     else if (entry.hash !== st.hash) errors.push(...message(`the scored files of the ${route} route changed after its last score`, route, stamps, bar));
+    // A run on another route's items is kept for the comparison only: it does not stamp this route's own files.
+    else if (!entry.runs.some((r) => r.items === route)) errors.push(...message(`the stamp of the ${route} route holds no run on its own ${route} items`, route, stamps, bar));
   }
   return { ok: errors.length === 0, errors };
 }
 
 module.exports = {
-  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, canonical, routeState, stampHash, checkStamp,
-  readStampFile, writeStampFile, recordRun, attemptRefusal,
+  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, routeState, stampHash, checkStamp,
+  readStampFile, writeStampFile, recordRun, attemptRefusal, runOf, cacheShare,
 };

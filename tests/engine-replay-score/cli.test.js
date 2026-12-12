@@ -502,11 +502,11 @@ test('a stamp file that does not parse stops the run before scoring', async () =
   fs.writeFileSync(path.join(s.root, STAMP_PATH), '{ not json');
   assert.equal(await run([replaySet([1])], s.deps), 1);
   assert.equal(scored, 0);
-  assert.deepEqual(s.err, ['engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written']);
+  assert.deepEqual(s.err, ['engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written. Restore it from git (git checkout -- plugin/engine/scored.json), then score.']);
   assert.equal(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'), '{ not json');
 });
 
-test('AC2.1: --route small --items medium keeps the run in the small route\'s entry', async () => {
+test('--route small --items medium keeps the run in the small route\'s entry', async () => {
   const s = setup();
   assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--items', 'medium'], s.deps), 0);
   assert.equal(stampOf(s.root).routes.small.runs[0].items, 'medium');
@@ -539,27 +539,37 @@ test('a stamp file that stops parsing during the run writes nothing, exits 1 and
   s.deps.scoreItem = async ({ item }) => { fs.writeFileSync(path.join(s.root, STAMP_PATH), '{ not json'); return { line: lineOf(item.name) }; };
   assert.equal(await run([replaySet([1])], s.deps), 1);
   assert.equal(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'), '{ not json');
-  assert.ok(s.err.includes('engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written'));
+  assert.ok(s.err.includes('engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written. Restore it from git (git checkout -- plugin/engine/scored.json), then score.'));
   assert.ok(s.err.some((l) => l.startsWith('replay score · ')));
   assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
 });
 
 test('a stamp that was written but cannot be read back says so, exits 1 and prints the block without stamp lines', async () => {
   const s = setup();
-  seedStamp(s.root, { routes: {}, history: {} }); // so the start read, the re-read and the read-back are three reads
-  const real = fs.readFileSync;
-  let reads = 0;
-  fs.readFileSync = function patched(p, ...rest) {
-    if (typeof p === 'string' && p === path.join(s.root, STAMP_PATH)) { reads += 1; if (reads === 3) return '{ not json'; }
-    return real.call(this, p, ...rest);
+  // Every read of the stamp file after the tool wrote it gets corrupt text, however many reads came before the write.
+  const stampFile = path.join(s.root, STAMP_PATH);
+  const realRead = fs.readFileSync;
+  const realWrite = fs.writeFileSync;
+  let wrote = false;
+  let corrupted = 0;
+  fs.writeFileSync = function patchedWrite(p, ...rest) {
+    const out = realWrite.call(this, p, ...rest);
+    if (p === stampFile) wrote = true;
+    return out;
+  };
+  fs.readFileSync = function patchedRead(p, ...rest) {
+    if (wrote && p === stampFile) { corrupted += 1; return '{ not json'; }
+    return realRead.call(this, p, ...rest);
   };
   let code;
   try {
     code = await run([replaySet([1])], s.deps);
   } finally {
-    fs.readFileSync = real;
+    fs.readFileSync = realRead;
+    fs.writeFileSync = realWrite;
   }
-  assert.equal(reads, 3);
+  assert.ok(wrote);
+  assert.ok(corrupted >= 1);
   assert.equal(code, 1);
   assert.equal(stampOf(s.root).routes.small.runs.length, 1);
   assert.ok(s.err.includes('engine-replay-score.js: the stamp was written to plugin/engine/scored.json but could not be read back'));

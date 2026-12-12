@@ -1,7 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { renderBlock, runOf } = require("../../tools/engine-replay-score/block");
+const { renderBlock } = require("../../tools/engine-replay-score/block");
+const { runOf } = require("../../tools/engine-replay-score/stamp");
 
 const SET = { total: 29, small: 17, medium: 12, underGit: true };
 const ran = (i, o) => ({ item: "i" + i, ceilings: 0, mergedTests: "failed", points: 0, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }, pass: false, ...o });
@@ -199,7 +200,7 @@ test("a one-run entry after a met stamp prints the earlier spread", () => {
   const cur = { hash: H("d"), scored: [], files: {}, runs: [run({ passes: 9 })], against };
   const stamps = { v: 2, routes: { small, medium: cur }, history: { medium: [met] } };
   const out = renderBlock({ ...mediumBase, stamps, bar });
-  assert.ok(out.includes("spread of the last stamp that met its bar".padEnd(40) + "1 item"));
+  assert.ok(out.includes("spread of the last stamp that met its bar    1 item"));
   assert.ok(out.some((l) => l.startsWith("the bar,") && l.endsWith("met")));
   assert.ok(out.some((l) => l.startsWith("beats the small route") && l.endsWith("met (by 6)")));
 });

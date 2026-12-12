@@ -75,14 +75,23 @@ test('AC5.1: runs of 10 and 9 against a small run of 9 are under its bar', () =>
   assert.deepEqual(j.misses, []);
 });
 
+// The committed stamp is either today's v 1 form or a v 2 form the tool wrote; each shape is checked in full.
 test('AC10.1: the committed plugin/engine/scored.json reads through readStamps', () => {
   const s = readStamps(COMMITTED);
   assert.equal(s.ok, true);
-  assert.equal(s.v, 1);
   const raw = JSON.parse(COMMITTED);
-  assert.deepEqual(s.routes.small, { hash: raw.hash, scored: raw.scored, legacy: true, runs: [{ date: raw.date, items: 'small', of: raw.items, passes: null, points: null }] });
-  assert.deepEqual(s.history, {});
-  assert.deepEqual(readStamps(JSON.stringify({ ...raw, v: 1 })), s);
+  if (s.v === 1) {
+    assert.deepEqual(s.routes.small, { hash: raw.hash, scored: raw.scored, legacy: true, runs: [{ date: raw.date, items: 'small', of: raw.items, passes: null, points: null }] });
+    assert.deepEqual(s.history, {});
+    assert.deepEqual(readStamps(JSON.stringify({ ...raw, v: 1 })), s);
+  } else {
+    assert.equal(s.v, 2);
+    assert.equal(raw.v, 2);
+    assert.equal('hash' in raw, false);
+    assert.deepEqual(s.routes, raw.routes);
+    assert.deepEqual(s.history, 'history' in raw ? raw.history : {});
+    assert.equal(typeof s.routes.small.hash, 'string');
+  }
 });
 
 test('AC11.1: routeVerdict gives none for the medium route on the committed stamp', () => {
@@ -90,7 +99,9 @@ test('AC11.1: routeVerdict gives none for the medium route on the committed stam
   assert.equal(routeVerdict(s, BAR, 'medium').verdict, 'none');
   const small = routeVerdict(s, BAR, 'small');
   assert.equal(small.verdict, null);
-  assert.equal(small.short, JSON.parse(COMMITTED).hash.slice(0, 7));
+  const raw = JSON.parse(COMMITTED);
+  const smallHash = s.v === 1 ? raw.hash : raw.routes.small.hash;
+  assert.equal(small.short, smallHash.slice(0, 7));
 });
 
 test('AC13.1: a stored verdict of met whose runs miss the bar gives under its bar', () => {

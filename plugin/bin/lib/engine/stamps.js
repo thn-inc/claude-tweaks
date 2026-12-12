@@ -112,8 +112,12 @@ function readBar(text) {
   return { ok: true, bar: b };
 }
 
-// The one closed verdict rule. route is the barred route; rule its bar; needs the runs a met entry must keep (1 or 2);
-// priorSpread the last met entry's spread, used when one run is kept.
+// The one closed verdict rule. An entry is met when it keeps the runs it needs (two when no earlier stamp of the route met
+// its bar, else one), every kept run passes at least rule.passes of rule.of, and every kept run beats against.passes by
+// strictly more than the spread. The spread is the most minus the fewest passes among the kept runs when two or more are
+// kept, else priorSpread, the spread of the route's last stamp that met. The checks run in this order, and the first that
+// fails names the reason: no comparison run, a run on the wrong items, a run of the wrong count, then too few runs
+// (incomplete), then no spread to compare with.
 function judge({ route, runs, against, rule, needs, priorSpread }) {
   const misses = [];
   runs.forEach((r, i) => { if (!(r.passes >= rule.passes)) misses.push(i + 1); });
@@ -152,6 +156,8 @@ function evaluateRoute(stamps, bar, route) {
     return j;
   };
   history.forEach(step);
+  // needs: the runs this entry must keep, as judged here, from the history alone. needsNext: the runs a new entry would
+  // need after this one, since step() sets everMet when this entry itself met.
   const needs = everMet ? 1 : 2;
   const current = entry ? step(entry) : { verdict: 'none', ...blank };
   return { ...current, needs, needsNext: everMet ? 1 : 2, everMet, attempts, entry };
@@ -175,4 +181,4 @@ function ordinal(n) {
   return `${n}${suffix}`;
 }
 
-module.exports = { readStamps, readBar, judge, evaluateRoute, routeVerdict, ordinal };
+module.exports = { readStamps, readBar, judge, evaluateRoute, routeVerdict, ordinal, isObj, own };

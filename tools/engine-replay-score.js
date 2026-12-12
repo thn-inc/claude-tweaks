@@ -58,11 +58,11 @@ const { modelsFor } = require('../plugin/bin/lib/engine/admit');
 const { parsePolicyModelConfig } = require('../plugin/bin/lib/model-profiles/policy-fragment');
 const { readReplaySet } = require('./engine-replay-score/replay-set');
 const { scoreItem, scrubOf, unreplayable } = require('./engine-replay-score/score-item');
-const { renderBlock, runOf } = require('./engine-replay-score/block');
+const { renderBlock } = require('./engine-replay-score/block');
 const { readWeights } = require('../plugin/bin/lib/engine/deputy-day');
 const lock = require('../plugin/bin/lib/engine/lock');
 const { readBar } = require('../plugin/bin/lib/engine/stamps');
-const { routeState, readStampFile, writeStampFile, recordRun, attemptRefusal, ROUTE_ROWS, BAR_PATH, STAMP_PATH } = require('./engine-replay-score/stamp');
+const { routeState, readStampFile, writeStampFile, recordRun, attemptRefusal, runOf, ROUTE_ROWS, BAR_PATH, STAMP_PATH } = require('./engine-replay-score/stamp');
 
 const ROOT = path.join(__dirname, '..');
 const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
@@ -70,6 +70,8 @@ const ROUTE_SIZE = { small: 'small', medium: 'medium' };
 const SIZES = ['small', 'medium'];
 const NAME = 'engine-replay-score.js';
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// A stamp file that cannot be read is never scored over: no run can repair it, so the line names the restore step.
+const UNREADABLE_STAMP = `${STAMP_PATH} cannot be read; no stamp written. Restore it from git (git checkout -- ${STAMP_PATH}), then score.`;
 
 const realDeps = () => ({
   stdout: (s) => process.stdout.write(`${s}\n`),
@@ -209,7 +211,7 @@ async function run(argv, given = {}) {
     }
     if (hasRow) {
       const read = readStampFile(root);
-      if (!read.ok) throw new ScoreError(`${STAMP_PATH} cannot be read; no stamp written`);
+      if (!read.ok) throw new ScoreError(UNREADABLE_STAMP);
       startState = scoredState(root, route);
       const refusal = attemptRefusal(read.stamps, { route, state: startState, bar });
       if (refusal !== null) throw new Refused(refusal);
@@ -322,10 +324,12 @@ async function run(argv, given = {}) {
     warn(`${NAME}: the scored files changed during the run; no stamp written`);
     return 1;
   }
+  // The stamp file is read three times: before scoring, for the refusal; again here just before the write, so a change
+  // made to it during the run is kept and not overwritten by the first read; and back after the write, to prove it parses.
   let written = null;
   try {
     const read = readStampFile(root);
-    if (!read.ok) throw new ScoreError(`${STAMP_PATH} cannot be read; no stamp written`);
+    if (!read.ok) throw new ScoreError(UNREADABLE_STAMP);
     const one = runOf(printed, { date: blockDate, items: wanted, of: total, weightsRead });
     writeStampFile(root, recordRun(read.stamps, { route, run: one, state: endState, bar }));
     const back = readStampFile(root);

@@ -11,7 +11,7 @@ const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js')
 const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radius-cli.js');
 const { removeScratchDir } = require('../../helpers/tmp-dir');
 const { chmodDenialSkip } = require('../../helpers/root');
-const { readBar } = require('../../../plugin/bin/lib/engine/stamps.js');
+const { readBar, readStamps } = require('../../../plugin/bin/lib/engine/stamps.js');
 const {
   STAMP_PATH, ROUTE_ROWS, stampHash, routeState, checkStamp, readStampFile, writeStampFile, recordRun,
 } = require('../../../tools/engine-replay-score/stamp.js');
@@ -74,6 +74,15 @@ const smallMessage = (first, third = '  This route has no bar: one run on its sm
 
 test('AC10.1: the committed stamp passes checkStamp', () => {
   assertStampHolds(ROOT);
+});
+
+// checkStamp skips a route with no entry, so a committed stamp that lost its small entry would pass unchecked.
+test('AC10.1: the committed stamp holds a small-route entry', () => {
+  const read = readStamps(readText(path.join(ROOT, STAMP_PATH)));
+  assert.equal(read.ok, true);
+  assert.equal(typeof read.routes.small, 'object');
+  assert.notEqual(read.routes.small, null);
+  assert.equal(typeof read.routes.small.hash, 'string');
 });
 
 test('AC2.1: a written stamp holds on an untouched copy', () => {
@@ -157,6 +166,18 @@ test('a bar.json that does not parse fails the stamp test with a named line', ()
   assert.deepEqual(checkStamp(tmp).errors, [`scored-stamp · plugin/engine/bar.json cannot be read: ${readBar('{ not json').error}`]);
 });
 
+test('a bar.json that cannot be read fails the stamp test with the same named line and does not throw', () => {
+  const tmp = tempRoot();
+  stampSmall(tmp);
+  const bar = path.join(tmp, 'plugin/engine/bar.json');
+  fs.rmSync(bar);
+  fs.mkdirSync(bar);
+  let errors;
+  assert.doesNotThrow(() => { ({ errors } = checkStamp(tmp)); });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^scored-stamp · plugin\/engine\/bar\.json cannot be read: E[A-Z]+$/);
+});
+
 test('AC5.1: CRLF contents hash like LF', () => {
   const lf = tempRoot();
   const crlf = tempRoot();
@@ -227,13 +248,13 @@ test('AC2.1 go-red: a hidden file or an editor backup beside the scored files is
   assert.ok(!names.some((n) => n.includes('.DS_Store') || n.endsWith('~') || n.includes('.hidden')));
 });
 
-const UNPARSED = `${STAMP_PATH} does not parse or lacks hash/scored: run node tools/engine-replay-score.js <replay set>`;
+const UNPARSED = (error) => `${STAMP_PATH}: ${error}. Restore it from git (git checkout -- ${STAMP_PATH}), then run node tools/engine-replay-score.js <replay set>`;
 
 test('AC2.1: a stamp whose scored list holds a non-string entry reports the parse error and does not throw', () => {
   const tmp = tempRoot();
   const stamp = legacyStamp(tmp);
   legacyStamp(tmp, { scored: [...stamp.scored, 7] });
-  assert.deepEqual(checkStamp(tmp).errors, [UNPARSED]);
+  assert.deepEqual(checkStamp(tmp).errors, [UNPARSED('a v 1 stamp lacks hash, scored, items or date')]);
   assert.equal(readStampFile(tmp).ok, false);
 });
 
