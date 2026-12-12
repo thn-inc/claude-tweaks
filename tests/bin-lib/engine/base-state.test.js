@@ -314,14 +314,14 @@ test('AC1.1: a rerun of lastPass that passes is changed main, failure tests, las
   assert.deepStrictEqual([f.changed, f.failure, f.lastPassed, f.base, f.mainHead, f.rejudge], ['main', 'tests', c1, c2, c2, false]);
   assert.deepStrictEqual(f.tests, ls);
   assert.deepStrictEqual(w.runs, [c1]);
-  assert.strictEqual(bs.readBases(w.dir).repos[SLUG].lastPass.at, files_iso(T0), 'the passing rerun records the pass');
-  assert.deepStrictEqual(f.machineThen, { ...FACTS, at: files_iso(T0 - 60 * MIN) });
+  assert.strictEqual(bs.readBases(w.dir).repos[SLUG].lastPass.at, isoAt(T0), 'the passing rerun records the pass');
+  assert.deepStrictEqual(f.machineThen, { ...FACTS, at: isoAt(T0 - 60 * MIN) });
   const [e] = w.events();
   assert.deepStrictEqual([e.changed, e.failure, e.lastPassed, e.base, e.failingTests], ['main', 'tests', c1, c2, 5]);
   valid(e);
   assert.deepStrictEqual(w.said, bs.failingBlock(SLUG, f, 0));
 });
-function files_iso(ms) { return new Date(ms).toISOString(); }
+function isoAt(ms) { return new Date(ms).toISOString(); }
 
 test('AC2.1: a rerun that fails is changed machine, with the run counted', async (t) => {
   const w = world(t);
@@ -335,14 +335,12 @@ test('AC2.1: a rerun that fails is changed machine, with the run counted', async
   assert.deepStrictEqual([f.changed, f.lastPassed, f.lastPassedRun], ['machine', c1, { tests: 3, same: true }]);
   assert.deepStrictEqual(f.machineNow, FACTS);
   valid(w.events()[0]);
-  const other = w.commit(failStatus(lines(2, 'b')));
   const g = world(t);
   g.pass(g.commit(failStatus(lines(2, 'b'))));
   const gc2 = g.commit(failStatus(ls));
   g.head.value = gc2;
   await g.enter(gc2, 'tests', ls);
   assert.deepStrictEqual(g.failing().lastPassedRun, { tests: 2, same: false });
-  assert.ok(other);
 });
 
 test('AC2.2: no recorded lastPass is cannot-tell with lastPassed null and no run', async (t) => {
@@ -469,14 +467,14 @@ test('AC7.1 AC7.2 AC7.3: a retry waits for an hour or a new head of main, and ru
   w.clock.now += MIN;
   assert.strictEqual(await w.retry(), 'same');
   assert.deepStrictEqual(w.runs, [c2], 'AC7.2');
-  assert.strictEqual(w.failing().triedAt, files_iso(w.clock.now));
+  assert.strictEqual(w.failing().triedAt, isoAt(w.clock.now));
   assert.strictEqual(await w.retry(), 'idle');
   const c3 = w.commit(failStatus(ls));
   w.head.value = c3;
   w.clock.now += MIN;
   assert.strictEqual(await w.retry(), 'same');
   assert.deepStrictEqual(w.runs, [c2, c3], 'AC7.3: at the new head');
-  assert.deepStrictEqual([w.failing().base, w.failing().mainHead, w.failing().mainTestedAt], [c3, c3, files_iso(w.clock.now)]);
+  assert.deepStrictEqual([w.failing().base, w.failing().mainHead, w.failing().mainTestedAt], [c3, c3, isoAt(w.clock.now)]);
   assert.strictEqual(await w.retry(), 'idle');
 });
 
@@ -492,7 +490,7 @@ test('AC8.1: a run that passes removes failing, records lastPass at the new base
   assert.strictEqual(await w.retry(), 'cleared');
   assert.strictEqual(w.failing(), null);
   const pass = bs.readBases(w.dir).repos[SLUG].lastPass;
-  assert.deepStrictEqual([pass.base, pass.at, pass.command, pass.machine], [c4, files_iso(w.clock.now), 'npm test', FACTS]);
+  assert.deepStrictEqual([pass.base, pass.at, pass.command, pass.machine], [c4, isoAt(w.clock.now), 'npm test', FACTS]);
   const cleared = events.newestEvents(w.dir).filter((e) => e.kind === 'cleared');
   assert.strictEqual(cleared.length, 1);
   assert.deepStrictEqual([cleared[0].base, cleared[0].text], [c4, bs.clearedText(c4)]);
@@ -532,7 +530,7 @@ test('a retry failing other tests ends the open wait and writes a new one', asyn
   w.clock.now += MIN;
   assert.strictEqual(await w.retry(), 'changed');
   assert.deepStrictEqual(w.failing().tests, other);
-  assert.strictEqual(w.failing().since, files_iso(T0));
+  assert.strictEqual(w.failing().since, isoAt(T0));
   assert.deepStrictEqual(w.events().map((e) => e.failingTests), [2, 3]);
   const open = events.readWaiting(w.dir)['base:' + SLUG].event;
   assert.notStrictEqual(open.key, before);
@@ -551,7 +549,7 @@ test('a retry whose base cannot be run only moves triedAt and says so once', asy
   w.clock.now += 61 * MIN;
   assert.strictEqual(await w.retry(), 'unrunnable');
   const f = w.failing();
-  assert.deepStrictEqual([f.base, f.mainHead, f.triedAt], [c2, c2, files_iso(w.clock.now)]);
+  assert.deepStrictEqual([f.base, f.mainHead, f.triedAt], [c2, c2, isoAt(w.clock.now)]);
   assert.strictEqual(w.said.filter((l) => l.startsWith(SLUG + ': the base 1111111 could not be run')).length, 1);
   assert.strictEqual(w.events().length, 1);
 });
@@ -571,7 +569,6 @@ test('an interrupted main run writes nothing', async (t) => {
 
 test('Review Focus 1: a kill after bases.json and before the event: syncWaits writes it once; a kill after clearFailing and before the cleared event: once', async (t) => {
   const w = world(t);
-  const c1 = 'a'.repeat(40);
   const f = failing({ base: A, lastPassed: F, tests: lines(2) });
   bs.recordFailing(w.dir, SLUG, f);
   assert.deepStrictEqual(events.readWaiting(w.dir), {});
@@ -580,18 +577,17 @@ test('Review Focus 1: a kill after bases.json and before the event: syncWaits wr
   assert.deepStrictEqual(sync(), []);
   assert.strictEqual(w.events().length, 1);
   valid(w.events()[0]);
-  bs.recordPass(w.dir, SLUG, { ...PASS, base: c1, endedAt: T0 });
+  bs.recordPass(w.dir, SLUG, { ...PASS, base: F, endedAt: T0 });
   bs.clearFailing(w.dir, SLUG);
   assert.deepStrictEqual(sync(), []);
   assert.deepStrictEqual(sync(), []);
   const cleared = events.newestEvents(w.dir).filter((e) => e.kind === 'cleared');
   assert.strictEqual(cleared.length, 1);
-  assert.strictEqual(cleared[0].base, c1);
+  assert.strictEqual(cleared[0].base, F);
   valid(cleared[0]);
   // a kill inside the wait's own start (recorded, not appended) is finished by the next sync
   bs.recordFailing(w.dir, SLUG, f);
   const key = 'base:' + SLUG;
-  const orig = events.appendEvent;
   let killed = false;
   const realFs = fs.appendFileSync;
   mock.method(fs, 'appendFileSync', (...a) => { if (!killed) { killed = true; throw new Error('killed'); } return realFs(...a); });
@@ -601,7 +597,6 @@ test('Review Focus 1: a kill after bases.json and before the event: syncWaits wr
   assert.deepStrictEqual(sync(), [SLUG]);
   assert.deepStrictEqual(sync(), []);
   assert.strictEqual(w.events().length, 2);
-  assert.ok(orig);
 });
 
 test('syncWaits changes nothing while bases.json may not be read', (t) => {
@@ -656,4 +651,108 @@ test('sweepCopies removes the folder of a repository that left the list', (t) =>
   bs.sweepCopies(dir, []);
   assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'bases')), []);
   bs.sweepCopies(tmp(), []);
+});
+
+// ---- fix round 1 ----
+
+test('a base that passed here and fails again is machine: no rerun, lastPassed the base, the block and the event', async (t) => {
+  const w = world(t);
+  const ls = lines(3);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  w.pass(c2);
+  await w.enter(c2, 'tests', ls);
+  assert.deepStrictEqual(w.runs, [], 'the failing run is the rerun');
+  const f = w.failing();
+  assert.deepStrictEqual([f.changed, f.lastPassed, f.lastPassedRun, f.machineThen, f.machineNow], ['machine', c2, { tests: 3, same: true }, { ...FACTS, at: isoAt(T0 - 60 * MIN) }, FACTS]);
+  const block = bs.failingBlock(SLUG, f, 2);
+  assert.strictEqual(block[0], 'setup · ' + SLUG + ': main at ' + c2.slice(0, 7) + ' fails 3 tests on this machine');
+  assert.strictEqual(block[1], '  main at ' + c2.slice(0, 7) + ' passed here on 2026-12-14 and fails now: this machine changed, not main');
+  assert.strictEqual(block[2], '  no recorded fact differs from the last pass, on 2026-12-14');
+  assert.strictEqual(block[3], '  the engine starts no visit in this repository until a base passes here · it tries again every hour');
+  const [e] = w.events();
+  assert.deepStrictEqual([e.changed, e.lastPassed, e.base], ['cannot-tell', null, c2]);
+  assert.strictEqual(e.text, bs.waitingText(f));
+  assert.ok(e.text.includes('this machine changed, not main'));
+  valid(e);
+  assert.deepStrictEqual(w.said, block);
+});
+
+test('an install failure on the base that passed here is machine too', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c2 = w.commit('pass', 'broken');
+  w.head.value = c2;
+  w.pass(c2);
+  await w.enter(c2, 'install', []);
+  const f = w.failing();
+  assert.deepStrictEqual([f.changed, f.failure, f.lastPassedRun], ['machine', 'install', { tests: 0, same: true }]);
+  const [e] = w.events();
+  assert.deepStrictEqual([e.changed, e.lastPassed, e.failingTests], ['cannot-tell', null, 0]);
+  valid(e);
+});
+
+test('a stop that kills the install gives interrupted, not a failed install', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'ok');
+  const sig = { aborted: false, reason: 'pause' };
+  w.ctx.signal = sig;
+  w.ctx.runInstallCommand = async () => { sig.aborted = true; return { outcome: 'failed', code: 137, output: 'killed' }; };
+  assert.strictEqual((await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card })).outcome, 'interrupted');
+  // the judge reads it as no verdict
+  const c2 = w.commit(failStatus(lines(2)), 'ok');
+  w.head.value = c2;
+  w.pass(c1);
+  sig.aborted = false;
+  await w.enter(c2, 'tests', lines(2));
+  const f = w.failing();
+  assert.deepStrictEqual([f.changed, f.rejudge, f.lastPassed], ['cannot-tell', true, c1]);
+  // and a retry's main run writes nothing
+  const before = fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8');
+  sig.aborted = false;
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await w.retry(), 'interrupted');
+  assert.strictEqual(fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8'), before);
+});
+
+test('entering with another verdict keeps the original since', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  w.clock.now += 5 * MIN;
+  assert.deepStrictEqual(await w.enter(c2, 'tests', lines(3, 'b')), { started: true });
+  assert.strictEqual(w.failing().since, isoAt(T0));
+  assert.strictEqual(w.failing().triedAt, isoAt(T0 + 5 * MIN));
+});
+
+test('an open wait with no recorded base ends without a cleared event, said once', (t) => {
+  const w = world(t);
+  const scope = 'base:' + SLUG;
+  const event = { kind: 'waiting', repo: SLUG, item: null, reason: 'setup', cause: 'base-failed', changed: 'main', failure: 'tests', lastPassed: F, failingTests: 1, text: 'x' };
+  events.startWait({ dir: w.dir, scope, event, now: T0, account: 'a1', validate: () => ({ ok: true }) });
+  const said = [];
+  const sync = () => bs.syncWaits({ dir: w.dir, now: T0, account: 'a1', say: (x) => said.push(x) });
+  assert.deepStrictEqual(sync(), []);
+  assert.deepStrictEqual(events.readWaiting(w.dir), {});
+  assert.strictEqual(events.newestEvents(w.dir).filter((e) => e.kind === 'cleared').length, 0);
+  events.startWait({ dir: w.dir, scope, event, now: T0, account: 'a1', validate: () => ({ ok: true }) });
+  sync();
+  assert.strictEqual(said.length, 1);
+  assert.ok(!said[0].includes('undefined'));
+});
+
+test('a passing main run whose write is refused is not cleared, and says so', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  const inner = w.ctx.runTestCommand;
+  w.ctx.runTestCommand = async (a) => { const r = await inner(a); fs.writeFileSync(path.join(w.dir, bs.BASES_FILE), '{not json'); return r; };
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'unrunnable');
+  assert.ok(w.said.some((l) => l.includes('may not be written')), w.said.join('\n'));
+  assert.strictEqual(events.newestEvents(w.dir).filter((e) => e.kind === 'cleared').length, 0);
 });

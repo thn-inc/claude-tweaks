@@ -14,6 +14,7 @@ const workspace = require('./workspace');
 const pulls = require('./pulls');
 const events = require('./events');
 const baseTest = require('./base-test');
+const { stopped } = require('./item-state');
 const { runTest } = require('./test-step');
 
 const BASES_FILE = 'bases.json';
@@ -161,7 +162,9 @@ function failingBlock(repo, failing, held) {
     const diff = factLines(then, failing.machineNow);
     return [
       first,
-      `  the last base that passed here, ${lp}, ${now}: this machine changed, not main`,
+      failing.lastPassed === failing.base
+        ? `  main at ${sha7(failing.base)} passed here on ${day} and fails now: this machine changed, not main`
+        : `  the last base that passed here, ${lp}, ${now}: this machine changed, not main`,
       diff.length ? `  differs from the last pass, on ${day}: ${diff.join(' · ')}` : `  no recorded fact differs from the last pass, on ${day}`,
       '  the engine starts no visit in this repository until a base passes here · it tries again every hour',
     ];
@@ -212,6 +215,8 @@ async function runBaseAt(ctx, { repo, commit, card }) {
     runTestCommand: ctx.runTestCommand, runInstallCommand: ctx.runInstallCommand, openPackages: ctx.openPackages,
   });
   const endedAt = ctx.now();
+  // a stop of the engine may have killed the install or the test command: what failed is then no verdict on the base
+  if (run.setupFault && await stopped(ctx.signal)) return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
   if (run.setupFault) {
     if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
     return unrunnable(run.detail || 'the test command could not be run');
@@ -232,9 +237,10 @@ async function judgeFailingBase(ctx, { repo, card, failure, tests, base = null, 
   const entry = readBases(ctx.dir, { say }).repos[repo];
   const pass = comparablePass(entry, { command: baseTest.baselineCommand(card), install: installOf(card) });
   const verdict = (extra) => ({ changed: 'cannot-tell', lastPassed: null, lastPassedRun: null, machineThen: null, machineNow, rejudge: false, ...extra });
-  // a base that passed and now fails is no comparison with itself (an event's lastPassed differs from its base)
-  if (!pass || pass.base === base) return verdict({});
+  if (!pass) return verdict({});
   const machineThen = { ...pass.machine, at: pass.at };
+  // the failing run is itself the rerun of the base that passed here: the machine changed, and nothing is run again
+  if (pass.base === base) return verdict({ changed: 'machine', lastPassed: base, machineThen, lastPassedRun: { tests: failingCount(tests), same: true } });
   const kept = { lastPassed: pass.base, machineThen };
   const r = await runBaseAt(ctx, { repo, commit: pass.base, card });
   if (r.outcome === 'passed') {
@@ -252,11 +258,14 @@ async function judgeFailingBase(ctx, { repo, card, failure, tests, base = null, 
 const sameVerdict = (failing, failure, tests) => verdictKey(failing.failure, failing.tests) === verdictKey(failure, tests);
 const fingerprint = (failing) => [failing.changed, failing.failure, verdictKey(failing.failure, failing.tests)].join('|');
 
+const sameBasePass = (failing) => failing.changed === 'machine' && failing.lastPassed === failing.base;
+const eventCannotTell = (failing) => failing.changed === 'cannot-tell' || sameBasePass(failing);
 function waitEvent(repo, failing) {
   return {
-    kind: 'waiting', repo, item: null, reason: 'setup', cause: 'base-failed', changed: failing.changed, failure: failing.failure, base: failing.base,
+    kind: 'waiting', repo, item: null, reason: 'setup', cause: 'base-failed', changed: eventCannotTell(failing) ? 'cannot-tell' : failing.changed, failure: failing.failure, base: failing.base,
     // the event's shape ties lastPassed to a verdict: none while the engine cannot tell, though bases.json keeps the pass for the block
-    lastPassed: failing.changed === 'cannot-tell' ? null : failing.lastPassed,
+    // (the machine verdict of a base that passed here and fails now has lastPassed equal to its base: the event cannot tell either)
+    lastPassed: eventCannotTell(failing) ? null : failing.lastPassed,
     failingTests: failing.failure === 'install' ? 0 : failingCount(failing.tests), text: waitingText(failing),
   };
 }
@@ -284,6 +293,11 @@ function syncWaits({ dir, now, account, say = noSay }) {
     if (isObject(entry) && isObject(entry.failing)) continue;
     const pass = isObject(entry) && isObject(entry.lastPass) ? entry.lastPass.base : null;
     const base = pass || (open.event && open.event.base);
+    if (typeof base !== 'string' || base === '') {
+      sayOnce(say, `${fileOf(dir)}:${scope}:no-base`, `${repo}: the failing-base wait ended with no cleared event: no base is recorded for it`);
+      events.endWait({ dir, scope, now, account });
+      continue;
+    }
     events.endWait({ dir, scope, now, account, event: { kind: 'cleared', repo, item: null, reason: 'setup', cause: 'base-failed', base, text: clearedText(base) } });
   }
   return written;
@@ -318,7 +332,7 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
   const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
   const now = isoOf(ctx);
   const failing = {
-    since: now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
+    since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
   };
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false };
@@ -372,7 +386,11 @@ async function retryFailing(ctx, { repo, card, say = noSay }) {
   }
   if (r.outcome === 'passed') {
     recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
-    clearFailing(ctx.dir, repo, { say });
+    const cleared = clearFailing(ctx.dir, repo, { say });
+    if (!cleared && load(ctx.dir, noSay).blocked) {
+      onceOf(ctx, say)(`${ctx.dir}:${repo}:clear-refused`, `${repo}: main at ${sha7(commit)} passes, but ${BASES_FILE} may not be written: the failing state stays`);
+      return 'unrunnable';
+    }
     syncOf(ctx, say);
     return 'cleared';
   }
