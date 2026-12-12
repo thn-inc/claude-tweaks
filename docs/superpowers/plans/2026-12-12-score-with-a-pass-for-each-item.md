@@ -41,8 +41,8 @@
 - A `size` file with a trailing newline or CRLF (`medium\r\n`) must read as `medium` (Task 1 test).
 - An item whose merged diff renames a test file to a non-test path, or a non-test file to a test path: only test paths at their merged location are written; a removed old test path is removed (Task 4 test).
 - A merged test path whose first line of failure names the scratch folder must print `<scratch>`, never the absolute path (Task 4 test).
-- `--route` given twice, `--route` with no value, or an unknown flag: exit 2 with the usage line (Task 6 test).
-- A run where every item is not run: the block still prints, its median and cost read `-` (Task 5 test).
+- `--route` given twice, `--route` with no value, or an unknown flag: exit 2 with the usage line (Task 7 test).
+- A run where every item is not run: the block still prints, its median and cost read `-` (Task 6 test).
 
 ---
 
@@ -117,7 +117,7 @@ Expected: PASS
 
 **Interfaces:**
 - Consumes: Task 2's `passOf`.
-- Produces: `scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', weights = null, deps, signal })`. The scoring line's keys, in order: `item, testsFirstTime, filesChanged, filesBesideMerged, tokens, findings, [held], route, pass, [failed], ceilings, trips, testsLastTime` (Task 4 adds `mergedTests`, Task 4b `points`; until then they are absent). `buildTries` returns `ceilings` (its ends with `outcome === 'ceiling'`, every try, the last included); `buildVisits` takes and returns `trips` and sums `ceilings` over its visits.
+- Produces: `scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', weights = null, deps, signal })`. The scoring line's keys, in order: `item, testsFirstTime, filesChanged, filesBesideMerged, tokens, findings, [held], route, pass, [failed], ceilings, trips, testsLastTime` (Task 4 adds `mergedTests`, Task 5 `points`; until then they are absent). `buildTries` returns `ceilings` (its ends with `outcome === 'ceiling'`, every try, the last included); `buildVisits` takes and returns `trips` and sums `ceilings` over its visits.
 
 - [ ] **Step 1: Write the failing tests** (fake launcher and runner as the file's existing ones; a runner whose result is a function of its call number):
   - `'AC1.1: a failing first test then a passing one makes one trip back and passes'` — line has `trips: 1`, `testsFirstTime: false`, `pass: true`, no `failed`; the second Build's material holds `failing-output` equal to the first runner output.
@@ -158,7 +158,7 @@ Expected: FAIL after Step 1
       held = 'a third trip back to build would be needed (finding)'
     end
   ```
-  The engine's findings-over text: `the open findings are {size} characters; the limit a worker can be handed is {limit}`. `reviewTries` takes `material` and `openIds` and passes them to `review.runReview`. Tokens stay the sum of every visit's Build and Review blocks; keep Build's and Review's blocks in two lists (Task 4b weighs them). Build the line, then `{ pass, failed } = passOf(line)` on the assembled line (no `givenBack` on the small route). Update the comment on `buildVisits` ("The harness takes no other trip back") and the file header to the new trips.
+  The engine's findings-over text: `the open findings are {size} characters; the limit a worker can be handed is {limit}`. `reviewTries` takes `material` and `openIds` and passes them to `review.runReview`. Tokens stay the sum of every visit's Build and Review blocks; keep Build's and Review's blocks in two lists (Task 5 weighs them). Build the line, then `{ pass, failed } = passOf(line)` on the assembled line (no `givenBack` on the small route). Update the comment on `buildVisits` ("The harness takes no other trip back") and the file header to the new trips.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -201,7 +201,7 @@ Expected: PASS
 
 - [ ] **Step 5: Commit** `git commit -m "Lay the merged change's own tests over the route's tree — printed, not part of the pass"`
 
-### Task 4b: Points per item
+### Task 5: Points per item
 
 **Files:**
 - Modify: `tools/engine-replay-score/score-item.js`
@@ -230,7 +230,7 @@ Expected: PASS
 
 - [ ] **Step 5: Commit** `git commit -m "Weigh each replay item's tokens into points — Build and Review by their own models"`
 
-### Task 5: The score block
+### Task 6: The score block
 
 **Files:**
 - Create: `tools/engine-replay-score/block.js`
@@ -265,7 +265,7 @@ Expected: PASS
 
 - [ ] **Step 5: Commit** `git add tools/engine-replay-score/block.js tests/engine-replay-score/block.test.js` and `git commit -m "Render the walk-0 score block for one replay run"`
 
-### Task 6: The CLI: --route, --items, the block, the stamp rule
+### Task 7: The CLI: --route, --items, the block, the stamp rule
 **Review risk:** high
 
 **Files:**
@@ -273,7 +273,7 @@ Expected: PASS
 - Test: `tests/engine-replay-score/cli.test.js`
 
 **Interfaces:**
-- Consumes: Task 1 (`size`), Task 2 (`unreplayable`), Task 3/4b (`scoreItem`'s `route`, `weights`), Task 5 (`renderBlock`).
+- Consumes: Task 1 (`size`), Task 2 (`unreplayable`), Tasks 3 and 5 (`scoreItem`'s `route`, `weights`), Task 6 (`renderBlock`).
 - Produces: `run(argv, deps)` with new deps `engineDir: () => string` (default `lock.engineDir()`); weights read with `deputy-day.readWeights(dir)` (`{ ok }` → the object; anything else, or a throw → null).
 
 - [ ] **Step 1: Write the failing tests** in `cli.test.js` (the file's `setup`, fake `scoreItem`; update `KEYS`/`lineOf` to the new line):
@@ -285,7 +285,7 @@ Expected: PASS
   - `'AC14.1: no flag behaves as today and writes the stamp when every item ran'` — exit 0, stamp written, stderr ends with `scored 2 of 2 items; stamp written to plugin/engine/scored.json`.
   - `'a run other than small items on the small route writes no stamp'` — `--items medium`: exit 0, no stamp, stderr has `no stamp written: one stamp for each route is not in this release`.
   - `'AC12.1: the block prints on stderr after the last item line'` — stderr holds `renderBlock`'s lines before the stamp line; its date is `deps.now()`'s UTC date; stdout holds item lines only.
-  - `'AC12.2: weights.json missing gives points null and a - cost'` — `engineDir` pointing at an empty folder; the real-harness case is Task 4b's, here the block's first line contains `this score cost - points`.
+  - `'AC12.2: weights.json missing gives points null and a - cost'` — `engineDir` pointing at an empty folder; the real-harness case is Task 5's, here the block's first line contains `this score cost - points`.
   - `'an item with no known size is in no selection, is printed, and blocks the stamp'` — a folder whose `size` holds `large` beside two small ones, no flag: stdout holds its notRun line, the block's count is `2 small items`, exit 1, no stamp.
   - `'a route other than small and medium needs --items'` — a root whose `routes.other` replays: `--route other` alone is exit 2 with the usage line; `--route other --items small` runs.
   - Review Focus: `'usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line'`; extend the existing `'usage: ...'` test's expected usage string to the new one.
@@ -304,7 +304,7 @@ Expected: PASS
 
 - [ ] **Step 5: Commit** `git commit -m "Add --route and --items to the replay score — print the block, stamp only the default run"`
 
-### Task 7: The documents
+### Task 8: The documents
 
 **Files:**
 - Modify: `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`
@@ -320,20 +320,20 @@ Expected: PASS; and `git grep -n "only trip back the harness takes"` prints noth
 
 - [ ] **Step 3: Commit** `git commit -m "Describe the replay score's pass, trips back, flags and block — journey and setup doc"`
 
-Waived tools/engine-replay-score/stamp.js: guarded; this part needs it unchanged (Gotchas) — Task 6 only calls its existing exports.
+Waived tools/engine-replay-score/stamp.js: guarded; this part needs it unchanged (Gotchas) — Task 7 only calls its existing exports.
 Waived tests/bin-lib/engine/scored-stamp.test.js: guarded; no scored file (process.json, briefs, docs/workers) changes in this plan, so it stays green untouched.
 
 ## Spec coverage map
 
 | Deliverable | Task |
 |---|---|
-| Item size | 1, 6 |
-| Flags | 2 (table), 6 |
+| Item size | 1, 7 |
+| Flags | 2 (table), 7 |
 | Trips back | 3 |
 | Ceilings counted | 3 |
 | The pass | 2, 3 |
 | Merged tests | 4 |
-| JSON line keys, points | 3, 4, 4b |
-| Score block | 5, 6 |
-| Stamp writing | 6 |
-| Docs | 7 |
+| JSON line keys, points | 3, 4, 5 |
+| Score block | 6, 7 |
+| Stamp writing | 7 |
+| Docs | 8 |
