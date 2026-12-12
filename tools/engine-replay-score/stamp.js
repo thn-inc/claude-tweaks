@@ -245,7 +245,8 @@ function message(first, route, stamps, bar) {
 }
 
 // The legacy branch, for a v 1 stamp: today's whole-file hash over the stamp's own scored list. Removal condition: delete
-// it in the first change to stamp.js after the committed stamp is v 2.
+// it in the first change to stamp.js after the committed stamp is v 2 and no entry in its routes is legacy (the small
+// route has been rescored).
 function legacyChanged(root, entry, st) {
   if (st.scored.length !== entry.scored.length || st.scored.some((n, i) => n !== entry.scored[i])) return true;
   if (!entry.scored.every((n) => isFile(path.join(root, n)))) return true;
