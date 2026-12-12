@@ -7,6 +7,7 @@
 // reporter, #3043), generic.
 // `extractFailingFiles` (#1925) names the failing TEST files the same way,
 // ANSI-stripped, for the runner's flaky retry; `[]` when nothing parses.
+// `failingTestDetails` lists each failing test with its first failure line.
 // `unattributedFailureCount` accounts spec, tap, and the jest/vitest dialects
 // of summary (#3480); pytest and an ambiguous summary log return null.
 'use strict';
@@ -321,6 +322,81 @@ function failingTestsByFile(text, family, { cwd = process.cwd(), located = false
     }
   }
   return byFile;
+}
+
+// Every failing test with its first failure line, in log order: Array<{file,
+// name, line}> — file relativized like failingTestsByFile's keys, name as the
+// log prints it (null when a spec entry's name line does not parse), line the
+// failure's first message line (null when none). The same ownOnly rule as
+// failingTestsByFile applies: a TAP parent with top-level failureType
+// 'subtestsFailed' and any # SKIP / # TODO point (spec or TAP) are left out.
+// spec: the first non-empty body line after the `✖ name (…)` line, minus a
+// leading error-class prefix; a bare class name (`Error`) or a stack frame
+// (`at …`) carries no message, so it reads null. tap: the block's own
+// top-level `error:` key — a quoted scalar unquoted, or a block scalar's
+// first non-empty line. Every other family returns [].
+const SPEC_DIRECTIVE_RE = /^[✖⚠] .* \(\d[\d.]*ms\) # (?:SKIP|TODO)\b/;
+const ERROR_CLASS_PREFIX_RE = /^[A-Za-z_$][\w$.]*(?: \[[A-Z0-9_]+\])?: /;
+const BARE_ERROR_CLASS_RE = /^[A-Za-z_$][\w$.]*(?: \[[A-Z0-9_]+\])?$/;
+const STACK_FRAME_RE = /^at /;
+
+function specFirstLine(body) {
+  const first = body.map((l) => l.trim()).find((l) => l !== '');
+  if (first === undefined || STACK_FRAME_RE.test(first) || BARE_ERROR_CLASS_RE.test(first)) return null;
+  return first.replace(ERROR_CLASS_PREFIX_RE, '');
+}
+
+// The first non-empty line of a YAML scalar value written inline (quoted or
+// plain), or null.
+function yamlInlineFirstLine(value) {
+  let text = value;
+  if (/^'.*'$/.test(value)) text = value.slice(1, -1).replace(/''/g, "'");
+  else if (/^".*"$/.test(value)) {
+    try { text = JSON.parse(value); } catch { text = value.slice(1, -1); }
+  }
+  return text.split('\n').find((l) => l.trim() !== '') ?? null;
+}
+
+// A TAP block's own top-level `error:` first line, or null. Only the block's
+// own top-level key lines are read (keys), never a quoted child's nested one.
+function tapFirstLine(block) {
+  const keyLine = block.keys.map((l) => l.replace(/\r$/, '')).find((l) => /^\s*error:/.test(l));
+  if (keyLine === undefined) return null;
+  const [, indent, rest] = keyLine.match(/^(\s*)error:\s*(.*)$/);
+  if (!/^[|>][+-]?\d*$/.test(rest)) return rest === '' ? null : yamlInlineFirstLine(rest);
+  const body = block.body.map((l) => l.replace(/\r$/, ''));
+  for (let i = body.indexOf(keyLine) + 1; i > 0 && i < body.length; i++) {
+    if (body[i].trim() === '') continue;
+    if (body[i].length - body[i].trimStart().length <= indent.length) return null;
+    return body[i].trim();
+  }
+  return null;
+}
+
+function failingTestDetails(text, family, { cwd = process.cwd(), exists } = {}) {
+  const details = [];
+  const lines = stripAnsi(text).split('\n');
+  if (family === 'spec') {
+    for (const { file, next, body } of specEntries(lines)) {
+      const rel = relativize(file, cwd);
+      if (!isRetryableFile(rel, exists) || SPEC_DIRECTIVE_RE.test(next)) continue;
+      const m = next.match(SPEC_FAIL_NAME_RE);
+      const name = m ? m[1] : null;
+      details.push({ file: rel, name: name !== null && relativize(name, cwd) === rel ? rel : name, line: specFirstLine(body) });
+    }
+  }
+  if (family === 'tap') {
+    for (const block of tapBlocks(lines)) {
+      const [, name, directive] = block.line.replace(/\r$/, '').match(TAP_NAME_RE);
+      if (directive) continue;
+      if (block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'")) continue;
+      const line = tapFirstLine(block);
+      tapBlockFiles(block, cwd, exists).forEach((rel) => {
+        details.push({ file: rel, name: relativize(name, cwd) === rel ? rel : name, line });
+      });
+    }
+  }
+  return details;
 }
 
 // The `ℹ cancelled N` (spec) / `# cancelled N` (tap) count, or null when the
@@ -811,7 +887,7 @@ function extractFailingFiles(text, family, { cwd = process.cwd(), exists } = {})
 
 module.exports = {
   sniffFamily, extractFailingRegion, parseCounts, summaryLine,
-  stripAnsi, extractFailingFiles, countUnmatchedFailures, unattributedFailureCount, summaryDialect, fileLevelFailures, failingTestsByFile, specEntryCount,
+  stripAnsi, extractFailingFiles, countUnmatchedFailures, unattributedFailureCount, summaryDialect, fileLevelFailures, failingTestsByFile, failingTestDetails, specEntryCount,
   cancelledCount, timeoutEvidence, testTree, tapLines, TEST_FILE_RE,
   MAX_REGION_LINES, GENERIC_TAIL_LINES, MAX_LINE_CHARS,
 };
