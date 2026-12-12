@@ -86,4 +86,4 @@ files:
 
 ## Origin
 
-Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task).
+Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block.
