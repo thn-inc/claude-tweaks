@@ -56,8 +56,10 @@ const POLICY_PATH = path.join('.claude-tweaks', 'policy.yml');
 const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command', '--log': 'log' });
 // What may follow a root for it to be the whole path prefix (tools/engine-replay-score/score-item.js's ROOT_END).
 const CUT_MARK = '...';
-// What a cut root's fragment may follow: no path name continues across these.
-const FRAGMENT_START = /[\s'"`([<{=:,;]/;
+// A character a path name continues with: a cut root's fragment right after one is part of a longer name, not a root.
+const NAME_CHAR = /[A-Za-z0-9._~-]/;
+// A terminal colour or cursor sequence just before the fragment ends there, so its final letter is no name character.
+const ANSI_END = /\x1b\[[0-9;]*[A-Za-z]$/;
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 
 // FAILING_TOTALS without its m flag, matched line by line: the /m pattern over a 2 MB output is not bounded
@@ -106,7 +108,7 @@ function releaseLine({ branch, lastGreen, release }) {
 // Each root by its given and its real spelling, longest first, replaced only as a whole path prefix. A text an earlier step
 // cut (it ends with `...`, collapse's mark) can end inside a root: the longest such fragment of at least two characters is
 // replaced with that root's label too, since the scrub here runs after runTest's own cut. The fragment must start where a
-// path can (the text's start, or after FRAGMENT_START); when it begins several roots, the shortest root names it, since the
+// path can (not right after a NAME_CHAR, unless that character ends an ANSI sequence); when it begins several roots, the shortest root names it, since the
 // fragment cannot tell them apart and the shorter one is all it has named so far.
 function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   const pairs = [];
@@ -116,7 +118,7 @@ function edgeScrubber({ clone = null, checkout = null, home = null } = {}) {
   }
   pairs.sort((a, b) => b[0].length - a[0].length);
   const rules = pairs.map(([form, label]) => [new RegExp(`${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${ROOT_END}`, 'g'), label]);
-  const startsPath = (body, at) => at === 0 || FRAGMENT_START.test(body[at - 1]);
+  const startsPath = (body, at) => at === 0 || !NAME_CHAR.test(body[at - 1]) || ANSI_END.test(body.slice(Math.max(0, at - 16), at));
   const fragment = (body) => {
     let best = null;
     for (const [form, label] of pairs) {
