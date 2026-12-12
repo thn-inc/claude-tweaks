@@ -41,7 +41,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run: execRun } = require('./lib/engine-exec/exec');
+const { run: execRun, childEnv } = require('./lib/engine-exec/exec');
 const accountPick = require('./lib/engine/account-pick');
 const lock = require('./lib/engine/lock');
 const files = require('./lib/engine/files');
@@ -76,8 +76,6 @@ const USAGE = 'usage: engine once [#N ...]';
 const STAY_UP = new Set(['tokens', 'no-allowance', 'ci']);
 
 const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
-const pick = (env, keys) => Object.fromEntries(keys.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
-const childEnv = (env) => pick(env, ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
 
 function parseArgs(args) {
   const numbers = [];

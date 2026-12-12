@@ -13,7 +13,7 @@
 //
 // The run. Without --command the command is the card's tests.baseline (base-test.js's baselineCommand). It goes through the
 // real runTest with worker.js's runners, so a change to the sandbox or to how the step runs tests changes this check with it.
-// git starts only through engine-exec/exec.js's run, with the caller's PATH and HOME only (engine.js's childEnv keys) and
+// git starts only through engine-exec/exec.js's run, with exec.js's childEnv of the caller's env (PATH and the home only) and
 // GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM at /dev/null. The output
 // cap is COMMAND_OUTPUT, not the process data's worker.commandOutput: the whole test set's output is the report's input.
 //
@@ -30,7 +30,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run } = require('../engine-exec/exec');
+const { run, childEnv } = require('../engine-exec/exec');
 const { canonicalRealpath } = require('../path-guard');
 const { runTest } = require('./test-step');
 const { baselineCommand } = require('./base-test');
@@ -58,9 +58,6 @@ const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command
 const CUT_MARK = '...';
 const ROOT_END = '(?=$|[/\\s\'"`),:]|[.;\\]>]+(?:\\s|$))';
 
-// The same keys as engine.js's childEnv: a git child gets no token or other ambient variable of the caller.
-const CHILD_ENV_KEYS = Object.freeze(['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
-const childEnv = (env) => Object.fromEntries(CHILD_ENV_KEYS.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
 // FAILING_TOTALS without its m flag, matched line by line: the /m pattern over a 2 MB output is not bounded
 // (regex-scan-linearity, "Split on '\n' and match each line without m").
 const TOTALS_LINE = new RegExp(FAILING_TOTALS.source);
