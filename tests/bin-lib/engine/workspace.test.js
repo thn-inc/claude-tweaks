@@ -1676,3 +1676,82 @@ test('a git diff that fails is { failed } with its own message first, and leaves
   assert.strictEqual(fs.existsSync(path.join(e.w.itemDir, '.work.patch.tmp')), false);
   assert.strictEqual(fs.existsSync(path.join(e.keptDir, 'work.patch')), false);
 });
+
+// ---- baseCopyAt (#7000) ----
+const baseDirOf = (w) => path.join(w.root, 'engine', 'bases', 'acme-widgets');
+const baseAt = (w, commit, extra = {}) => ws.baseCopyAt({ exec: w.exec, github: w.github, slug: SLUG, baseDir: baseDirOf(w), baseRef: 'trunk', commit, ...extra });
+
+test('baseCopyAt clones once and reuses the copy, detached at the asked commit with a clean tree', (t) => {
+  const w = world(t);
+  const first = w.base();
+  const r1 = baseAt(w, first);
+  assert.strictEqual(r1.workDir, path.join(baseDirOf(w), 'work'));
+  assert.strictEqual(w.sh(r1.workDir, 'rev-parse', 'HEAD'), first);
+  assert.strictEqual(r1.tree, w.sh(r1.workDir, 'rev-parse', 'HEAD^{tree}'));
+  assert.strictEqual(w.sh(r1.workDir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD');
+  const moved = moveBase(w, 'b.txt', 'moved\n');
+  const clones = () => w.calls.filter((c) => sub(c) === 'clone').length;
+  const before = clones();
+  const r2 = baseAt(w, moved);
+  assert.strictEqual(clones(), before);
+  assert.strictEqual(w.sh(r2.workDir, 'rev-parse', 'HEAD'), moved);
+  assert.strictEqual(fs.readFileSync(path.join(r2.workDir, 'b.txt'), 'utf8'), 'moved\n');
+  assert.strictEqual(w.sh(r2.workDir, 'status', '--porcelain'), '');
+  const r3 = baseAt(w, first);
+  assert.strictEqual(w.sh(r3.workDir, 'rev-parse', 'HEAD'), first);
+});
+
+test('baseCopyAt: a copy left mid-run (an untracked file, a changed file, an index.lock) is put back by the next call', (t) => {
+  const w = world(t);
+  const c = w.base();
+  const { workDir } = baseAt(w, c);
+  fs.writeFileSync(path.join(workDir, 'junk.txt'), 'x');
+  fs.writeFileSync(path.join(workDir, 'a.txt'), 'changed\n');
+  fs.writeFileSync(path.join(workDir, '.git', 'index.lock'), '');
+  const r = baseAt(w, c);
+  assert.strictEqual(fs.existsSync(path.join(workDir, 'junk.txt')), false);
+  assert.strictEqual(fs.readFileSync(path.join(workDir, 'a.txt'), 'utf8'), 'a\n');
+  assert.strictEqual(fs.existsSync(path.join(workDir, '.git', 'index.lock')), false);
+  assert.strictEqual(w.sh(r.workDir, 'status', '--porcelain'), '');
+});
+
+test('baseCopyAt: a copy whose .git is broken is removed and cloned again', (t) => {
+  const w = world(t);
+  const c = w.base();
+  const { workDir } = baseAt(w, c);
+  fs.rmSync(path.join(workDir, '.git', 'HEAD'));
+  const before = w.calls.filter((x) => sub(x) === 'clone').length;
+  const r = baseAt(w, c);
+  assert.strictEqual(w.calls.filter((x) => sub(x) === 'clone').length, before + 1);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'HEAD'), c);
+});
+
+test('baseCopyAt: an intact copy that cannot be put at the commit is removed and cloned again once', (t) => {
+  const w = world(t);
+  const c = w.base();
+  const { workDir } = baseAt(w, c);
+  fs.mkdirSync(path.join(workDir, 'sub', 'inner'), { recursive: true });
+  fs.mkdirSync(path.join(workDir, 'sub', 'inner', '.git'));
+  const before = w.calls.filter((x) => sub(x) === 'clone').length;
+  const r = baseAt(w, c);
+  assert.strictEqual(w.calls.filter((x) => sub(x) === 'clone').length, before + 1);
+  assert.strictEqual(fs.existsSync(path.join(r.workDir, 'sub')), false);
+  assert.strictEqual(w.sh(r.workDir, 'rev-parse', 'HEAD'), c);
+});
+
+test('baseCopyAt: a commit not in the repository throws lost', (t) => {
+  const w = world(t);
+  baseAt(w, w.base());
+  assert.throws(() => baseAt(w, 'a'.repeat(40)), (e) => e instanceof ws.WorkspaceError && e.code === 'lost');
+  const fresh = world(t);
+  assert.throws(() => baseAt(fresh, 'b'.repeat(40)), (e) => e instanceof ws.WorkspaceError && e.code === 'lost');
+});
+
+test('baseCopyAt: a baseDir not under bases/ is refused, and an items/ folder is no base folder', (t) => {
+  const w = world(t);
+  const c = w.base();
+  for (const dir of [path.join(w.root, 'engine', 'items', 'acme-widgets'), path.join(w.root, 'engine', 'acme-widgets')]) {
+    assert.throws(() => baseAt(w, c, { baseDir: dir }), (e) => e instanceof ws.WorkspaceError && e.code === 'bad-argument');
+    assert.strictEqual(fs.existsSync(dir), false);
+  }
+});
