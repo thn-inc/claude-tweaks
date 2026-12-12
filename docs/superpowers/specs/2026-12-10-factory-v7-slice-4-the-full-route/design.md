@@ -291,6 +291,13 @@ Build order, for speed. The switch-on waits for the one-click answering order's 
 Status: done
 Approved: 2026-12-12 — digest sha256:5aedb903ff747e1631ca1f901a264786dd196c51bfba5f3fe6219c45dc8402bc
 
+## Filing
+Status: done
+Parent: thn-inc/claude-tweaks#6997
+Blockers check: 57 rows checked, 17 flagged — kept
+Part check: not run — readers used
+Plan at specify: off
+
 ## Decisions
 
 - 2026-12-10 — Slice 4 is designed now, without waiting for the 10-item count, against the evidence in hand: the slice 3 look back, the week's answers and the setup failure of 10 December — by: maintainer
@@ -372,3 +379,7 @@ Approved: 2026-12-12 — digest sha256:5aedb903ff747e1631ca1f901a264786dd196c51b
 - 2026-12-12 — Settled at filing from the code: sizes are characters divided by the number the process data already holds, 3 a token, for every route (this replaces the builder check's 4); the hold on a medium item keeps today's offers; the failing-base issue is filed in spec shape; New door reasons behind the setting line also widens the engine's own candidate list; each medium-route part adds its station to the score tool; the engine does not close an order's parent a second time; with the setting line absent an item the engine refuses for a standing reason is the session lane's; the given-back event arrives with the give-back act — by: model
 - 2026-12-12 — Part check: not run, the folder's 22 readers are used. In its place every fenced block of the 33 part bodies was compared line by line with the storyboard, which found and corrected two sets of stale figures; the bodies' prose was not compared — by: model
 - 2026-12-12 — Blockers check: 57 rows checked, 17 flagged, and 185 pairs of parts that share a file without a row; the blockers are kept as approved. The shared files are ones each part only adds to, and every part body that touches one says how the part merged second merges — by: maintainer
+- 2026-12-12 — Filed in thn-inc/claude-tweaks: the parent #6997 and the 33 parts #6998 to #7030, linked as sub-issues with their blockers; three parts are left for thn-inc/dispatch. Comments naming the parts are posted on #6481, #6469, #6793, #6501 and #6829, and #6946 is closed as superseded — by: model
+- 2026-12-12 — The red-team at filing ran 63 of its 97 persona reads (every part was read by the Implementer, #7004 to #7021 lack the Skeptical Reviewer, #7022 and later were read by one or two personas) and left 391 findings as open questions on the parts, with `ready` cleared on all 33; the findings are settled part by part in a self-review after filing — by: model
+- 2026-12-12 — Correction: #6946 was being built on the day of filing (draft pull request #6994, which adds the tool and the workflow that Engine check command and Engine sandbox check in claude-tweaks build on). It is reopened and is not superseded; the two parts are filed without `ready` until the maintainer has decided how they follow it — by: model
+- 2026-12-12 — The self-review after filing settled 385 of the 391 red-team findings in the part bodies and dropped one as a misreading; 27 parts are `ready`, and six parts wait for the maintainer on one question each — by: model
