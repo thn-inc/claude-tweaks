@@ -168,6 +168,15 @@ test('updating, asking, a question\'s where and an ending\'s eventDue and supers
   }
 });
 
+test('branchRemoved round trips as true; false and a string are refused with the key named', () => {
+  const { i } = item();
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { branchRemoved: true }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).branchRemoved, true);
+  for (const bad of [false, 'yes']) {
+    assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { branchRemoved: bad }), NOW), /branchRemoved must be/, JSON.stringify(bad));
+  }
+});
+
 test('baseRed round trips as {base, command} or null; a wrong one is refused with the key named', () => {
   const { i } = item();
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { baseRed: { base: 'a', command: 'b' } }), NOW);

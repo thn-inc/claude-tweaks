@@ -358,9 +358,9 @@ const FIELD_TYPES = Object.freeze({
     // the failing base's own fields (#6998)
     changed: ['string'], failure: ['string'], base: ['string'], lastPassed: ['null', 'string'], failingTests: ['integer'],
     // the deputy's own fields (#6815); `note` above is reused
+    hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // the give-back's own fields (#7017); `points` above is reused
     where: ['string'], need: ['string'],
-    hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // #6956: what the maintainer did with a deputy draft, and how the item then went
     draftUse: ['string'], draftOutcome: ['string'],
     // the `measured` event's own fields (#6814)
