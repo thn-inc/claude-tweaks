@@ -21,6 +21,7 @@
 const releaseLib = require('../release-claim/release');
 const { classifyClaimBlob, releasePayload, claimPayload } = require('../issues/claims');
 const { repoSlug } = require('../repo-resolve');
+const { pluginRelease } = require('../plugin-version');
 
 // -> { outcome: 'repaired'|'refused'|'cas-rejected'|'failed', state, calls,
 //      commentPosted, note, error }
@@ -43,7 +44,7 @@ const { repoSlug } = require('../repo-resolve');
 function repairClaim({
   owner, repo, ghHost, issueNumber, runId, mode, reason, link, sessionId = '', host = '',
   runner = releaseLib.defaultRunner, gitRunner, now = Date.now(),
-  writeTombstone = releaseLib.writeTombstone,
+  writeTombstone = releaseLib.writeTombstone, release = pluginRelease(),
 }) {
   const result = {
     outcome: 'failed', state: null, calls: [], commentPosted: false, note: null, error: null,
@@ -69,7 +70,7 @@ function repairClaim({
       issueNumber, runId, reason: `repair-force-release: ${reason}`, link: link || undefined, now,
     })
     : claimPayload({
-      issueNumber, runId, sessionId, host, note: `repair-and-claim: ${reason}`, now,
+      issueNumber, runId, sessionId, host, note: `repair-and-claim: ${reason}`, now, release,
     });
   const content = mode === 'release' ? payload.tombstoneContent : payload.fileContent;
   try {

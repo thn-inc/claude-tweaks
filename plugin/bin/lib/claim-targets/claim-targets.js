@@ -3,7 +3,7 @@
 // Step 2.8 read-classify-write loop, mirrored here so a headless run can
 // shell out to one process instead of a chain of `node -e` snippets. Logic
 // lives in `run(argv, deps)`; every side effect (`ghApi`, `gh`, `now`,
-// `stdout`, `stderr`, `hostname`, `sessionId`) goes through `deps` so tests
+// `stdout`, `stderr`, `hostname`, `sessionId`, `release`) goes through `deps` so tests
 // never touch real `gh`. See `skills/_shared/issue-claims.md` ("The lock"
 // steps 1-6, "Group claiming") for the protocol this implements, and
 // `.claude/skills/gh-api-module-pattern/SKILL.md` for the injectable-runner
@@ -25,6 +25,7 @@ const claimStore = require('../issues/claim-store');
 const {
   classifyClaimBlob, claimPayload, releasePayload, CLAIMS_BRANCH,
 } = require('../issues/claims');
+const { pluginRelease } = require('../plugin-version');
 const { ensureLabelPayload } = require('../issues/labels');
 const { runClassified, isTimeoutError } = require('../shared-primitives');
 const { appendEntry, formatEntry, resolveTarget } = require('../log-decision/append');
@@ -730,6 +731,8 @@ function run(argv, deps) {
     // (conditional write, sha from this same read — issue-claims.md steps 3-4).
     const payload = claimPayload({
       issueNumber: issue, runId: opts.runId, sessionId: deps.sessionId, host: deps.hostname, now: deps.now(),
+      // #7010: undefined -> the running plugin's release; null (or any other value) is passed as is.
+      release: deps.release === undefined ? pluginRelease() : deps.release,
     });
     // `sha` is always the lease from this same read — the git-CAS branch tip
     // when the read came through git, the blob sha when it came through the
