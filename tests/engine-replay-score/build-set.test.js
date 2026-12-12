@@ -209,3 +209,224 @@ test('rev-parse failing other than exit 1 throws; exit 1 means no parent', () =>
   const bad = (args) => (args[0] === 'cat-file' ? '' : (() => { throw Object.assign(new Error('fatal'), { status: 128 }); })());
   assert.throws(() => gitItem({ git: bad, oid: 'abc' }), /^Error: the git read failed: fatal/);
 });
+
+// ---- Task 4: buildSet ----
+const { buildSet, renderList } = require('../../tools/engine-replay-score/build-set');
+const { readReplaySet } = require('../../tools/engine-replay-score/replay-set');
+
+const MAIN_CARD = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-05\ntests:\n  affected: npm test\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens:\n  - app/screens/**\n';
+const REFUSED = 'tests/sandbox-refused-suites.txt';
+const BASE_CARD = CARD('npm test -- --exclude-from ' + REFUSED);
+const at = (n) => new Date(Date.UTC(2026, 11, 1, 0, n)).toISOString().replace('.000', '');
+const ok = (n) => ({ n, files: { ['src/x' + n + '.js']: n + '\n', ['tests/x' + n + '.test.js']: n + '\n' } });
+
+// A repository with the card at the root commit, then one squash commit per item (in the order given). item:
+// { n, files, before?: fn(f) run (and committed) just before the item, keyFiles?: [] }. Returns issues for the fake gh.
+function setRepo(items) {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', BASE_CARD);
+  f.put(REFUSED, 'x\n'); f.put('tools/run-tests.js', '// --exclude-from\n');
+  f.commit('root');
+  const issues = [];
+  for (const it of items) {
+    if (it.before) { it.before(f); f.commit('prep ' + it.n); }
+    for (const [p, t] of Object.entries(it.files)) f.put(p, t);
+    const oid = f.commit('item ' + it.n);
+    if (it.after) { it.after(f); f.commit('after ' + it.n); }
+    const kf = (it.keyFiles || Object.keys(it.files)).map((p) => '- `' + p + '`').join('\n');
+    issues.push({ number: it.n, title: 'Item ' + it.n, body: 'Body ' + it.n + '\n\n### Key Files\n\n' + kf + '\n', oid, mergedAt: it.mergedAt || at(it.n) });
+  }
+  return { f, issues };
+}
+
+const node = (i) => ({ number: i.number, title: i.title, body: i.body, updatedAt: 'u', labels: { nodes: [{ name: 'size:medium' }] },
+  closedByPullRequestsReferences: { nodes: [{ number: 1000 + i.number, mergedAt: i.mergedAt, mergeCommit: { oid: i.oid }, repository: { nameWithOwner: REPO } }] } });
+
+// pages: arrays of issues, served in that order.
+function fakeGh(pages, { card = () => MAIN_CARD } = {}) {
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args);
+    if (args[1] === 'graphql') {
+      const after = args.find((a) => a.startsWith('after='));
+      const k = after ? Number(after.slice(6)) : 0;
+      return JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: k + 1 < pages.length, endCursor: String(k + 1) }, nodes: pages[k].map(node) } } } });
+    }
+    assert.deepEqual(args, ['api', 'repos/' + REPO + '/contents/.claude-tweaks/project-card.yml', '-H', 'Accept: application/vnd.github.raw']);
+    return card();
+  };
+  return { gh, calls };
+}
+
+const NOW = () => new Date('2026-12-12T23:30:00Z');
+const run = (f, gh, setDir, extra = {}) => buildSet({ setDir, before: '2026-12-11', count: 12, gh, git: f.git, root: f.dir, now: NOW, ...extra });
+const listOf = (r) => renderList({ before: '2026-12-11', count: 12, chosen: r.chosen, leftOut: r.leftOut });
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+
+test('AC1.1: 20 medium issues — the 12 newest passing are written in merge order, each with issue.md, base, merged.diff and size medium', () => {
+  const { f, issues } = setRepo(range(1, 20).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  const r = run(f, fakeGh([issues]).gh, setDir);
+  assert.equal(r.code, 0); assert.equal(r.error, null);
+  assert.deepEqual(r.chosen.map((c) => c.number), range(9, 20).reverse());
+  assert.deepEqual(r.chosen[0], { number: 20, mergedAt: at(20), pull: 1020, keyFiles: 2, tests: 1, outcome: 'written' });
+  assert.deepEqual(fs.readdirSync(setDir).filter((n) => n !== 'rule.json').map(Number).sort((a, b) => a - b), range(9, 20));
+  for (const c of r.chosen) {
+    const dir = path.join(setDir, String(c.number));
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['base', 'issue.md', 'merged.diff', 'size']);
+    assert.equal(fs.readFileSync(path.join(dir, 'issue.md'), 'utf8'), '# Item ' + c.number + '\nBody ' + c.number + '\n\n### Key Files\n\n- `src/x' + c.number + '.js`\n- `tests/x' + c.number + '.test.js`\n');
+  }
+  assert.equal(listOf(r).split('\n')[1], '  #20  merged 2026-12-01 by #1020  key files 2  tests touched 1  written');
+});
+
+test('AC3.1: one fixture item per left-out reason is printed with it and the next qualifier takes its place', () => {
+  const items = range(1, 12).map(ok);
+  items.push({ n: 13, files: ok(13).files, keyFiles: ['app/screens/a.js'] });
+  items.push({ n: 14, files: { ...ok(14).files, '.vscode/s.json': '{}' } });
+  items.push({ n: 15, files: { ...ok(15).files, 'plugin/engine/process.json': '{}' } });
+  items.push({ n: 16, files: { 'src/x16.js': '16' } });
+  items.push({ n: 17, files: ok(17).files, before: (f) => fs.rmSync(path.join(f.dir, REFUSED)), after: (f) => f.put(REFUSED, 'x\n') });
+  const { f, issues } = setRepo(items);
+  const setDir = scratchDir('build-set-out-');
+  const r = run(f, fakeGh([issues]).gh, setDir);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.chosen.map((c) => c.number), range(1, 12).reverse());
+  assert.deepEqual(r.leftOut, [
+    { number: 17, why: 'its base cannot run the card\'s test command: ' + REFUSED + ' is missing at the base' },
+    { number: 16, why: 'touches no tests' },
+    { number: 15, why: 'a scored file: plugin/engine/process.json' },
+    { number: 14, why: 'a path no worker may write: .vscode/s.json' },
+    { number: 13, why: 'a screen path: app/screens/a.js' },
+  ]);
+  const lines = listOf(r).split('\n');
+  assert.equal(lines[0], "the replay set's medium items, by the rule fixed on 2026-12-11: 12 of 12 found");
+  assert.equal(lines[13], 'left out, merged after the 12th item:');
+  assert.equal(lines[14], '  #17  its base cannot run the card\'s test command: ' + REFUSED + ' is missing at the base');
+  assert.equal(lines[19], 'Keep the set under version control: git -C <replay set> add -A, then git -C <replay set> commit');
+  assert.ok(!fs.existsSync(path.join(setDir, '13')));
+});
+
+test('AC4.1: readReplaySet reads every written folder with no notRun and mergedFiles equal to the merge\'s changed files', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  assert.equal(run(f, fakeGh([issues]).gh, setDir).code, 0);
+  const { items } = readReplaySet(setDir);
+  assert.equal(items.length, 12);
+  for (const it of items) {
+    assert.equal(it.notRun, undefined);
+    const oid = issues.find((i) => i.number === Number(it.name)).oid;
+    const want = f.git(['diff', '--name-only', '--no-renames', it.base, oid]).trim().split('\n').sort();
+    assert.deepEqual(it.mergedFiles, want);
+  }
+});
+
+test('AC5.1: each size file holds exactly medium\\n and readReplaySet reads it as medium', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  run(f, fakeGh([issues]).gh, setDir);
+  for (const it of readReplaySet(setDir).items) {
+    assert.equal(fs.readFileSync(path.join(setDir, it.name, 'size'), 'utf8'), 'medium\n');
+    assert.equal(it.size, 'medium');
+  }
+});
+
+test('AC9.1: a write failing half way leaves no item folder and no .<n>.tmp', () => {
+  const { f, issues } = setRepo(range(1, 13).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  let writes = 0;
+  const failing = { ...fs, writeFileSync: (...a) => { writes += 1; if (writes === 3) throw new Error('disk full'); return fs.writeFileSync(...a); } };
+  const r = run(f, fakeGh([issues]).gh, setDir, { fs: failing });
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.leftOut, [{ number: 13, why: 'its folder could not be written: disk full' }]);
+  assert.equal(r.chosen.length, 12);
+  assert.ok(!fs.existsSync(path.join(setDir, '13')));
+  assert.ok(!fs.existsSync(path.join(setDir, '.13.tmp')));
+});
+
+test('AC10.1: rule.json names before, count and the chosen numbers', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  run(f, fakeGh([issues]).gh, setDir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8')), { before: '2026-12-11', count: 12, run: '2026-12-12', chosen: range(1, 12).reverse() });
+});
+
+test('AC11.1: 120 issues over two pages, the 12th qualifier on the second page — both pages read, no third read, sorted by merge time across pages, and no git read after the 12th qualifier', () => {
+  const { f, issues } = setRepo(range(201, 212).map(ok));
+  const old = range(1, 108).map((n) => ({ number: n, title: 'Old', body: 'b', oid: 'f'.repeat(40), mergedAt: at(n - 1000) }));
+  const page1 = old.slice(0, 100), page2 = [...old.slice(100), ...issues];
+  const { gh, calls } = fakeGh([page1, page2]);
+  const oids = [];
+  const git = (args) => { if (args[0] === 'cat-file') oids.push(args[2]); return f.git(args); };
+  const r = run(f, gh, scratchDir('build-set-out-'), { git });
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.chosen.map((c) => c.number), range(201, 212).reverse());
+  assert.equal(calls.filter((c) => c[1] === 'graphql').length, 2);
+  assert.equal(oids.length, 12);
+  assert.ok(!oids.includes('f'.repeat(40) + '^{commit}'));
+});
+
+test('AC12.1, AC12.2: with only 9 qualifying items the code is 1 and the first line reads ... 9 of 12 found', () => {
+  const { f, issues } = setRepo([...range(1, 9).map(ok), { n: 10, files: { 'src/y.js': '1' } }]);
+  const r = run(f, fakeGh([issues]).gh, scratchDir('build-set-out-'));
+  assert.equal(r.code, 1);
+  const lines = listOf(r).split('\n');
+  assert.equal(lines[0], "the replay set's medium items, by the rule fixed on 2026-12-11: 9 of 12 found");
+  assert.equal(lines[10], 'left out:');
+  assert.equal(lines[11], '  #10  touches no tests');
+});
+
+test('AC15.1: a second run leaves every existing folder byte-identical and lists it as kept, already in the set', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  run(f, fakeGh([issues]).gh, setDir);
+  const snap = () => range(1, 12).map((n) => ['base', 'issue.md', 'merged.diff', 'size'].map((x) => fs.readFileSync(path.join(setDir, String(n), x), 'utf8')));
+  const before = snap();
+  fs.writeFileSync(path.join(setDir, '5', 'issue.md'), 'edited by hand\n');
+  before[4][1] = 'edited by hand\n';
+  const r = run(f, fakeGh([issues]).gh, setDir);
+  assert.deepEqual(snap(), before);
+  assert.ok(r.chosen.every((c) => c.outcome === 'kept'));
+  assert.ok(listOf(r).split('\n')[1].endsWith('tests touched 1  kept, already in the set'));
+});
+
+test('a stale .<n>.tmp from an earlier run is removed and the item written', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const setDir = scratchDir('build-set-out-');
+  fs.mkdirSync(path.join(setDir, '.12.tmp'));
+  fs.writeFileSync(path.join(setDir, '.12.tmp', 'junk'), 'x');
+  const r = run(f, fakeGh([issues]).gh, setDir);
+  assert.equal(r.chosen[0].outcome, 'written');
+  assert.ok(!fs.existsSync(path.join(setDir, '.12.tmp')));
+  assert.deepEqual(fs.readdirSync(path.join(setDir, '12')).sort(), ['base', 'issue.md', 'merged.diff', 'size']);
+});
+
+test('a failed card read (gh error, 404, unparsable card) is code 1, names the card, and writes nothing', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  for (const [card, msg] of [[() => { throw new Error('boom'); }, 'boom'], [() => { throw new Error('HTTP 404: Not Found'); }, 'HTTP 404: Not Found'], [() => 'junk\n', null]]) {
+    const setDir = scratchDir('build-set-out-');
+    const { gh, calls } = fakeGh([issues], { card });
+    const r = run(f, gh, setDir);
+    assert.equal(r.code, 1);
+    assert.match(r.error, /^the project card at main could not be read: /);
+    if (msg) assert.equal(r.error, 'the project card at main could not be read: ' + msg);
+    assert.deepEqual(fs.readdirSync(setDir), []);
+    assert.equal(calls.filter((c) => c[1] === 'graphql').length, 0);
+  }
+});
+
+test('a failed GitHub or git read is code 1 with that error', () => {
+  const { f, issues } = setRepo(range(1, 12).map(ok));
+  const pages = fakeGh([issues]);
+  const gh = (args) => { if (args[1] === 'graphql') throw new Error('net'); return pages.gh(args); };
+  assert.deepEqual(run(f, gh, scratchDir('build-set-out-')), { code: 1, chosen: [], leftOut: [], error: 'the GitHub read failed: net' });
+  const git = () => { throw new Error('bad'); };
+  const r = run(f, pages.gh, scratchDir('build-set-out-'), { git });
+  assert.equal(r.code, 1); assert.equal(r.error, 'the git read failed: bad');
+});
+
+test('a null node inside a pull or label list is skipped', () => {
+  const p = pull(6, '2026-12-08T00:00:00Z');
+  assert.deepEqual(closingPull(issue([null, p]), { slug: REPO, cutoff: CUT }), { number: 6, mergedAt: '2026-12-08T00:00:00Z', oid: 'o6' });
+  const page = { issues: [issue([p], { number: 10, labels: { nodes: [null, { name: 'size:medium' }] } }), null] };
+  assert.deepEqual(candidatesIn(page, { slug: REPO, cutoff: CUT }).map((c) => c.number), [10]);
+});

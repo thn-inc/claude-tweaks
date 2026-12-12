@@ -2,6 +2,7 @@
 // Builds the replay set's medium items (#7007). Maintainer-side: tools/ does not ship.
 // Removal condition: once "New door reasons behind the setting line" has merged, pathRowsOf is replaced by the door's own
 // function in the next change to this tool; sets already written stay frozen.
+const nodeFs = require('node:fs');
 const path = require('node:path');
 const { PROTECTED_NAMES } = require('../../plugin/bin/lib/engine/sandbox');
 const { matchesAny } = require('../../plugin/bin/lib/engine/paths');
@@ -9,6 +10,8 @@ const { scoredFiles } = require('./stamp');
 const { mergedFilesOf } = require('./replay-set');
 const { parseProjectCard } = require('../../plugin/bin/lib/engine/shapes');
 const { TIERS } = require('../../plugin/bin/lib/issues/record-vocabulary');
+const { keyFilesOf } = require('../../plugin/bin/lib/engine/door');
+const { writeFileAtomic } = require('../../plugin/bin/lib/atomic-write');
 
 const CHECKOUT = path.resolve(__dirname, '..', '..');
 const ROW_WORDS = Object.freeze({ screen: 'a screen path', protected: 'a path no worker may write', scored: 'a scored file' });
@@ -67,7 +70,7 @@ function readPage({ gh, slug, after }) {
 function closingPull(issue, { slug, cutoff }) {
   let best = null;
   for (const p of (issue.closedByPullRequestsReferences && issue.closedByPullRequestsReferences.nodes) || []) {
-    if (!p.mergedAt || p.mergedAt >= cutoff || !p.mergeCommit || !p.mergeCommit.oid) continue;
+    if (!p || !p.mergedAt || p.mergedAt >= cutoff || !p.mergeCommit || !p.mergeCommit.oid) continue;
     if (!p.repository || String(p.repository.nameWithOwner).toLowerCase() !== slug.toLowerCase()) continue;
     if (!best || p.mergedAt > best.mergedAt) best = { number: p.number, mergedAt: p.mergedAt, oid: p.mergeCommit.oid };
   }
@@ -77,7 +80,8 @@ function closingPull(issue, { slug, cutoff }) {
 function candidatesIn(page, { slug, cutoff }) {
   const out = [];
   for (const i of page.issues) {
-    const labels = ((i.labels && i.labels.nodes) || []).map((l) => l.name);
+    if (!i) continue;
+    const labels = ((i.labels && i.labels.nodes) || []).filter(Boolean).map((l) => l.name);
     if (!labels.includes(SIZE_LABEL)) continue;
     const pull = closingPull(i, { slug, cutoff });
     if (pull) out.push({ number: i.number, title: i.title, body: i.body, labels, updatedAt: i.updatedAt, pull });
@@ -126,4 +130,90 @@ function baseCanRun({ git, base }) {
   return null;
 }
 
-module.exports = { gitItem, baseCanRun, pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
+// Writes one item folder into .<n>.tmp beside it and renames it into place; an existing folder is never touched.
+function writeItem({ setDir, number, files, fs = nodeFs }) {
+  const final = path.join(setDir, String(number));
+  if (fs.existsSync(final)) return 'kept';
+  const tmp = path.join(setDir, `.${number}.tmp`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  try {
+    fs.mkdirSync(tmp, { recursive: true });
+    for (const name of ['issue.md', 'base', 'merged.diff', 'size']) fs.writeFileSync(path.join(tmp, name), files[name]);
+    fs.renameSync(tmp, final);
+  } catch (err) {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) { /* best effort */ }
+    throw err;
+  }
+  return 'written';
+}
+
+const CARD_ARGS = ['api', `repos/${REPO}/contents/.claude-tweaks/project-card.yml`, '-H', 'Accept: application/vnd.github.raw'];
+const messageOf = (err) => (err && err.message ? err.message : String(err));
+
+// The four checks over every candidate, newest merge first, until count qualify; then rule.json.
+function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
+  void root; // the scored set is this checkout's own (pathRowsOf)
+  const chosen = [];
+  const leftOut = [];
+  let card;
+  try { card = parseProjectCard(String(gh(CARD_ARGS))); } catch (err) {
+    return { code: 1, chosen, leftOut, error: `the project card at main could not be read: ${messageOf(err)}` };
+  }
+  const cutoff = cutoffOf(before);
+  const byNumber = new Map();
+  try {
+    let after = null;
+    for (;;) {
+      const page = readPage({ gh, slug: REPO, after });
+      for (const c of candidatesIn(page, { slug: REPO, cutoff })) if (!byNumber.has(c.number)) byNumber.set(c.number, c);
+      if (!page.hasNextPage) break;
+      after = page.endCursor;
+    }
+  } catch (err) { return { code: 1, chosen, leftOut, error: messageOf(err) }; }
+  const sorted = [...byNumber.values()].sort((a, b) => (a.pull.mergedAt === b.pull.mergedAt ? b.number - a.number : a.pull.mergedAt < b.pull.mergedAt ? 1 : -1));
+  let failedWrite = false;
+  try {
+    for (const c of sorted) {
+      if (chosen.length >= count) break;
+      const body = c.body || '';
+      const keyFiles = keyFilesOf({ body, labels: c.labels });
+      const item = gitItem({ git, oid: c.pull.oid });
+      const row = pathRowsOf({ files: [...new Set([...keyFiles, ...item.files])], card });
+      if (row) { leftOut.push({ number: c.number, why: `${ROW_WORDS[row.row]}: ${row.path}` }); continue; }
+      const tests = testsTouched(item.files);
+      if (!tests.length) { leftOut.push({ number: c.number, why: 'touches no tests' }); continue; }
+      const why = baseCanRun({ git, base: item.base });
+      if (why) { leftOut.push({ number: c.number, why: `its base cannot run the card's test command: ${why}` }); continue; }
+      let outcome;
+      try {
+        outcome = writeItem({ setDir, number: c.number, fs, files: { 'issue.md': `# ${c.title}\n${body}`, base: `${item.base}\n`, 'merged.diff': item.diff, size: 'medium\n' } });
+      } catch (err) {
+        failedWrite = true;
+        leftOut.push({ number: c.number, why: `its folder could not be written: ${messageOf(err)}` });
+        continue;
+      }
+      chosen.push({ number: c.number, mergedAt: c.pull.mergedAt, pull: c.pull.number, keyFiles: keyFiles.length, tests: tests.length, outcome });
+    }
+  } catch (err) { return { code: 1, chosen, leftOut, error: messageOf(err) }; }
+  const rule = { before, count, run: now().toISOString().slice(0, 10), chosen: chosen.map((r) => r.number) };
+  try {
+    writeFileAtomic(path.join(setDir, 'rule.json'), `${JSON.stringify(rule, null, 2)}\n`, { writeFile: fs.writeFileSync, rename: fs.renameSync, unlink: fs.unlinkSync });
+  } catch (err) { return { code: 1, chosen, leftOut, error: `rule.json could not be written: ${messageOf(err)}` }; }
+  return { code: chosen.length === count && !failedWrite ? 0 : 1, chosen, leftOut, error: null };
+}
+
+function renderList({ before, count, chosen, leftOut }) {
+  const lines = [`the replay set's medium items, by the rule fixed on ${before}: ${chosen.length} of ${count} found`];
+  for (const r of chosen) {
+    const outcome = r.outcome === 'kept' ? 'kept, already in the set' : 'written';
+    lines.push(`  #${r.number}  merged ${r.mergedAt.slice(0, 10)} by #${r.pull}  key files ${r.keyFiles}  tests touched ${r.tests}  ${outcome}`);
+  }
+  if (leftOut.length) {
+    lines.push(chosen.length >= count ? `left out, merged after the ${count}th item:` : 'left out:');
+    for (const l of leftOut) lines.push(`  #${l.number}  ${l.why}`);
+  }
+  lines.push('Keep the set under version control: git -C <replay set> add -A, then git -C <replay set> commit');
+  return `${lines.join('\n')}\n`;
+}
+
+module.exports = { buildSet, writeItem, renderList, gitItem, baseCanRun, pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
