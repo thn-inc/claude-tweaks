@@ -9,7 +9,7 @@
 // checkpoint.js gives an engine item under a temporary engine folder, and the command then runs through worker.js's
 // runTestCommand, the only way this tool reaches the sandbox. A standalone clone, because a linked worktree's gitfile points
 // outside the sandbox profile; an engine-length item folder (ITEM_FOLDER_MIN), because the maintainer's real folder is that
-// long and paths of about 234 characters hit ENAMETOOLONG. A temp root shorter than that is padded by one path part. Without
+// long and paths of about 234 characters hit ENAMETOOLONG. A temp root shorter than that is padded by one path part. The root is made under /tmp, which keeps the item folder at the engine's real length; os.tmpdir() on macOS (/private/var/folders/.../T/) would overshoot it, and is only the fallback. Without
 // --command the command is the card's tests.baseline. --log also writes the output and the closing line to a file.
 // The temp tree is removed when the run ends. Slice 4 parts 7-8 reuse run and engineDirFor.
 // Exit codes: 0 the command passed with no failing-tests totals line; 1 it failed, was interrupted, hit a ceiling, or passed
@@ -66,7 +66,9 @@ function defaultDeps() {
     runTestCommand,
     git: async (args) => (await execFile('git', args, { maxBuffer: 16 * 1024 * 1024 })).stdout,
     loadProcess,
-    mkdtemp: () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))),
+    mkdtemp: () => {
+      try { return fs.realpathSync(fs.mkdtempSync('/tmp/ets-')); } catch { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))); }
+    },
     rm: (dir) => fs.rmSync(dir, { recursive: true, force: true }),
     writeFile: (file, text) => fs.writeFileSync(file, text),
     now: () => Date.now(),

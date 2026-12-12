@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
+const { readText } = require('./helpers/read-skill');
 const {
   ITEM_FOLDER_MIN, engineDirFor, defaultDeps, run,
 } = require('../tools/engine-test-step-ci');
@@ -39,8 +40,8 @@ const exitOf = async (over, argv = []) => {
 };
 
 test("AC1.3: the tool's code names no profile", () => {
-  const code = fs.readFileSync(path.join(__dirname, '..', 'tools', 'engine-test-step-ci.js'), 'utf8')
-    .replace(/\r\n/g, '\n').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const code = readText(path.join(__dirname, '..', 'tools', 'engine-test-step-ci.js'))
+    .split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
   assert.doesNotMatch(code, /seatbeltProfile|sandbox-exec/);
 });
 
@@ -72,6 +73,10 @@ test('AC3.1 AC3.2 AC3.3: the working copy is <itemDir>/work and the item folder 
   assert.equal(opts.outDir, itemDir(opts.engineDir, 'claude-tweaks', 1000));
   assert.ok(opts.outDir.length >= ITEM_FOLDER_MIN);
   assert.ok(calls.out.at(-1).includes(`item folder ${opts.outDir.length} characters`));
+});
+
+test('engineDirFor pads the /tmp root the real run uses to the engine length (one over: a 23-character root leaves a zero-length pad, which becomes one character)', () => {
+  assert.equal(engineDirFor('/private/tmp/ets-abcdef').item.length, ITEM_FOLDER_MIN + 1);
 });
 
 test('engineDirFor pads a short root and leaves a long one', () => {
@@ -223,7 +228,7 @@ test('empty output prints no blank line before the closing line', async () => {
   assert.match(logs[0], /^engine-test-step: /);
 });
 
-const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8').replace(/\r\n/g, '\n');
+const read = (rel) => readText(path.join(__dirname, '..', rel));
 const WORKFLOW = '.github/workflows/engine-test-step.yml';
 
 test('AC1.1: the job runs the tool on macos-latest', () => {
