@@ -75,7 +75,9 @@ test('every other failure of the read is unreadable, and an unexpected error is 
   }
   assert.equal(order.mergedState({ github: fake(), ref: REF }), 'unreadable', 'a null issue');
   assert.equal(order.mergedState({ github: fake({ issues: { 'acme/widgets#5': { state: 'OPEN' } }, base: '' }), ref: REF }), 'unreadable', 'no default branch');
-  assert.equal(order.mergedState({ github: fake(), ref: { repo: 'acme/widgets', number: 2147483648 } }), 'unreadable');
+  const none = fake({ issues: { 'acme/widgets#5': { state: 'OPEN' } } });
+  for (const number of [2147483648, 0, -1, 1.5, '5', null]) assert.equal(order.mergedState({ github: none, ref: { repo: 'acme/widgets', number } }), 'unreadable', String(number));
+  assert.equal(none.calls.length, 0, 'a number out of range makes no call');
   const bug = { api() { throw new TypeError('a bug'); } };
   assert.throws(() => order.mergedState({ github: bug, ref: REF }), TypeError);
 });
@@ -180,8 +182,12 @@ test('a run of every exported function makes no write call', () => {
 });
 
 test('listParts: an endpoint-level 404 is a failed read; a NOT_FOUND at the issue is missing', () => {
-  const four04 = { stdout: null, failure: 'network-failure', status: 404, error: 'HTTP 404' };
+  // the fixtures' stdout parses and holds a part, so only the failure/status check can throw
+  const body = JSON.stringify({ data: { repository: { issue: { subIssues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ number: 2, state: 'OPEN', repository: { nameWithOwner: 'acme/widgets' } }] } } } } });
+  const four04 = { stdout: body, failure: null, status: 404, error: 'HTTP 404' };
   assert.throws(() => order.listParts({ github: fake({ fail: four04 }), slug: 'acme/widgets', number: 1 }), GithubError);
+  const failed = { stdout: body, failure: 'network-failure', status: null, error: 'down' };
+  assert.throws(() => order.listParts({ github: fake({ fail: failed }), slug: 'acme/widgets', number: 1 }), GithubError);
   const notFound = { stdout: JSON.stringify({ data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'x' }] }), failure: 'network-failure', status: null };
   assert.deepEqual(order.listParts({ github: fake({ fail: notFound }), slug: 'acme/widgets', number: 1 }), { missing: true });
   const noRepo = { stdout: JSON.stringify({ errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'x' }] }), failure: 'network-failure', status: null };
