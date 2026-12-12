@@ -67,6 +67,8 @@ For a builder. The storyboard file is part of this design, and a part's body is 
 - The numbers: walk 5 draws the report. The session lane's baseline for a medium item is measured by the method that gave 1.918 for a small item, on the session lane's last 30 medium records. The window's counts come from the engine's own events and from GitHub: that the session lane merged an item the engine gave back is read from the issue's closing pull request, and the last session claim from the claims on the repository's issues.
 - Who owns what, and the order of arrival in 13 steps: the last two sections of the storyboard. The hub's two parts are built in dispatch; everything else in claude-tweaks.
 
+Changed after filing: the two check parts build on the tool and the workflow that #6946 adds and wait for it; the door reads `edit-left` whatever the setting says; "a path no worker may write" is the sandbox's own list.
+
 ## Perspectives
 Status: done
 - Round 1: notes-round-1.md — 14 serious, 15 minor
@@ -144,8 +146,8 @@ Status: done
 | 4 | Failing base detection and no visit | size:medium | thn-inc/claude-tweaks | Event example for a failing base | thn-inc/claude-tweaks#7000 |
 | 5 | Issue for a failing base | size:medium | thn-inc/claude-tweaks | Queue takes the failing-base issue, Failing base detection and no visit | thn-inc/claude-tweaks#7001 |
 | 6 | Failing tests run on the fix pull request | size:medium | thn-inc/claude-tweaks | Issue for a failing base | thn-inc/claude-tweaks#7002 |
-| 7 | Engine check command | size:medium | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#7003 |
-| 8 | Engine sandbox check in claude-tweaks | size:medium | thn-inc/claude-tweaks | Engine check command | thn-inc/claude-tweaks#7004 |
+| 7 | Engine check command | size:medium | thn-inc/claude-tweaks | #6946 | thn-inc/claude-tweaks#7003 |
+| 8 | Engine sandbox check in claude-tweaks | size:medium | thn-inc/claude-tweaks | Engine check command, #6946 | thn-inc/claude-tweaks#7004 |
 | 9 | Engine sandbox check in dispatch | size:medium | thn-inc/dispatch | Engine check command | left for thn-inc/dispatch |
 | 10 | Brief wording on Bash and the whole suite | size:low | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#7005 |
 | 11 | Session lane baseline for a medium item | size:medium | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#7006 |
@@ -160,7 +162,7 @@ Status: done
 | 20 | New door reasons behind the setting line | size:medium | thn-inc/claude-tweaks | Door as one function, Routes as data and the size of every visit | thn-inc/claude-tweaks#7015 |
 | 21 | Limits table and the Needs line | size:medium | thn-inc/claude-tweaks | Door as one function, Brief wording on Bash and the whole suite | thn-inc/claude-tweaks#7016 |
 | 22 | Give-back act | size:medium | thn-inc/claude-tweaks | Door as one function | thn-inc/claude-tweaks#7017 |
-| 23 | Giving back on a Needs line | size:low | thn-inc/claude-tweaks | Limits table and the Needs line, Give-back act | thn-inc/claude-tweaks#7018 |
+| 23 | Giving back on a Needs line | size:low | thn-inc/claude-tweaks | Limits table and the Needs line, Give-back act, Queue calls the door | thn-inc/claude-tweaks#7018 |
 | 24 | Edit left for the maintainer | size:medium | thn-inc/claude-tweaks | Limits table and the Needs line | thn-inc/claude-tweaks#7019 |
 | 25 | Event examples for the medium route | size:low | thn-inc/claude-tweaks | — | thn-inc/claude-tweaks#7020 |
 | 26 | Hub floor shows the plan station | size:medium | thn-inc/dispatch | Event examples for the medium route | left for thn-inc/dispatch |
@@ -208,6 +210,7 @@ Blockers, one row for every pair of parts that depend on each other or change th
 | Giving back on a Needs line | Limits table and the Needs line | code | yes | gives back on the Needs line a builder writes | — |
 | Giving back on a Needs line | Give-back act | code | yes | calls the give-back act | — |
 | Edit left for the maintainer | New door reasons behind the setting line | overlap | no | — | adds the label's reason to the door beside the ones New door reasons behind the setting line adds; the part merged second keeps both and the order of the marks table |
+| Giving back on a Needs line | Queue calls the door | interface | yes | a given-back small item is the session lane's only once the queue calls the door; before that the queue would leave it to an engine that does not take it | — |
 | Edit left for the maintainer | Limits table and the Needs line | code | yes | lists the edit a Needs line names | — |
 | Edit left for the maintainer | Give-back act | overlap | no | — | both add a door reason and a line to engine status; the part merged second keeps both and the order of the marks table |
 | Event examples for the medium route | Give-back act | overlap | no | — | both add an event to the event shapes and the example file; the part merged second keeps both |
@@ -289,7 +292,7 @@ Build order, for speed. The switch-on waits for the one-click answering order's 
 
 ## Approval
 Status: done
-Approved: 2026-12-12 — digest sha256:5aedb903ff747e1631ca1f901a264786dd196c51bfba5f3fe6219c45dc8402bc
+Approved: 2026-12-12 — digest sha256:6e88e35c2bd90f8972c8a33889178c0ef11732219e3194da1da1fd1a96b9a878
 
 ## Filing
 Status: done
@@ -383,3 +386,7 @@ Plan at specify: off
 - 2026-12-12 — The red-team at filing ran 63 of its 97 persona reads (every part was read by the Implementer, #7004 to #7021 lack the Skeptical Reviewer, #7022 and later were read by one or two personas) and left 391 findings as open questions on the parts, with `ready` cleared on all 33; the findings are settled part by part in a self-review after filing — by: model
 - 2026-12-12 — Correction: #6946 was being built on the day of filing (draft pull request #6994, which adds the tool and the workflow that Engine check command and Engine sandbox check in claude-tweaks build on). It is reopened and is not superseded; the two parts are filed without `ready` until the maintainer has decided how they follow it — by: model
 - 2026-12-12 — The self-review after filing settled 386 of the 391 red-team findings in the part bodies and dropped one as a misreading, with four left open; 27 parts are `ready`, and six parts wait for the maintainer — by: model
+- 2026-12-12 — Approved again after filing, with two changes to the blockers: Engine check command and Engine sandbox check in claude-tweaks wait for #6946, whose pull request adds the tool and the workflow they build on; Giving back on a Needs line waits for Queue calls the door, so a given-back small item is never left to an engine that does not take it. The longest chain stays at 7 parts — by: maintainer
+- 2026-12-12 — Decided after filing: the shipped check command takes over the clone-and-run of #6946's tool, and the tool calls it; the required check is #6946's workflow changed in place, its job renamed `engine sandbox (macOS)` before it is made required; the test that keeps the two guarded lists equal goes on both lists; "a path no worker may write" is the sandbox's own protected list and does not include `.github/workflows/**`; the door reads `edit-left` whatever the setting says — by: maintainer
+- 2026-12-12 — The 34 red-team reads that did not run at filing are not run now: each part's build has its own plan review against the code as it then stands. Accepted risk: an unstated assumption in a part the Skeptical Reviewer did not read shows at its build — by: maintainer
+- 2026-12-12 — After the maintainer's decisions every one of the 33 parts is `ready`, with no open question left; none carries a grant — by: model

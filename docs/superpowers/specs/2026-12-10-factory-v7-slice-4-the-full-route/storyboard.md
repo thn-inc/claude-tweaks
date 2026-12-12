@@ -270,7 +270,7 @@ The verdicts are the door's, worked out from the issues as they are. The view st
 | A part of an order `*` | The session lane's | Waits while a blocking part is not merged; then by its size (walk 2) |
 | The label `set-aside`, put on by him `*` | Not the engine's; on an item the engine holds, no effect | The session lane's while the label is on. On an item the engine holds, the engine takes it as a stop that keeps `ready` (walk 1). Taking the label off undoes it. |
 | A screen path in its key files | The session lane's | The same. The screen route is a later order. |
-| A path no worker may write, or a scored file, in its key files `*` | The engine's, and found during Build: a hold | The session lane's |
+| A path no worker may write (the sandbox's own protected list; a workflow file GitHub refuses the engine's push for stays a setup wait), or a scored file, in its key files `*` | The engine's, and found during Build: a hold | The session lane's |
 | The body or the conventions are too long | The session lane's | The same, at the route's own limit |
 | Given back before (3b) | (does not exist) | The session lane's while the engine's comment stands, whatever the setting says |
 | Names no key files `*` | The engine's when small, and a path found during Build is a hold | The engine's, by its size, with the plan visit sized from its body alone. The path reasons are applied to the files the plan names, and a hit gives the item back at Plan. A small item's builder names the need on its card (3b). |
@@ -305,7 +305,7 @@ yours to do · none of these is a question
 | 8 | The key files and the lengths (a screen path, a path no worker may write, a scored file, too long, too large to plan) | Shape, as today | An edit of the issue | The session lane's |
 | 9 | The size label | Shape, as today | An edit of the issue | The engine's, on the small or the medium route; a large item is the session lane's |
 
-Rows 3, 4 and 7 are read as drawn only where the new setting line is on. Row 5 lands with the handling of a failing base and has no switch. Row 6 is read whatever the setting says; such a comment can exist only where the line was once on. Nothing else decides a lane: no file on a machine, no memory of the engine's, no hub state.
+Rows 4 and 7 are read as drawn only where the new setting line is on. Row 3 is read whatever the setting says, like row 6: the label can exist only where the line was once on, and without it an accepted issue with an edit left could be taken again after a switch-off. Row 5 lands with the handling of a failing base and has no switch. Row 6 is read whatever the setting says; such a comment can exist only where the line was once on. Nothing else decides a lane: no file on a machine, no memory of the engine's, no hub state.
 
 **3b. Given back.** Some limits show only when the work is planned or done. A plan's task, and a worker's card, carry one line, `Needs:`, from a closed list. The planner is asked first, so on a medium item most needs show at Plan and cost the plan only. Item #5302's planner finds that the change needs a new package:
 
@@ -349,7 +349,7 @@ A limit the table does not name still ends in today's trips and today's hold. So
 
 ## 4. A day main fails in the engine
 
-**4a. Before the merge.** Every pull request gets one more check. CI only calls one engine command; the command is the engine's own Test step, run on the whole set of tests that step can choose from. So the sandbox's rules, the choice of tests and the list of suites left out (`tests/sandbox-refused-suites.txt`) are read by the same code in the check and on the engine's machine. In claude-tweaks the command comes from the pull request's own tree. In another repository the job installs the plugin's current release, so no release is named there and nobody has to move one.
+**4a. Before the merge.** Every pull request gets one more check. It builds on the tool and the workflow that #6946 adds: the engine's command takes over that tool's run in a clone at the engine's own path length, and that workflow is changed in place and its job renamed, so there is one workflow. CI only calls one engine command; the command is the engine's own Test step, run on the whole set of tests that step can choose from. So the sandbox's rules, the choice of tests and the list of suites left out (`tests/sandbox-refused-suites.txt`) are read by the same code in the check and on the engine's machine. In claude-tweaks the command comes from the pull request's own tree. In another repository the job installs the plugin's current release, so no release is named there and nobody has to move one.
 
 ```
 engine sandbox (macOS) · engine 6.201.0 - failed
