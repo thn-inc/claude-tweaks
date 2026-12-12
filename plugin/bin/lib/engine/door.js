@@ -276,7 +276,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   }
   // not in line is refused before blockers or the setting matter: neither is read, so a failed read there cannot hide the refusal
   const blockedBy = inLine ? blockers({ github, slug, issue }) : [];
-  const { policyRead, ...setting } = policy !== undefined ? settingOf(policy, false) : inLine ? readSetting(github, slug) : { ...settingOf({}, false), policyRead: undefined }; // policyRead: undefined for a handed policy or a failed read
+  const { policyRead, ...setting } = policy !== undefined ? settingOf(policy, false) : inLine ? readSetting(github, slug) : { ...settingOf({}, false), policyRead: undefined }; // policyRead: undefined for a handed policy, a failed read, or an item not in line (closed or not ready), whose policy file is not read
   const facts = {
     repo: slug, number,
     issue: { state: issue.state, labels: [...issue.labels], body: issue.body, parent: issue.parent, subIssues: issue.subIssues },
