@@ -59,10 +59,11 @@ function parseArgs(argv) {
     i++;
     if (flag === '--archive') opts.archive = value;
     else if (flag === '--config-dir') opts.configDirs.push(value);
-    else if (flag === '--size') {
+    else if (flag === '--engine-dir') opts.engineDir = value;
+    else {
       if (value !== 'low' && value !== 'medium') return { error: `--size must be low or medium, not ${value}`, usage: true };
       opts.size = `size:${value}`;
-    } else opts.engineDir = value;
+    }
   }
   return { opts };
 }

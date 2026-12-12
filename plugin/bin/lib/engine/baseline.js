@@ -462,14 +462,15 @@ function validateCommittedBaseline(obj) {
   const errors = [];
   const isNonEmpty = (v) => typeof v === 'string' && v.length > 0;
   const isPoints = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
   if (!Number.isInteger(obj.v) || obj.v < 1) errors.push('v must be a positive integer');
   if (!SIZES.includes(obj.size)) errors.push(`size must be one of ${SIZES.join(', ')}`);
   if (!isPoints(obj.median)) errors.push('median must be a non-negative number');
   if (!isPosInt(obj.count)) errors.push('count must be a positive integer');
-  if (typeof obj.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date)) errors.push('date must be YYYY-MM-DD');
+  if (!isDate(obj.date)) errors.push('date must be YYYY-MM-DD');
   if (!isNonEmpty(obj.rule)) errors.push('rule must be a non-empty string');
   else if (SIZES.includes(obj.size) && obj.rule !== ruleFor(obj.size)) errors.push('rule must be the counting rule for size');
-  if (typeof obj.weights !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(obj.weights)) errors.push('weights must be YYYY-MM-DD');
+  if (!isDate(obj.weights)) errors.push('weights must be YYYY-MM-DD');
   if (!Array.isArray(obj.records)) {
     errors.push('records must be an array');
   } else {
