@@ -85,8 +85,18 @@ function run(argv, deps = realDeps) {
   const scrub = scrubOf({ replayDir: setDir, home: d.homeDir, root: d.root });
   const fail = (code, text) => { stderr(`${scrub(text)}\n`); return code; };
 
-  const rel = path.relative(realOrNearest(fs, d.root), realOrNearest(fs, setDir));
-  if (rel === '' || !(rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))) return fail(2, 'the replay set must be outside this checkout');
+  const git = deps.git || gitIn(d.root);
+  // Any checkout of this repository: this root, and the parent of the common git dir (the main checkout, from a linked worktree).
+  const roots = [d.root];
+  try {
+    const common = String(git(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
+    if (common) roots.push(path.dirname(common));
+  } catch (_) { /* no common dir to read: the run's own root is the only checkout known */ }
+  const realSet = realOrNearest(fs, setDir);
+  for (const r of roots) {
+    const rel = path.relative(realOrNearest(fs, r), realSet);
+    if (rel === '' || !(rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))) return fail(2, 'the replay set must be outside this checkout');
+  }
 
   const ruleFile = path.join(setDir, 'rule.json');
   let existing = null;
@@ -104,7 +114,7 @@ function run(argv, deps = realDeps) {
   try { fs.mkdirSync(setDir, { recursive: true }); } catch (err) { return fail(1, `the replay set folder could not be created: ${err && err.message ? err.message : err}`); }
   let result;
   try {
-    result = buildSet({ setDir, before: opts.before, count: opts.count, gh: d.gh, git: deps.git || gitIn(d.root), root: d.root, now: d.now, fs });
+    result = buildSet({ setDir, before: opts.before, count: opts.count, gh: d.gh, git, root: d.root, now: d.now, fs });
   } catch (err) { return fail(1, err && err.message ? err.message : String(err)); }
   stdout(scrub(renderList({ before: opts.before, count: opts.count, chosen: result.chosen, leftOut: result.leftOut })));
   if (result.error) stderr(`${scrub(result.error)}\n`);

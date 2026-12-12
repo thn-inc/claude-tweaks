@@ -330,17 +330,18 @@ test('AC5.1: each size file holds exactly medium\\n and readReplaySet reads it a
   }
 });
 
-test('AC9.1: a write failing half way leaves no item folder and no .<n>.tmp', () => {
+test('AC9.1: a write failing half way stops the scan: no folder for the failed item or any after it, no .<n>.tmp', () => {
   const { f, issues } = setRepo(range(1, 13).map(ok));
   const setDir = scratchDir('build-set-out-');
   let writes = 0;
-  const failing = { ...fs, writeFileSync: (...a) => { writes += 1; if (writes === 3) throw new Error('disk full'); return fs.writeFileSync(...a); } };
+  const failing = { ...fs, writeFileSync: (...a) => { writes += 1; if (writes === 7) throw new Error('disk full'); return fs.writeFileSync(...a); } };
   const r = run(f, fakeGh([issues]).gh, setDir, { fs: failing });
   assert.equal(r.code, 1);
-  assert.deepEqual(r.leftOut, [{ number: 13, why: 'its folder could not be written: disk full' }]);
-  assert.equal(r.chosen.length, 12);
-  assert.ok(!fs.existsSync(path.join(setDir, '13')));
-  assert.ok(!fs.existsSync(path.join(setDir, '.13.tmp')));
+  assert.deepEqual(r.leftOut, [{ number: 12, why: 'its folder could not be written: disk full' }]);
+  assert.deepEqual(r.chosen.map((c) => c.number), [13]);
+  for (const n of range(1, 12)) assert.ok(!fs.existsSync(path.join(setDir, String(n))), String(n));
+  assert.ok(!fs.existsSync(path.join(setDir, '.12.tmp')));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(setDir, 'rule.json'), 'utf8')).chosen, [13]);
 });
 
 test('AC10.1: rule.json names before, count and the chosen numbers', () => {
@@ -474,9 +475,9 @@ test('a rule.json that cannot be written is code 1', () => {
 const { run: cli } = require('../../tools/engine-replay-set');
 const { spawnSync } = require('node:child_process');
 
-function cliRun(argv, { f, gh, root, cwd, home = '/nonexistent-home' } = {}) {
+function cliRun(argv, { f, gh, root, cwd, git, home = '/nonexistent-home' } = {}) {
   const out = []; const err = [];
-  const code = cli(argv, { gh: gh || (() => { throw new Error('gh must not be called'); }), git: f ? f.git : () => { throw new Error('git must not be called'); },
+  const code = cli(argv, { gh: gh || (() => { throw new Error('gh must not be called'); }), git: git || (f ? f.git : () => { throw new Error('git must not be called'); }),
     stdout: (s) => out.push(s), stderr: (s) => err.push(s), root: root || (f ? f.dir : scratchDir('build-set-root-')), now: NOW, cwd: () => cwd || process.cwd(), homeDir: home });
   return { code, out: out.join(''), err: err.join('') };
 }
@@ -503,6 +504,17 @@ test('AC13.1: a replay set path inside this checkout is exit 2 and writes nothin
     assert.equal(r.code, 2, p); assert.match(r.err, /the replay set must be outside this checkout/);
   }
   assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('AC13.2: from a linked worktree, a replay set path inside the main checkout is exit 2', () => {
+  const f = fixture();
+  f.put('a.txt', 'x\n'); f.commit('c');
+  const wt = path.join(scratchDir('build-set-wt-'), 'linked');
+  f.git(['worktree', 'add', '-q', '-b', 'linked-x', wt]);
+  const git = (args) => execFileSync('git', args, { cwd: wt, encoding: 'utf8', windowsHide: true });
+  const r = cliRun([path.join(f.dir, 'set')], { root: wt, cwd: wt, git });
+  assert.equal(r.code, 2); assert.match(r.err, /the replay set must be outside this checkout/);
+  assert.ok(!fs.existsSync(path.join(f.dir, 'set')));
 });
 
 test('AC14.1: nothing printed holds the replay set path, the home folder or the checkout', () => {

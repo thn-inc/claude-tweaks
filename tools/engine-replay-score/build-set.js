@@ -191,7 +191,7 @@ function buildSet({ setDir, before, count, gh, git, root, now, fs = nodeFs }) {
       } catch (err) {
         failedWrite = true;
         leftOut.push({ number: c.number, why: `its folder could not be written: ${messageOf(err)}` });
-        continue;
+        break;
       }
       chosen.push({ number: c.number, mergedAt: c.pull.mergedAt, pull: c.pull.number, keyFiles: keyFiles.length, tests: tests.length, outcome });
     }
