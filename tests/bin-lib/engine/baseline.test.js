@@ -9,7 +9,7 @@ const { scratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, MAX_RECORDS, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, SIZES, ruleFor, MAX_RECORDS, computeBaseline, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -60,13 +60,13 @@ function world() {
       }
     },
     // One record that qualifies on every filter.
-    addQualifying(record, { mergedAt, runId, outputTokens = 1000000 }) {
+    addQualifying(record, { mergedAt, runId, outputTokens = 1000000, size = 'size:low' }) {
       const sessionId = `s-${record}`;
       const pr = 10000 + record;
       w.addRun(runId || `2026-11-01T000000-record-${record}`, { sessionId, pr });
       w.addTranscript(sessionId, [line(`m-${record}`, 'claude-opus-5-5', [0, outputTokens, 0, 0])]);
       prs.set(pr, { state: 'MERGED', mergedAt, closingIssuesReferences: [{ number: record }] });
-      issues.set(record, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+      issues.set(record, { labels: [{ name: size }], state: 'CLOSED' });
     },
     runner(args) {
       calls.push(args.join(' '));
@@ -1184,4 +1184,42 @@ test('AC8.1: RULE, the report fixture and docs/engine-setup.md state the split',
   for (const word of ['unattributedTokens', 'sessionRuns', 'attributedPoints', 'unattributedPoints']) {
     assert.ok(files.includes(word), `engine-files.md lacks ${word}`);
   }
+});
+
+test('AC1.1: size:medium counts only medium records and skips each low one as not-size-medium', async () => {
+  const w = world();
+  for (let r = 1; r <= 3; r++) w.addQualifying(r, { mergedAt: day(r) });
+  for (let r = 4; r <= 6; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+  assert.deepStrictEqual(b.records.map((r) => r.record), [6, 5, 4]);
+  for (const record of [1, 2, 3]) assert.ok(b.skipped.some((s) => s.record === record && s.reason === 'not-size-medium'), `record ${record}`);
+  assert.strictEqual(b.rule, ruleFor('size:medium'));
+});
+
+test('AC1.2: with no size the result is today\'s', async () => {
+  const w = world();
+  for (let r = 1; r <= 3; r++) w.addQualifying(r, { mergedAt: day(r) });
+  for (let r = 4; r <= 6; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW });
+  assert.deepStrictEqual(b.records.map((r) => r.record), [3, 2, 1]);
+  for (const record of [4, 5, 6]) assert.ok(b.skipped.some((s) => s.record === record && s.reason === 'not-size-low'), `record ${record}`);
+  assert.strictEqual(b.rule, RULE);
+  assert.deepStrictEqual(Object.keys(b), ['v', 'median', 'records', 'date', 'rule', 'weights', 'thin', 'skipped']);
+});
+
+test('AC2.1: 31 qualifying medium records count the 30 most recently merged; the oldest is over-cap', async () => {
+  const w = world();
+  for (let r = 1; r <= 31; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+  assert.strictEqual(b.records.length, 30);
+  assert.ok(b.skipped.some((s) => s.record === 1 && s.reason === 'over-cap'));
+});
+
+test('ruleFor: size:low is RULE and size:medium is RULE with its one size:low replaced', () => {
+  assert.deepStrictEqual(SIZES, ['size:low', 'size:medium']);
+  assert.strictEqual(ruleFor('size:low'), RULE);
+  assert.strictEqual(RULE.split('size:low').length, 2);
+  assert.strictEqual(ruleFor('size:medium'), RULE.replace('size:low', 'size:medium'));
+  assert.ok(ruleFor('size:medium').startsWith('The thirty most recently merged size:medium records that v6'));
+  assert.throws(() => ruleFor('size:large'), TypeError);
 });

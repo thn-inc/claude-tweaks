@@ -17,7 +17,8 @@
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
 // that file is never committed, and its validator lives here, not in shapes.js. This module starts no process (only
 // worker.js under lib/engine/ may, behind the sandbox guard): gh comes in as the `runner` parameter. The tests build
-// their own fixture archive, transcripts and fake gh runner.
+// their own fixture archive, transcripts and fake gh runner. The same rule counts the medium baseline (#7006): a `size`
+// parameter swaps the size label it filters on and the one size word in the rule it reports.
 const fs = require('node:fs');
 const path = require('node:path');
 const { readUsage, locateTranscripts, subagentsDirFor } = require('../timing/transcript');
@@ -38,7 +39,12 @@ const RULE = 'The thirty most recently merged size:low records that v6\'s sessio
   + 'transcript. A session\'s runs are also left out as shared-session when an ad-hoc standalone run opened in the '
   + 'session committed outside every record run\'s worktree or its events cannot be read, and a run is left out as '
   + 'shared-session when its second session id is named by another directory.';
-const SIZE_LABEL = 'size:low';
+const SIZES = ['size:low', 'size:medium'];
+// The rule a given size's baseline is counted by: RULE with its one size:low replaced by that size.
+function ruleFor(size) {
+  if (!SIZES.includes(size)) throw new TypeError(`size must be one of ${SIZES.join(', ')}`);
+  return RULE.replace('size:low', size);
+}
 const MAX_RECORDS = 30;
 const THIN_BELOW = 10;
 const RUN_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-record-(\d+)$/;
@@ -267,7 +273,7 @@ function ghJson(runner, args) {
 }
 
 // One selected run -> { ok: { …, transcript } } or { skip: reason }.
-function qualify(sel, { configDirs, runner }) {
+function qualify(sel, { configDirs, runner, size }) {
   let transcript = null;
   for (const configDir of configDirs) {
     const found = locateTranscripts({ sessionId: sel.sessionId, configDir });
@@ -281,14 +287,15 @@ function qualify(sel, { configDirs, runner }) {
   if (!closing.some((c) => c && c.number === sel.record)) return { skip: 'not-closed-by-pr' };
   const issue = ghJson(runner, ['issue', 'view', String(sel.record), '--json', 'labels,state']);
   if (!issue || !Array.isArray(issue.labels)) return { skip: 'gh-failed' };
-  if (!normalizeLabelNames(issue.labels).includes(SIZE_LABEL)) return { skip: 'not-size-low' };
+  if (!normalizeLabelNames(issue.labels).includes(size)) return { skip: `not-${size.replace(':', '-')}` };
   if (issue.state !== 'CLOSED') return { skip: 'not-closed' };
   return { ok: { ...sel, mergedAt: pr.mergedAt, transcript } };
 }
 
 // `runner(args)` is gh, invoked as if `gh ${args.join(' ')}`, returning stdout; a throw is a failed call.
-async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date(), fsImpl = fs }) {
+async function computeBaseline({ archiveDir, configDirs, weights, runner, now = new Date(), fsImpl = fs, size = 'size:low' }) {
   if (typeof runner !== 'function') throw new TypeError('computeBaseline needs a gh runner');
+  const rule = ruleFor(size);
   const qualifying = [];
   // Every record-shaped run left out is listed with its reason, once per record: the first reason recorded wins.
   const skipped = [];
@@ -313,7 +320,7 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
   for (const l of left) skip(l.record, l.reason);
   for (const sel of kept) {
     if (skippedRecords.has(sel.record)) continue;
-    const q = qualify(sel, { configDirs, runner });
+    const q = qualify(sel, { configDirs, runner, size });
     if (q.skip) skip(sel.record, q.skip);
     else qualifying.push(q.ok);
   }
@@ -366,7 +373,7 @@ async function computeBaseline({ archiveDir, configDirs, weights, runner, now = 
     median: median(records.map((r) => r.points)),
     records,
     date: now.toISOString().slice(0, 10),
-    rule: RULE,
+    rule,
     weights: weights.measured,
     thin: records.length < THIN_BELOW,
     skipped,
@@ -429,5 +436,5 @@ function validateBaseline(obj) {
 }
 
 module.exports = {
-  RULE, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
+  RULE, SIZES, ruleFor, MAX_RECORDS, THIN_BELOW, selectRuns, familyOf, attribute, pointsOf, weightedKeys, median, computeBaseline, validateBaseline,
 };
