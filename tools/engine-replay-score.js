@@ -44,7 +44,7 @@
 // base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
 //
 // Exit codes: 0 every selected item ran (and the stamp was written, for the default run only); 1 an item could not run, the replay set cannot be read or is empty, the
-// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage, an unknown route or a station the harness cannot replay. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
+// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage, an unknown route, a station the harness cannot replay, or no item of the selected size. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -199,6 +199,8 @@ async function run(argv, given = {}) {
     let items;
     try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
     if (items.length === 0) throw new ScoreError('the replay set holds no items');
+    // The size picks the folders, so a set can be non-empty and still hold nothing to score: no block and no stamp then.
+    if (!items.some((i) => i.size === wanted)) throw new UsageError(`the replay set holds no ${wanted} item`);
     let weights = null;
     try {
       const read = readWeights(deps.engineDir());

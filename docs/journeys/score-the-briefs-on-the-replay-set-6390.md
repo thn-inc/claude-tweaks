@@ -82,7 +82,7 @@ files:
 - **Action:** commit the brief change and the rewritten stamp together. Only the default run (`--route small --items small`) writes the stamp; any other run prints `no stamp written: one stamp for each route is not in this release` and writes none. The stamp holds a note, the hash, the scored file names, the item count and the date.
 - **Should feel:** a ritual completed, so the change can go to review.
 - **Should understand:** the stamp is never written by hand. Running the harness is the only way to make the test green.
-- **Red flags:** a stamp edited without a run; a stamp whose `items` is smaller than the replay set.
+- **Red flags:** a stamp edited without a run; a stamp whose `items` differs from the number of small items in the replay set (the stamp counts the selected small items only, so medium items do not count); a run on a set with no item of the selected size, which exits 2 with `the replay set holds no {size} item` and writes none.
 
 ## Origin
 

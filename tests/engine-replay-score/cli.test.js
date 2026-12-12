@@ -241,6 +241,18 @@ test('an empty replay set is exit 1 with no stamp', async () => {
   assert.equal(s.out.length, 0);
 });
 
+test('a replay set with no item of the selected size is exit 2 with no block and no stamp', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1, 2], { sizes: { 1: 'medium', 2: 'medium' } })], s.deps), 2);
+  assert.deepEqual(s.err, ['the replay set holds no small item']);
+  assert.ok(!stamped(s.root));
+  assert.equal(s.out.length, 0);
+  const t = setup();
+  assert.equal(await run([replaySet([1, 2]), '--items', 'medium'], t.deps), 2);
+  assert.deepEqual(t.err, ['the replay set holds no medium item']);
+  assert.ok(!stamped(t.root));
+});
+
 test('a signal stops the run with no stamp', async () => {
   const s = setup();
   s.deps.scoreItem = async ({ item }) => { s.signals.emit('SIGINT'); return { line: lineOf(item.name) }; };

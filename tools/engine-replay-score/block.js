@@ -1,6 +1,8 @@
 "use strict";
 // The score block one replay run prints: the walk-0 layout. Pure; the CLI prints the lines.
 
+const { median } = require("../../plugin/bin/lib/engine/baseline");
+
 const ROUTE_ROWS = {
   small: { label: "today's small route, scored once", note: "ceilings" },
   medium: { label: "medium route: plan, one task a visit", note: "cache" },
@@ -22,12 +24,6 @@ function row(label, run1, run2, points, note) {
 
 function plural(n, one, many) {
   return n + " " + (n === 1 ? one : many);
-}
-
-function median(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function noteFor(kind, ran) {
