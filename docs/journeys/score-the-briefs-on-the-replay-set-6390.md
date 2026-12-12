@@ -9,6 +9,9 @@ files:
   - tools/engine-replay-score/stamp.js
   - tests/bin-lib/engine/scored-stamp.test.js
   - plugin/engine/process.json
+  - plugin/bin/lib/engine/stamps.js
+  - plugin/engine/bar.json
+  - plugin/engine/scored.json
   - plugin/engine/briefs/*.md
 ---
 
@@ -17,15 +20,15 @@ files:
 **Persona:** the maintainer who has just edited one of the engine's briefs (say `plugin/engine/briefs/review.md`) to cut its tokens. They are on the Mac the engine runs on, with the replay set of past small items in a folder outside this repository and last run's output lines saved beside it.
 **Goal:** find out, on past items whose outcome is known, whether the changed brief still does the work before it ships, and get the stamp the repository's test demands.
 **Entry point:** `node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]`, from the checkout that holds the edit. With no flag it scores the small route on the small items.
-**Success state:** one JSON line per item on stdout, the score block and `scored {n} of {n} items; stamp written to plugin/engine/scored.json` on stderr, exit 0, and `tests/bin-lib/engine/scored-stamp.test.js` green again.
+**Success state:** one JSON line per item on stdout, the score block and `scored {n} of {n} items; stamp written to plugin/engine/scored.json` on stderr, exit 0, and `tests/bin-lib/engine/scored-stamp.test.js` green again. A route with a bar (the medium route) may need a second run on the same files before the test is satisfied.
 
 ## Steps
 
 ### 1. See that the edit is held until it is scored
 - **URL:** `node tools/run-tests.js tests/bin-lib/engine/scored-stamp.test.js`
-- **Action:** run the stamp test after editing the brief. It fails with `the scored files changed since they were scored: run node tools/engine-replay-score.js <replay set>`. A new brief or `docs/workers/` file fails with `{name} is not in the stamp: score it`.
-- **Should feel:** expected, not alarming. The test names exactly what to run.
-- **Should understand:** the stamp covers `plugin/engine/process.json`, every file under `plugin/engine/briefs/` and every file under `docs/workers/`. Line endings do not count, and neither do dot-files or `~` backups. These files and the stamp logic are all guarded, so the change also reaches the maintainer at merge.
+- **Action:** run the stamp test after editing the brief. It fails with `the scored files changed since they were scored: run node tools/engine-replay-score.js <replay set>`. A brief or `docs/workers/` file that no route's row covers fails with `{name} is scored by no route: add it to a route's row in tools/engine-replay-score/stamp.js`.
+- **Should feel:** expected, not alarming. The test names exactly what to run. Its message has four lines: what changed and for which route, the command to run, whether the route's last stamp met its bar, and that the tool writes the file and it is committed to the pull request. The third line has these forms: `The last stamp of this route met its bar: one run, about {p} points.`, `... is under its bar: two runs, ...`, and, for a stamp still short of its runs, `... has not met its bar yet: two runs, ...`. A route with no bar says `This route has no bar: one run on its small items[, about {p} points].` A `bar.json` that is there but does not parse fails the test with one line that names the file.
+- **Should understand:** there is one stamp for each route in `plugin/engine/scored.json`. A route's stamp covers that route's part of `plugin/engine/process.json` (its stations, steps and limits, and what every route shares), its briefs, and, for the small route, every file under `docs/workers/` (a named risk for medium items). A change to the medium route's part leaves the small route's stamp as it was. Line endings do not count, and neither do dot-files or `~` backups. These files and the stamp logic are all guarded, so the change also reaches the maintainer at merge.
 - **Red flags:** the test passing after an edit to a scored file, or failing on a `.DS_Store`.
 
 ### 2. Run the replay set
@@ -49,7 +52,7 @@ files:
 - **URL:** stdout, beside the previous run's saved lines, and the score block on stderr
 - **Action:** compare the two runs item by item: did the item pass, did the tests pass the first time, did the worker change files the merged change never touched, did the tokens fall, and did Review still find what it found before?
 - **Should feel:** a judgment the maintainer owns. The harness judges each item's route by a fixed rule but gives no verdict on whether the scored change is good; workers are nondeterministic, so one item's change is a question, not a verdict.
-- **Should understand:** after the last line, stderr prints the score block: one table for the run, with the date, the route, the size, the set (`the set: {n} items ({s} small, {m} medium), under version control` or `..., not under version control`) and a row for the route with its points. A pass is the harness's verdict on one item, not a verdict on the change. The stamp says the files were scored, not that the scores were good. A cheaper brief that finds less is the anti-goal, and only this reading catches it.
+- **Should understand:** after the last line, stderr prints the score block: one table for the run, with the date, the route, the size, the set (`the set: {n} items ({s} small, {m} medium), under version control` or `..., not under version control`) and a row for the route with its points. For a route with a bar the block shows a column for each run kept, the small route's frozen comparison row, the spread between the runs, and whether the bar and the beat are met; then a line `stamps in the release` and, when the route is under its bar, what that means for the door. A pass is the harness's verdict on one item, not a verdict on the change. The stamp says the files were scored, not that the scores were good. A cheaper brief that finds less is the anti-goal, and only this reading catches it.
 - **Red flags:** treating exit 0 as approval of the change.
 
 ### 4. Handle an item that could not run
@@ -80,11 +83,22 @@ files:
 
 ### 5. Commit the stamp with the change
 - **URL:** `plugin/engine/scored.json`
-- **Action:** commit the brief change and the rewritten stamp together. Only the default run (`--route small --items small`) writes the stamp; any other run prints `no stamp written: one stamp for each route is not in this release` and writes none. The stamp holds a note, the hash, the scored file names, the item count and the date.
+- **Action:** commit the brief change and the rewritten stamp together. Every run on a route that has a row writes into that route's stamp. A route with no row prints its score and `no stamp written: the route {name} has no row in tools/engine-replay-score/stamp.js`. A stamp holds its hash, the scored file names, a hash for each of them, its runs (date, items, item count, passes, points, median, merged, ceilings, cache and the passing items), and, for a barred route, the comparison run frozen when it started, its attempt number, its verdict and its spread.
 - **Should feel:** a ritual completed, so the change can go to review.
-- **Should understand:** the stamp is never written by hand. Running the harness is the only way to make the test green.
-- **Red flags:** a stamp edited without a run; a stamp whose `items` differs from the number of small items in the replay set (the stamp counts the selected small items only, so medium items do not count); a run on a set with no item of the selected size, which exits 2 with `the replay set holds no {size} item` and writes none.
+- **Should understand:** the stamp is never written by hand. Running the harness is the only way to make the test green. The committed stamp stays in its first form (it has no `v` field) until the maintainer's next score writes `v: 2`. Score the small route again before a change to `plugin/engine/process.json` adds the medium route, because the first form hashes the whole file.
+- **Red flags:** a stamp edited without a run; a run whose item count differs from the number of items of that size in the replay set; a run on a set with no item of the selected size, which exits 2 with `the replay set holds no {size} item` and writes none.
+
+### 6. Score the medium route: runs, attempts and the bar
+- **URL:** `node tools/engine-replay-score.js <replay set> --route small --items medium`, then `node tools/engine-replay-score.js <replay set> --route medium`
+- **Action:** score the small route on the medium items first, then the medium route. Score the medium route a second time on the same files. Read the block's bar and beat lines.
+- **Should feel:** a bar to meet, not a verdict to argue with. The block says which run missed and by how much.
+- **Should understand:**
+  - A run on the same files adds a run to the route's stamp, so a run cannot be thrown away. A route that has never met its bar needs two runs, one after the other; once one of its stamps has met it, one run is enough.
+  - `plugin/engine/bar.json` holds the bar (the medium route: 9 of 12 medium items, beating the small route) and the `attempts` (2) the route may spend before the first switch-on. A run on changed files starts a new attempt. A third is refused before anything runs, with `The medium route has had its 2 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.` and exit 1.
+  - The beat is measured against the small route's run on the medium items, frozen into the stamp when the attempt starts. A medium stamp started with no such run is under its bar (`the small route has not been scored on the medium items`) and still counts as an attempt, so score the small route on the medium items first.
+  - Nothing latches. The verdict is recomputed from `bar.json` every time anyone reads it, so raising the bar can turn a stamp that met its bar into one under it. A `bar.json` that is there but does not parse stops the tool with exit 1, scoring and writing nothing.
+- **Red flags:** a medium run before the small route has been scored on the medium items; a verdict read from the stamp file instead of the block or the test.
 
 ## Origin
 
-Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block.
+Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block. Record #7009 gave each route its own stamp, the bar and the attempts.
