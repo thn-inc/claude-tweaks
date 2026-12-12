@@ -508,8 +508,7 @@ const STATIONS = Object.freeze({ schedule: 'setup', build: 'build', test: 'test'
 
 // The first station of `stations` that the harness cannot replay, or null.
 function unreplayable(stations) {
-  const missing = stations.find((s) => !Object.prototype.hasOwnProperty.call(STATIONS, s));
-  return missing === undefined ? null : missing;
+  return stations.find((s) => !Object.prototype.hasOwnProperty.call(STATIONS, s)) ?? null;
 }
 
 module.exports = { scrubOf, scrubDeep, scoreItem, passOf, STATIONS, unreplayable };

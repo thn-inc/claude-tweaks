@@ -40,7 +40,7 @@ function mergedTestPaths(diff) {
     }
     block = null;
   };
-  for (const line of String(diff === undefined || diff === null ? '' : diff).split(/\r?\n/)) {
+  for (const line of String(diff ?? '').split(/\r?\n/)) {
     if (line.startsWith('diff --git ')) {
       close();
       const rest = line.slice('diff --git '.length);

@@ -1072,7 +1072,7 @@ test('a root that crosses character 200 of a not-laid-over reason leaves no piec
   const home = `/${'Users'}/someone${'h'.repeat(10)}`;
   const diff = 'diff --git a/tests/a.test.js b/tests/a.test.js\n--- a/tests/a.test.js\n+++ b/tests/a.test.js\n@@ -1 +1 @@\n-a\n+b\n';
   const dir = scratchDir('replay-layover-', { realpath: true });
-  const lead = 'x'.repeat(200 - 'not laid over: '.length - 1 - 5); // a root starts 5 characters before the cut
+  const lead = 'x'.repeat(200 - 'not laid over: '.length - 1 - 5); // a root starts 5 characters before character 200 of the whole line, 20 before the reason's 200-character cut
   const git = () => { throw new Error(`${lead} ${home}/deep/file`); };
   const scrub = scrubOf({ replayDir: null, scratch: null, home, root: null });
   const got = await layOver({ item: { diff }, workDir: dir, itemDir: dir, base: 'b', proc: {}, projectCard: {}, git, firstLine: (e) => e.message, scrub });

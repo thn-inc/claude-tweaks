@@ -9,7 +9,7 @@ const ran = (i, o) => ({ item: "i" + i, ceilings: 0, mergedTests: "failed", poin
 function walk0() {
   const lines = [];
   for (let i = 0; i < 12; i++) {
-    lines.push(ran(i, { pass: i < 3, ceilings: i < 3 ? 0 : 1, mergedTests: i < 8 ? "passed" : "failed", points: [0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31, 0.31][i] }));
+    lines.push(ran(i, { pass: i < 3, ceilings: i < 3 ? 0 : 1, mergedTests: i < 8 ? "passed" : "failed", points: 0.31 }));
   }
   // sum 3.72 = 12 x 0.31
   return lines;
