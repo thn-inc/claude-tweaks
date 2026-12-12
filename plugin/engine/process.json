@@ -19,7 +19,7 @@
         "tools": ["Read", "Write", "Edit", "Bash"], "turns": 60, "context": 120000, "tries": 2, "due": 1200,
         "material": {
           "issue": 12000, "convention": 16000, "failing-output": 20000, "finding": 4000,
-          "note": 2000, "earlier-try": 2000
+          "note": 2000, "limit-note": 400, "earlier-try": 2000
         }
       },
       { "step": "commit", "by": "code", "back-to": "build" }

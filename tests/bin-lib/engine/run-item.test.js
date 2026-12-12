@@ -586,8 +586,25 @@ test('a changed test\'s sandbox refusal sends the item back with the engine\'s n
   assert.strictEqual(sent.length, 1);
   assert.deepStrictEqual([sent[0].reason, sent[0].note], ['tests-failed', 'ps']);
   assert.strictEqual(w.cp().roundTrips, 1);
-  assert.strictEqual(JSON.parse(readText(path.join(w.itemDir, 'material.json'))).note, psNote());
+  const material = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.strictEqual(material['limit-note'], psNote());
+  assert.ok(!('note' in material));
+  assert.ok(w.launches[1].input.includes(psNote()), 'the builder is handed the table\'s note');
   assert.strictEqual(w.baseRuns.length, 0);
+});
+
+test('a change note survives a sandbox trip, and the limit note rides no later trip', async (t) => {
+  const w = world(t);
+  const keepNote = { act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'tests', 'a.test.js'), '// a test\n'); checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), note: 'MAINTAINER NOTE' }); }, card: cardText('done') };
+  w.queue.push(keepNote, edit('more'), edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: 'not ok 1 - plain\n' } });
+  await go(w, { deps: { beforeStep: (s, cp) => (w.events().filter((e) => e.kind === 'sent-back').length === 2 ? { end: 'stop', reason: null } : null) } });
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => e.note), ['ps', undefined]);
+  assert.ok(w.launches[1].input.includes('MAINTAINER NOTE') && w.launches[1].input.includes(psNote()));
+  const later = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.strictEqual(later.note, 'MAINTAINER NOTE');
+  assert.ok(!('limit-note' in later));
 });
 
 test('a refusal named by an absolute path under the working copy still fires', async (t) => {
@@ -626,7 +643,7 @@ test('after the trips are used the refusal ends in today\'s hold', async (t) => 
   w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
-  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 2);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back').map((e) => e.note), ['ps', 'ps']);
 });
 
 test('a hard kill during visit 2 after a convention trip resumes with the same material, the card and visit 1\'s edits', async (t) => {

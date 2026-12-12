@@ -103,8 +103,11 @@ const baseMaterial = (s) => { const plan = checkpoint.readAdmit(s.itemDir) || {}
 // material.json holds the material of the visit it was written for: a trip writes the next visit's material before the event that
 // sends the item back, with `forVisit` and the documents it `added`. Until that event lands the current visit's workers were
 // handed it without them, and the check after Build must judge against what they were handed.
-function materialOf(s, cp) {
-  const { forVisit, added, ...rest } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
+function materialOf(s, cp, { forWorker = false } = {}) {
+  // `limit-note` is the engine's own note for one sandbox trip (#7016): only the visit it was set for reads it (`forWorker`);
+  // what a trip carries forward drops it, so it never rides a later trip
+  const { forVisit, added, 'limit-note': limitNote, ...carried } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
+  const rest = forWorker && limitNote !== undefined ? { ...carried, 'limit-note': limitNote } : carried;
   if (Number.isInteger(forVisit) && forVisit > ((cp && cp.visit) || 1) && Array.isArray(rest.convention)) {
     return { ...rest, convention: rest.convention.filter((d) => !(added || []).includes(d.read)) };
   }
@@ -374,7 +377,7 @@ async function implementPhase(s, cp) {
   const { gate, pick } = await pickGate(s, IMPLEMENT, splitModel(cp.models[IMPLEMENT.step]).model);
   if (gate) return gate;
   s.picked = pick ? pick.account : null;
-  const material = { ...materialOf(s, cp) };
+  const material = { ...materialOf(s, cp, { forWorker: true }) };
   const earlier = cp.ends[cp.ends.length - 1];
   if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
   const limits = build.checkLimits(material, step.material);
@@ -590,7 +593,7 @@ async function checksPhase(s, cp) {
 }
 
 async function conventionTrip(s, cp, chk) {
-  const material = { ...materialOf(s, cp) };
+  const material = { ...materialOf(s, cp, { forWorker: true }) };
   const read = (rel) => { const file = s.github.fileAtMain(s.slug, rel); return file === null ? null : file.text; };
   const got = build.tripConventions({ material, missing: chk.missingConventions, read, limit: s.step.material.convention });
   if (got.absent !== undefined) throw new SetupFault(`the convention document ${collapse(got.absent, 100)} is not on the default branch`, IMPLEMENT);
@@ -712,9 +715,12 @@ async function testPhase(s, cp) {
         output: r.output, refusals: limitsMod.refusalsOf(limitsMod.loadLimits()), workDir: testCtx.workDir,
         changed: workspace.changedFiles({ exec: s.exec, github: s.github, workDir: testCtx.workDir, base: cp.base, tree }),
       });
-    } catch { refusal = null; }
+    } catch (err) {
+      refusal = null;
+      s.say(`${stepColumn(AFFECTED)}the sandbox-refusal check was skipped: ${messageOf(err)}`);
+    }
     if (refusal) {
-      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, note: refusal.note }), added: [], note: refusal.name });
+      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, 'limit-note': refusal.note }), added: [], note: refusal.name });
     }
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
