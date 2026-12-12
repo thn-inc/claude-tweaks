@@ -18,6 +18,12 @@ Scope keywords: engine-test-step-ci, engineDirFor, ITEM_FOLDER_MIN
 - The record says the TAP failing file is "the top-level `not ok` subtest that holds the failure". Node 22–26 TAP wraps no per-file subtest; the file is the failing block's own `location:` key (absolute, made relative to the working copy), and a parent whose own `failureType` is `'subtestsFailed'` is inherited, not listed. Probed: `not ok 1 - a live pid reads as live` with `  location: '<checkout>/tests/zz-probe-7003.test.js:2:1'` and `  error: 'ps: operation not permitted'`; `not ok 2 - outer` with `failureType: 'subtestsFailed'`.
 - `actions/checkout` setting `origin/HEAD`: unverifiable here (no workflow changes in this part); both branches are built and tested.
 
+## Plan-review rulings (2026-12-12, recorded in the record body)
+
+- **The tool is a thin wrapper** (answer from the orchestrating session for the owner). The command makes the clone at the engine's path length. `tools/engine-test-step-ci.js` prints one line of its own, `engine-test-step: running engine sandbox in {working copy}`, naming the clone path, before the command's output and nothing after it; it passes the command's output through unchanged and exits with the command's exit code. Its old opening and closing lines and its own stderr lines go, and the test output reaches `--log` only (the command's `--log`). There is one implementation of the Test-step run, in the command.
+- **node --test output is TAP or spec output** (`sniffFamily` is `'tap'` or `'spec'`), settled from the probe in Corrected premises; the record's Deliverables 5 and 6 are corrected to match.
+- **A missing or invalid card exits 2 even with `--command`**, because the guard check needs the card (Deliverable 12); AC16's "exits as before" is corrected to name that one change.
+
 ## Global Constraints
 
 - Verb and usage line, exactly: `usage: engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]`. No engine folder, identity or GitHub token is needed.
@@ -126,7 +132,7 @@ AC evidence for Step 4: `mkdir -p "$PIPELINE_RUN_DIR/evidence"`, the two runs' o
 - Create: `tests/bin-lib/engine/sandbox-check.test.js`
 - Modify: `tools/engine-test-step-ci.js` (wrapper; re-exports `ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, engineDirFor` from the module)
 - Modify: `tests/engine-test-step-ci.test.js` (the run's cases move to the module test; wrapper cases stay; workflow and doc cases unchanged)
-- Modify: `docs/journeys/read-a-red-engine-test-step-6946.md` (`files:` frontmatter keeps `tools/engine-test-step-ci.js` and adds `plugin/bin/lib/engine/sandbox-check.js`; body unchanged — it is #6946's history)
+- Modify: `docs/journeys/read-a-red-engine-test-step-6946.md` (`files:` frontmatter keeps `tools/engine-test-step-ci.js` and adds `plugin/bin/lib/engine/sandbox-check.js`; the Success state and Should-feel lines name the wrapper's one line and the command's verdict line instead of the old opening and closing lines, which no longer exist)
 - Test: `.github/workflows/engine-test-step.yml` (unchanged: it runs `node tools/engine-test-step-ci.js --log …`, whose flags and exit codes the wrapper keeps; `tests/engine-test-step-ci.test.js`'s workflow cases keep reading it; changing the workflow is the next part's Non-goal)
 - Waived plugin/engine/process.json: read only, through `shapes.loadProcess()` in behavior step 5; never written (scored file)
 - Waived tools/run-tests.js: read at build to settle the TAP assumption (see Corrected premises); unchanged
@@ -138,7 +144,7 @@ AC evidence for Step 4: `mkdir -p "$PIPELINE_RUN_DIR/evidence"`, the two runs' o
   - `engineDirFor(root, min = ITEM_FOLDER_MIN) -> { engineDir, item }` (moved verbatim);
   - `parseSandboxArgs(argv) -> { lastGreen: string|null, command: string|null, log: string|null, help: boolean } | null` (null = usage error; `--last-green` normalized, bad release → null);
   - `releaseLine({ branch: string|null, lastGreen: string|null, release: string }) -> string`;
-  - `runSandboxCheck({ lastGreen, command, log }, deps) -> Promise<number>` with `deps = { source, platform, env, signal, exec, runTestCommand, runInstallCommand, openPackages, runPlainTestCommand, loadProcess, mkdtemp, rm, writeFile, stdout, engineVersion }` (defaults from `defaultSandboxDeps()`);
+  - `runSandboxCheck({ lastGreen, command, log }, deps) -> Promise<number>` with `deps = { source, platform, env, signal, exec, runTestCommand, runInstallCommand, openPackages, runPlainTestCommand, loadProcess, mkdtemp, rm, writeFile, stdout, engineVersion, onClone }` (`onClone(workingCopy)`, default a no-op, is called once after the clone is detached at HEAD and before `runTest`) (defaults from `defaultSandboxDeps()`);
   - `runSandboxVerb(args, deps) -> Promise<number>` — engine.js's row: parses, `source = deps.cwd()`, wires SIGINT/SIGTERM to an AbortController (abort reason `engine-restart`) through an injectable `deps.onSignals` and removes the handlers on return.
 
 Behavior (`runSandboxCheck`), in order:
@@ -161,7 +167,7 @@ Behavior (`runSandboxCheck`), in order:
 9. `finally`: remove the temp root (rename to a sibling, then remove); a failed removal turns exit 0 into 2 with `engine sandbox: the temporary tree could not be removed: {code}`.
 All printed text passes once through the module's edge scrubber: roots the temp root (given and real form) → `<clone>`, the source checkout → `<checkout>`, home → `~`, longest first.
 
-Tool wrapper: `tools/engine-test-step-ci.js` keeps `USAGE`, `parseArgs` (`--command`, `--log`, `--help`), its exit codes and its signal wiring, and its `run(argv, deps)` calls `runSandboxCheck({ lastGreen: null, command, log }, { ...deps, source: ROOT })`. Its source holds no `clone` call and no `child_process` require.
+Tool wrapper (Plan-review rulings): `tools/engine-test-step-ci.js` keeps `USAGE`, `parseArgs` (`--command`, `--log`, `--help`; usage and a usage error still print and exit as now, before the command runs) and its signal wiring, and its `run(argv, deps)` returns `runSandboxCheck({ lastGreen: null, command, log }, { ...deps, source: ROOT, onClone: (wc) => deps.stdout(`engine-test-step: running engine sandbox in ${wc}`) })` — the command's stdout passed through unchanged, its exit code returned as is, nothing printed after it. `exitCodeFor`, the card pre-read, the opening and closing lines and the tool's own stderr lines are removed. Its source holds no `clone` call and no `child_process` require.
 
 - [ ] **Step 1: Write the failing tests** in `sandbox-check.test.js` (git fixture repo in a scratch dir from `tests/helpers/tmp-dir`; fakes for `runTestCommand`/`runInstallCommand`/`openPackages` that throw `unexpected` on unhandled input; `platform: 'darwin'` injected; card fixture with `tests.affected`/`baseline`/`guarded`; `engineVersion: () => '6.201.0'`):
   - `AC5.1 AC5.2: all pass and guards hold → exit 0, first line passed, then the release line`.
@@ -176,7 +182,7 @@ Tool wrapper: `tools/engine-test-step-ci.js` keeps `USAGE`, `parseArgs` (`--comm
   - `AC10.1: the working copy is a standalone clone at <item>/work` (`.git` is a directory) and `AC10.2: engineDirFor pads a short root to ITEM_FOLDER_MIN and leaves a long one` (the tool's existing three `engineDirFor` cases, moved).
   - `AC20.1: tracked, untracked, HEAD and index of the checkout are unchanged after a run`; `AC20.2: the temp tree is removed on pass, fail and a thrown error`; `AC20.3: a failed removal turns a pass into exit 2`.
   - `the edge scrubber prints the clone root as <clone> and home as ~ (given and real form)`.
-  In `tests/engine-test-step-ci.test.js`: `AC16.1: the tool prints its usage on --help, exits 2 on --bogus`, `AC16.2: --command and --log reach runSandboxCheck`, `AC16.3: the tool's source holds no clone call and no child_process require` (read with `readText`; control: the same assertion over the pre-change source text fails), `the re-exported engineDirFor and ITEM_FOLDER_MIN are the module's` (identity pin).
+  In `tests/engine-test-step-ci.test.js`: `AC16.1: the tool prints its usage on --help, exits 2 on --bogus`, `AC16.2: --command and --log reach runSandboxCheck`, `AC16.4: the tool prints exactly one line of its own, engine-test-step: running engine sandbox in {working copy}, before the command's lines and nothing after them` (fake module run calling `onClone` then printing two lines), `AC16.5: the tool exits with the command's exit code 0, 1 and 2`, `AC16.6: a missing card exits 2 even with --command` (module test, through `runSandboxCheck`), `AC16.3: the tool's source holds no clone call and no child_process require` (read with `readText`; control: the same assertion over the pre-change source text fails), `the re-exported engineDirFor and ITEM_FOLDER_MIN are the module's` (identity pin).
 - [ ] **Step 2: Run the tests to see them fail**
 
   Run: `node --test tests/bin-lib/engine/sandbox-check.test.js tests/engine-test-step-ci.test.js`
