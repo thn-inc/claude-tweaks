@@ -7,7 +7,8 @@
 // scoring line or a not-run reason. The line ends with the route, the harness's verdict (passOf) and what it judged:
 // `ceilings`, `trips` and `testsLastTime`. A Build whose workers ended with no change is a measurement, not a failure:
 // its line has no files, Build's tokens, no Review of an empty diff, and `held`. A not-run reason is for what the
-// harness could not run; every failure, a throw included, is one, and later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
+// harness could not run; every failure, a throw included, is one, and later steps do not run. Every string returned
+// passes `scrub`, so no local path leaves here.
 //
 // The harness's own git calls (the clone, the checkout, the local commit) go through execFileSync with an environment
 // stripped of GIT_* and of the GitHub tokens, hooks and templates off, as tools/engine-measure.js does; the engine's own
@@ -415,7 +416,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     testsLastTime = passed;
     if (!passed && !held && tripBack('tests-failed', { 'failing-output': tested.output })) continue;
 
-    // Review of the diff, handed the open findings
+    // Review of the diff, handed the open findings. The size check before it mirrors reviewPhase's own check before the
+    // launch; doc changes only in mergePass, after which routePhase's check below asks the same, so it is a guard only.
     if (findings.openSize(doc) > reviewStep.material.finding) { held = held || findingsOver(findings.openSize(doc)); break; }
     const diff = await step('Review', () => {
       let text;
