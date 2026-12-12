@@ -11,7 +11,7 @@ const { execFileSync } = require('child_process');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { readText } = require('../helpers/read-skill');
 const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
-const { scoreItem, scrubOf } = require('../../tools/engine-replay-score/score-item');
+const { scoreItem, scrubOf, passOf, STATIONS, unreplayable } = require('../../tools/engine-replay-score/score-item');
 
 const PROC = loadProcess();
 const MODELS = { implement: { model: 'sonnet', effort: 'medium' }, read: { model: 'opus', effort: 'medium' } };
@@ -805,4 +805,47 @@ test('parity: an auth death is a launch fault to the engine and the harness alik
   assert.deepStrictEqual(engine.seen, [fault]);
   assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged the auth death as the engine did');
   assert.ok(String(line.notRun).includes('could not log in'), line.notRun);
+});
+
+// passOf: one closed rule over the printed line, five conditions in a fixed order.
+const open = { findings: [{ id: 'f1', where: 'a.js:1', text: 'bad', state: 'open' }] };
+const failing = { held: 'x', givenBack: true, ceilings: 1, testsLastTime: false, findings: open };
+test('AC5.1: passOf pins the order of the five conditions and their exact failed strings', () => {
+  const line = { ...failing };
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'held: x' });
+  delete line.held;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'given back' });
+  line.givenBack = false;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'a visit ended at the ceiling' });
+  line.ceilings = 0;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'the Test step failed' });
+  line.testsLastTime = true;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'a finding left as is' });
+  line.findings = null;
+  assert.deepStrictEqual(passOf(line), { pass: true });
+});
+
+test('AC9.1: each condition is the one named when it is the first failing one', () => {
+  const ok = { givenBack: false, ceilings: 0, testsLastTime: true, findings: null };
+  assert.strictEqual(passOf({ ...ok, held: 'why' }).failed, 'held: why');
+  assert.strictEqual(passOf({ ...ok, givenBack: true }).failed, 'given back');
+  assert.strictEqual(passOf({ ...ok, ceilings: 2 }).failed, 'a visit ended at the ceiling');
+  assert.strictEqual(passOf({ ...ok, testsLastTime: false }).failed, 'the Test step failed');
+  assert.strictEqual(passOf({ ...ok, findings: open }).failed, 'a finding left as is');
+});
+
+test('AC8.1: a listed finding (ship: true) does not fail the item', () => {
+  const listed = { findings: [{ id: 'f1', where: 'a.js:1', text: 'ok', state: 'listed' }] };
+  assert.deepStrictEqual(passOf({ givenBack: false, ceilings: 0, testsLastTime: true, findings: listed }), { pass: true });
+});
+
+test('a held item after a last-try ceiling reads held first', () => {
+  const r = passOf({ held: 'no usable end in 2 tries (ceiling)', ceilings: 1, givenBack: false, testsLastTime: true, findings: null });
+  assert.ok(r.failed.startsWith('held: '));
+});
+
+test('STATIONS: the small route replays; a station not in the table is named', () => {
+  assert.strictEqual(unreplayable(['schedule', 'build', 'test', 'review', 'merge', 'accept']), null);
+  assert.strictEqual(unreplayable(['schedule', 'plan', 'build']), 'plan');
+  assert.ok(Object.isFrozen(STATIONS));
 });

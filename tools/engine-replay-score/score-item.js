@@ -405,4 +405,27 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps 
   }
 }
 
-module.exports = { scrubOf, scrubDeep, scoreItem };
+// The harness's pass rule, one closed rule over the printed line: the first failing condition of five, in this order, is
+// named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
+// `givenBack` is truthy when a trip back to Build was taken; `ceilings` counts visits that ended at the ceiling;
+// `testsLastTime` is true only when the last Test step passed (false when none ran).
+function passOf(line) {
+  if (line.held) return { pass: false, failed: `held: ${line.held}` };
+  if (line.givenBack) return { pass: false, failed: 'given back' };
+  if (line.ceilings > 0) return { pass: false, failed: 'a visit ended at the ceiling' };
+  if (line.testsLastTime !== true) return { pass: false, failed: 'the Test step failed' };
+  if (line.findings && findings.openFindings(line.findings).length > 0) return { pass: false, failed: 'a finding left as is' };
+  return { pass: true };
+}
+
+// The stations of a route the harness replays, each by the harness step that takes it ('end': nothing to replay, the
+// harness stops there). A route with a station not named here is refused by the CLI, not scored half.
+const STATIONS = Object.freeze({ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' });
+
+// The first station of `stations` that the harness cannot replay, or null.
+function unreplayable(stations) {
+  const missing = stations.find((s) => !Object.prototype.hasOwnProperty.call(STATIONS, s));
+  return missing === undefined ? null : missing;
+}
+
+module.exports = { scrubOf, scrubDeep, scoreItem, passOf, STATIONS, unreplayable };
