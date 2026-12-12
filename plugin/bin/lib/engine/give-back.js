@@ -74,10 +74,13 @@ function givenBackComment({ where, need, words, built, points, repoName, number,
   ].join('\n');
 }
 
+// The marker line, as a whole line: repository name, issue number, need word.
+const MARKER_RE = /^<!-- engine-given-back (\S+)#(\d+) (\S+) -->$/;
+
 function markerNeed(line, repoName, number) {
   if (typeof line !== 'string') return null;
   const t = line.trim();
-  const m = /^<!-- engine-given-back (\S+)#(\d+) (\S+) -->$/.exec(t);
+  const m = MARKER_RE.exec(t);
   if (!m || m[1] !== repoName || m[2] !== String(number)) return null;
   return GIVE_BACK_NEEDS.includes(m[3]) ? m[3] : null;
 }
@@ -86,14 +89,14 @@ function readGivenBack(body) {
   if (typeof body !== 'string') return null;
   const lines = body.split(/\r?\n/).map((l) => l.trimEnd());
   while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
-  const marker = /^<!-- engine-given-back (\S+)#(\d+) (\S+) -->$/.exec((lines[lines.length - 1] || '').trim());
+  const marker = MARKER_RE.exec((lines[lines.length - 1] || '').trim());
   if (!marker || !GIVE_BACK_NEEDS.includes(marker[3])) return null;
   const need = marker[3];
   const first = /^The engine gives this item back(?: at (Plan|Build))?: /.exec(lines[0] || '');
   if (!first) return null;
   const large = need === 'large';
   if (large !== (first[1] === undefined)) return null;
-  const spent = lines.map((l) => /\bSpent (\d+\.\d+) points\./.exec(l)).find(Boolean);
+  const spent = lines.map((l) => /^ {2}Spent (\d+\.\d+) points\./.exec(l)).find(Boolean);
   if (!spent) return null;
   if (large) return { station: 'Build', need, words: null, points: spent[1] };
   const prefix = `not checked: ${NEED_LABELS[need]}, `;

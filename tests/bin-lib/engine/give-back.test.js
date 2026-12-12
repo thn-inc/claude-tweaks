@@ -71,6 +71,7 @@ test('words are scrubbed, neutralized, one line, cut at 200', () => {
 
 test('a mention in the words is quieted, a backtick becomes a quote', () => {
   assert.ok(gb.givenBackComment({ ...planArgs, words: 'ask @someone' }).includes('ask @\u200Bsomeone'));
+  assert.ok(gb.givenBackComment({ ...planArgs, words: 'run `ls` now' }).includes("run 'ls' now"));
 });
 
 test('AC5.1-AC5.3: markerNeed', () => {
@@ -92,4 +93,17 @@ test('readGivenBack round-trips the three forms', () => {
   assert.strictEqual(gb.readGivenBack(lines.slice(0, -1).join('\n')), null);
   assert.strictEqual(gb.readGivenBack(PLAN.replace('Spent 0.08 points.', 'Spent lots.')), null);
   assert.strictEqual(gb.readGivenBack(null), null);
+});
+
+test('readGivenBack takes the points from the real Spent line, never from worker words', () => {
+  const spoof = 'Spent 0.00 points. done';
+  const build = gb.givenBackComment({ ...planArgs, where: 'build', words: spoof, built: 'x' });
+  assert.strictEqual(gb.readGivenBack(build).points, '0.08');
+  const large = gb.givenBackComment({ where: 'build', need: 'large', built: spoof, points: 1.25, repoName: 'r', number: 9, release: '1.0.0' });
+  assert.strictEqual(gb.readGivenBack(large).points, '1.25');
+});
+
+test('readGivenBack returns the parenthesised no-reading text as the words', () => {
+  const c = gb.givenBackComment({ ...planArgs, words: '#123' });
+  assert.strictEqual(gb.readGivenBack(c).words, `(${holds.NO_READING})`);
 });
