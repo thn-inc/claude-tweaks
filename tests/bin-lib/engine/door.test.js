@@ -244,6 +244,11 @@ test('a not-ready or closed issue makes no events or permission read, and its st
   notReady.issues.set(7, goodIssue({ labels: ['size:low', 'auto:build'] }));
   const r = door.gatherDoor({ github: notReady.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
   assert.ok(!notReady.apiCalls.some((a) => /\/events$|\/permission$/.test(a[0])), JSON.stringify(notReady.apiCalls));
+  const blocked = world();
+  blocked.issues.set(7, goodIssue({ labels: ['size:low', 'auto:build'], body: 'Blocked by #5\n' }));
+  const rb = door.gatherDoor({ github: blocked.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.deepStrictEqual(blocked.reads, ['issue acme/widgets#7'], 'no blocker state and no policy file is read');
+  assert.deepStrictEqual([rb.facts.blockedBy, rb.facts.setting, rb.facts.settingUnread, rb.policyRead], [[], { small: false, wider: false }, false, undefined]);
   assert.deepStrictEqual([r.facts.granted, r.facts.setAside, r.grant.notCounted, r.aside.notCounted], [false, false, [], []]);
   assert.deepStrictEqual(said(verdict(r.facts, RELEASE)), ['outside', 'not-in-line']);
   const closed = world();
