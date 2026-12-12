@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
+const { readText } = require('../../helpers/read-skill');
 const path = require('node:path');
 const {
   DEFAULT_TTL_HOURS,
@@ -292,7 +292,7 @@ test('AC9.3: isOlderRelease throws on an own release that is not X.Y.Z', () => {
 });
 
 test('AC5.1: no lock decision reads release', () => {
-  const engineSrc = fs.readFileSync(path.join(__dirname, '../../../plugin/bin/lib/engine/claim.js'), 'utf8').split('\n');
+  const engineSrc = readText(path.join(__dirname, '../../../plugin/bin/lib/engine/claim.js')).split('\n');
   const start = engineSrc.findIndex((l) => l.startsWith('const isMine = '));
   assert.ok(start >= 0, 'isMine found');
   const end = engineSrc.findIndex((l, i) => i > start && l === '};');
