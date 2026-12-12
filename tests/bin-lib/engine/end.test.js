@@ -9,7 +9,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { endFor, endUnheldClaim, WHY, CARD_HEADING, cardMarker, cardComment } = require(path.join(LIB, 'engine', 'end'));
+const { endFor, endUnheldClaim, WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine } = require(path.join(LIB, 'engine', 'end'));
 const { WITHHELD_TEXT } = require(path.join(LIB, 'walkthrough', 'redact'));
 const { makeState, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
@@ -498,8 +498,13 @@ function plant(w, body, login = 'engine-bot') {
 const SAID = "#7 the worker's card could not be posted on the issue (";
 const cardFailures = (w) => w.lines.filter((l) => l.startsWith(SAID));
 const scrubHome = pathScrubber(null, { engineFolder: false });
-// The line the card step says, built from its parts and cut where the item's say cuts (300, a literal).
-const cardLine = (detail, kept) => cut(`${SAID}${detail}); ${kept}`, 300);
+// The line the card step says, built from its parts by the rule the test states itself: the item's say cuts a line at 300 after
+// "#7  " (4 characters), the kept clause is whole, and the detail takes what room is left, never less than the 3-character mark.
+const cardLine = (detail, kept, number = 7) => {
+  const lead = "the worker's card could not be posted on the issue (";
+  const room = Math.max(300 - `#${number}  `.length - (lead + '); ' + kept).length, 3);
+  return cut(`#${number} ${lead}${cut(detail, room)}); ${kept}`, 300);
+};
 const keptClause = (w) => `it is kept in ${scrubHome(keptStreams(w))}`;
 const released = (w) => JSON.parse(w.blobs.get('claims/issue-7.json').content).released;
 
@@ -686,7 +691,7 @@ test('AC8.2b: a long refusal detail never pushes the kept folder past the printe
   endFor(s, 'stop');
   const lines = cardFailures(w);
   assert.strictEqual(lines.length, 1, w.lines.join('\n'));
-  assert.ok(lines[0].includes(keptClause(w)), lines[0]);
+  assert.deepStrictEqual(lines, [cardLine(`comment: HTTP 502 ${'x'.repeat(250)}`, keptClause(w))], w.lines.join('\n'));
 });
 
 test('AC8.3b: a refused edit is said in one line, and a refused post then names both details', (t) => {
@@ -702,8 +707,27 @@ test('AC8.3b: a refused edit is said in one line, and a refused post then names 
   other.w.commentEditsDown = true;
   t.mock.method(pulls, 'postComment', () => ({ ok: false, detail: 'comment: HTTP 502' }));
   endFor(other.s, 'stop');
-  const line = cardFailures(other.w)[0];
-  assert.ok(line.includes('edit comment:') && line.includes('comment: HTTP 502'), line);
+  assert.deepStrictEqual(cardFailures(other.w), [cardLine('edit comment: exited with 1 gh: Server Error (HTTP 502); comment: HTTP 502', keptClause(other.w))], other.w.lines.join('\n'));
+});
+
+test('AC8.5: the kept folder wins the card-failure line: the detail gives up room first, down to the mark', () => {
+  const detail = 'edit comment: exited with 1 gh: Server Error (HTTP 502); comment: HTTP 502';
+  const clauseOf = (folder) => `it is kept in ${folder}`;
+  const built = (folder) => `#7  ${cardFailureLine(7, detail, clauseOf(folder))}`;
+  // a short folder: both details whole
+  assert.strictEqual(cardFailureLine(7, detail, clauseOf('~/e/w')), `the worker's card could not be posted on the issue (${detail}); it is kept in ~/e/w`);
+  // a long folder: the whole clause ends the line, the detail is cut to the room left, and the line fits the 300 cut
+  const long = '/' + 'p'.repeat(190);
+  const line = built(long);
+  assert.ok(line.endsWith(clauseOf(long)), line);
+  assert.ok(line.length <= 300, String(line.length));
+  assert.ok(line.includes('(edit comment: exited'), line);
+  assert.ok(line.includes('...); it is kept'), line);
+  assert.strictEqual(line.length, 300, 'the detail took all the room');
+  // a folder with room for the mark only: the detail is the mark, and only the say's 300 cut touches the folder
+  const huge = '/' + 'p'.repeat(260);
+  assert.ok(built(huge).includes('on the issue (...); it is kept in /ppp'), built(huge));
+  assert.strictEqual(cut(built(huge), 300).length, 300);
 });
 
 test('AC8.3c: the edit-refused line ends whole under the 300 cut for a four-digit item number', (t) => {
