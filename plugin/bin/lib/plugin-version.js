@@ -1,8 +1,10 @@
 // bin/lib/plugin-version.js
-// Pure(ish) — one filesystem read, no network. Two readers: resolvePluginVersion
-// reads CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json; pluginRelease reads the
-// plugin.json beside this code. resolvePluginVersion parses it, extracts the
-// version and fails toward undefined. Shared by bin/lib/hooks/session-start.js's
+// Pure(ish) — one filesystem read per call, no network. Two readers:
+// - resolvePluginVersion reads CLAUDE_PLUGIN_ROOT/.claude-plugin/plugin.json,
+//   parses it, extracts the version and fails toward undefined.
+// - pluginRelease reads the plugin.json beside this code and returns its
+//   version, or null when unreadable or not a bare X.Y.Z.
+// resolvePluginVersion is shared by bin/lib/hooks/session-start.js's
 // resolveBuildLine, bin/harness-health.js and bin/materialize.js (#1837), so no
 // bin/*.js reimplements the read. Every caller wants the bare version string; a
 // caller wanting a formatted line (like session-start.js's own "claude-tweaks
