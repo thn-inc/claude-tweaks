@@ -724,6 +724,10 @@ test('AC8.5: the kept folder wins the card-failure line: the detail gives up roo
   assert.ok(line.includes('(edit comment: exited'), line);
   assert.ok(line.includes('...); it is kept'), line);
   assert.strictEqual(line.length, 300, 'the detail took all the room');
+  // a four-digit item: the longer "#1007  " prefix takes its room from the detail, so the line still ends whole at 300
+  const fourDigit = `#1007  ${cardFailureLine(1007, detail, clauseOf(long))}`;
+  assert.ok(fourDigit.endsWith(clauseOf(long)), fourDigit);
+  assert.strictEqual(fourDigit.length, 300, 'the prefix length counts');
   // a folder with room for the mark only: the detail is the mark, and only the say's 300 cut touches the folder
   const huge = '/' + 'p'.repeat(260);
   const hugeLine = built(huge);
