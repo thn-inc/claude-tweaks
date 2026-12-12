@@ -21,7 +21,7 @@ test('AC1.1: a well-formed item is read with its issue, title, base and merged f
   fs.writeFileSync(path.join(root, 'stray.txt'), 'x');
   const { items } = readReplaySet(root);
   assert.deepStrictEqual(items.map((i) => i.name), ['9', '12']);
-  assert.deepStrictEqual(items[1], { name: '12', issue: '# Fix the thing\nbody\n', title: 'Fix the thing', base: SHA, mergedFiles: ['x.js'] });
+  assert.deepStrictEqual(items[1], { name: '12', size: 'small', issue: '# Fix the thing\nbody\n', title: 'Fix the thing', base: SHA, mergedFiles: ['x.js'], diff: good['merged.diff'] });
   assert.strictEqual(items[0].title, 'replay item 9');
 });
 
@@ -130,4 +130,42 @@ test('a symlinked item folder is read; a dangling link or a link to a file is ig
 
 test('an unreadable replay set throws', () => {
   assert.throws(() => readReplaySet(path.join(scratchDir('replay-set-'), 'nope')), /the replay set cannot be read/);
+});
+
+test('size: an absent size file is small; small and medium are read, trimmed', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', good);
+  item(root, '2', { ...good, size: 'small\n' });
+  item(root, '3', { ...good, size: 'medium\r\n' });
+  const by = Object.fromEntries(readReplaySet(root).items.map((i) => [i.name, i]));
+  assert.deepStrictEqual([by['1'].size, by['2'].size, by['3'].size], ['small', 'small', 'medium']);
+});
+
+test('size: any other word is not run', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', { ...good, size: 'large' });
+  const [it] = readReplaySet(root).items;
+  assert.deepStrictEqual(it, { name: '1', notRun: 'size holds neither small nor medium' });
+});
+
+test('size: a size file that cannot be read is not run with its code', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', good);
+  fs.mkdirSync(path.join(root, '1', 'size'));
+  const [it] = readReplaySet(root).items;
+  assert.deepStrictEqual(it, { name: '1', notRun: 'size cannot be read (EISDIR)' });
+});
+
+test('size: a not-run item whose size was read still carries it', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', { ...good, size: 'medium', base: 'abc\n' });
+  const [it] = readReplaySet(root).items;
+  assert.strictEqual(it.size, 'medium');
+  assert.strictEqual(it.notRun, 'base does not hold one full commit id');
+});
+
+test('a usable item carries the merged diff text', () => {
+  const root = scratchDir('replay-set-');
+  item(root, '1', good);
+  assert.strictEqual(readReplaySet(root).items[0].diff, good['merged.diff']);
 });

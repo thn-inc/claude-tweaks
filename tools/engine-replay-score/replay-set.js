@@ -95,23 +95,31 @@ function readItem(root, name) {
       return { why: `${f} cannot be read (${(err && (err.code || err.name)) || typeof err})` };
     }
   };
+  // size is optional: absent is small. It is read first so a later not-run still carries it.
+  let size = 'small';
+  const sizeRead = read('size');
+  if (sizeRead.text !== undefined) {
+    const word = sizeRead.text.trim();
+    if (word !== 'small' && word !== 'medium') return { name, notRun: 'size holds neither small nor medium' };
+    size = word;
+  } else if (sizeRead.why !== 'size is missing') return { name, notRun: sizeRead.why };
   const issueRead = read('issue.md');
-  if (issueRead.why) return { name, notRun: issueRead.why };
+  if (issueRead.why) return { name, size, notRun: issueRead.why };
   const issue = issueRead.text;
-  if (issue.trim() === '') return { name, notRun: 'issue.md is empty' };
+  if (issue.trim() === '') return { name, size, notRun: 'issue.md is empty' };
   const baseRead = read('base');
-  if (baseRead.why) return { name, notRun: baseRead.why };
+  if (baseRead.why) return { name, size, notRun: baseRead.why };
   const baseText = baseRead.text;
   const diffRead = read('merged.diff');
-  if (diffRead.why) return { name, notRun: diffRead.why };
+  if (diffRead.why) return { name, size, notRun: diffRead.why };
   const diff = diffRead.text;
   const base = baseText.trim();
-  if (!/^[0-9a-f]{40}$/.test(base)) return { name, notRun: 'base does not hold one full commit id' };
+  if (!/^[0-9a-f]{40}$/.test(base)) return { name, size, notRun: 'base does not hold one full commit id' };
   const mergedFiles = mergedFilesOf(diff);
-  if (mergedFiles.length === 0) return { name, notRun: 'merged.diff names no file' };
+  if (mergedFiles.length === 0) return { name, size, notRun: 'merged.diff names no file' };
   const first = issue.split(/\r?\n/)[0];
   const title = first.startsWith('# ') ? first.slice(2) : `replay item ${name}`;
-  return { name, issue, title, base, mergedFiles };
+  return { name, size, issue, title, base, mergedFiles, diff };
 }
 
 function readReplaySet(dir) {
