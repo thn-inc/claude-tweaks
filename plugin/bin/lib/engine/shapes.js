@@ -227,9 +227,16 @@ const EXAMPLES_DIR = path.join(ENGINE_DIR, 'examples');
 // The version each shape's examples carry (a validator accepts any integer >= 1).
 const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights: 1, allowance: 1, projectCard: 1, githubIdentity: 1, githubToken: 1, githubTokenReport: 1, repositories: 1 };
 
+// The needs a worker or a plan can name for a piece of work the engine cannot do on this machine (#7017); `other` is a
+// need no word names, which a give-back never accepts.
+const NEEDS_WORDS = Object.freeze(['network', 'tool', 'sandbox', 'protected', 'remove', 'rename', 'github', 'other']);
+// What a `given-back` event's `need` may be: the needs a give-back can name, and `large`, a piece of work too big.
+const GIVEN_BACK_NEEDS = Object.freeze([...NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
+const GIVEN_BACK_WHERE = Object.freeze(['plan', 'build']);
+
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
+  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared', 'given-back',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -250,11 +257,12 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   measured: Object.freeze(['reading', 'final', 'merged']),
   counted: Object.freeze(['markedAt', 'settingsComment', 'merged', 'questions']),
   cleared: Object.freeze(['reason', 'cause', 'base']),
+  'given-back': Object.freeze(['where', 'need', 'points']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
   'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-  'not-ready', 'not-granted', 'set-aside', 'failing-base',
+  'not-ready', 'not-granted', 'set-aside', 'failing-base', 'given-back',
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 // A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
@@ -350,6 +358,8 @@ const FIELD_TYPES = Object.freeze({
     // the failing base's own fields (#6998)
     changed: ['string'], failure: ['string'], base: ['string'], lastPassed: ['null', 'string'], failingTests: ['integer'],
     // the deputy's own fields (#6815); `note` above is reused
+    // the give-back's own fields (#7017); `points` above is reused
+    where: ['string'], need: ['string'],
     hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // #6956: what the maintainer did with a deputy draft, and how the item then went
     draftUse: ['string'], draftOutcome: ['string'],
@@ -715,6 +725,11 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   // A refusal is about one item, so a refused event names both.
   if (event.kind === 'refused' && 'repo' in event && 'item' in event && (event.repo === null || event.item === null)) {
     errors.push('refused event requires a non-null repo and item');
+  }
+  if (event.kind === 'given-back') {
+    if (typeof event.where === 'string' && !GIVEN_BACK_WHERE.includes(event.where)) errors.push(`where must be one of ${GIVEN_BACK_WHERE.join(', ')}`);
+    if (typeof event.need === 'string' && !GIVEN_BACK_NEEDS.includes(event.need)) errors.push(`need must be one of ${GIVEN_BACK_NEEDS.join(', ')}`);
+    if (typeof event.points === 'number' && !(Number.isFinite(event.points) && event.points >= 0)) errors.push('points must be a number of at least 0');
   }
   if (event.kind === 'word') {
     // A word is about the machine: no repository, no item. `knows` is an open list of named rules.
@@ -1272,7 +1287,7 @@ module.exports = {
   PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
-  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
+  EXAMPLES_DIR, VERSIONS, EVENT_KINDS, NEEDS_WORDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,

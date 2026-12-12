@@ -15,7 +15,7 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
+// starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
@@ -24,7 +24,8 @@
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
-// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js); `claimRunId`, when
+// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js; reason may be
+// `given-back` (#7017), whose `given-back` event also carries `where`, `need` and `points`; `branchRemoved`, true when present, says the branch is deleted); `claimRunId`, when
 // present, is the run id of the claim it began under, kept so the retry of a closing comment that did not post can tell a later
 // claim from its own; `eventDue`, when present, is true: a stop's `decided` move recorded the end, and its `stopped` event is
 // still to be written; `superseded`, when present, is true: that retry found the issue claimed again, so no repeat of the end
@@ -88,6 +89,7 @@ const ADDITIVE = Object.freeze({
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
     && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
   'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
+  branchRemoved: [(v) => v === true, 'true'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
     && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from run-again, merge, change, stop, accept, take-out and a where of {station, step}'],
