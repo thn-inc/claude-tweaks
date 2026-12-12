@@ -7,8 +7,8 @@
 //   node tools/engine-replay-set.js <the replay set> [--before YYYY-MM-DD] [--count N]
 //
 // Exit codes: 0 count items are in the set; 1 fewer qualify, a read fails, a folder cannot be written or the set holds a
-// folder the rule no longer chooses; 2 usage, a replay
-// set inside this checkout, or a set built by another rule (nothing written). Seam: run(argv, deps).
+// folder the rule no longer chooses; 2 usage, a replay set inside this checkout, or a set built by another rule (nothing
+// written). Seam: run(argv, deps).
 
 const { execFileSync } = require('node:child_process');
 const nodeFs = require('node:fs');
