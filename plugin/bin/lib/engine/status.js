@@ -21,6 +21,7 @@ const door = require('./door');
 const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
+const { readGivenBack, NEED_LABELS } = require('./give-back');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
 
@@ -131,8 +132,9 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
       // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
-        const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
-        if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
+        const facts = door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc });
+        const v = door.verdict(facts, { process: proc });
+        if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason, givenBack: facts.givenBack ? facts.givenBack.body : undefined });
       }
       return { repo, items, more: listed.more };
     } catch (err) {
@@ -162,6 +164,19 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   });
   lines.push(line + LIST_HINT);
   return lines;
+}
+
+// One line per given-back item, in issue order, drawn so its `#` stands at the column the count line's words start at.
+function givenBackLines(items) {
+  return items.filter((it) => it.reason === 'given-back').map((it) => {
+    const read = readGivenBack(it.givenBack);
+    let detail = 'given back (its comment no longer reads as written)';
+    if (read) {
+      const needs = read.need === 'large' ? 'proved large' : `needs ${NEED_LABELS[read.need]}${read.words === null ? '' : ` (${read.words})`}`;
+      detail = `at ${read.station} · ${needs} · ${read.points} points`;
+    }
+    return `${'  given back'.padEnd(COUNT_LEAD.length)}#${it.number}  ${detail}`;
+  });
 }
 
 // `engine status --not-taken`: one line per session-lane item -> { lines, code }
@@ -361,8 +376,8 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
-  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
+  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...givenBackLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, USAGE_STATUS };
+module.exports = { statusLines, identityLines, doorRows, doorCountLines, givenBackLines, notTakenLines, USAGE_STATUS };
