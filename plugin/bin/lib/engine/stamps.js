@@ -121,7 +121,8 @@ function judge({ route, runs, against, rule, needs, priorSpread }) {
   const beats = valid ? runs.map((r) => r.passes - against.passes) : [];
   const passes = runs.map((r) => r.passes);
   const spread = runs.length >= 2 ? Math.max(...passes) - Math.min(...passes) : (priorSpread === undefined ? null : priorSpread);
-  const out = (verdict, reason) => ({ verdict, spread, reason, misses, beats });
+  const beatsMet = valid && spread !== null && beats.length > 0 && beats.every((d) => d > spread);
+  const out = (verdict, reason) => ({ verdict, spread, reason, misses, beats, beatsMet });
   if (!valid) return out('under its bar', `the ${rule.beats} route has not been scored on the ${route} items`);
   const offItems = runs.find((r) => r.items !== route);
   if (offItems) return out('under its bar', `a run on the ${offItems.items} items, the bar counts ${route} items`);
@@ -129,7 +130,7 @@ function judge({ route, runs, against, rule, needs, priorSpread }) {
   if (offCount) return out('under its bar', `a run of ${offCount.of} items, the bar counts ${rule.of}`);
   if (runs.length < needs) return out('incomplete', null);
   if (spread === null) return out('under its bar', 'no earlier spread to compare with');
-  const met = misses.length === 0 && beats.every((d) => d > spread);
+  const met = misses.length === 0 && beatsMet;
   return out(met ? 'met' : 'under its bar', null);
 }
 
@@ -141,7 +142,7 @@ function evaluateRoute(stamps, bar, route) {
   const all = entry ? [...history, entry] : history;
   const attempts = all.filter((e) => Number.isInteger(e.attempt)).length;
   const rule = isObj(own(bar, route)) ? bar[route] : null;
-  const blank = { spread: null, reason: null, misses: [], beats: [] };
+  const blank = { spread: null, reason: null, misses: [], beats: [], beatsMet: false };
   if (!rule) return { verdict: null, ...blank, needs: 1, needsNext: 1, everMet: false, attempts, entry };
   let everMet = false;
   let priorSpread = null;

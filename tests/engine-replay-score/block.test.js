@@ -193,3 +193,24 @@ test("runOf reads the cache share and leaves not-run lines out", () => {
   assert.strictEqual(r.cache, 12);
   assert.strictEqual(r.passes, 1);
 });
+
+test("a one-run entry after a met stamp prints the earlier spread", () => {
+  const met = { hash: H("c"), scored: [], files: {}, runs: [run({}), run({ passes: 9 })], attempt: 1, against };
+  const cur = { hash: H("d"), scored: [], files: {}, runs: [run({ passes: 9 })], against };
+  const stamps = { v: 2, routes: { small, medium: cur }, history: { medium: [met] } };
+  const out = renderBlock({ ...mediumBase, stamps, bar });
+  assert.ok(out.includes("spread of the last stamp that met its bar".padEnd(40) + "1 item"));
+  assert.ok(out.some((l) => l.startsWith("the bar,") && l.endsWith("met")));
+  assert.ok(out.some((l) => l.startsWith("beats the small route") && l.endsWith("met (by 6)")));
+});
+
+test("the bar value names two runs under it", () => {
+  const out = renderBlock({ ...mediumBase, stamps: stampsOf([run({ passes: 8 }), run({ passes: 7 })]), bar });
+  assert.ok(out.some((l) => l.startsWith("the bar,") && l.endsWith("not met (runs 1 and 2)")));
+});
+
+test("runOf with weights read but no numeric points gives null points and median", () => {
+  const r = runOf([ran(0, { points: null }), ran(1, { points: undefined })], { date: "2026-12-20", items: "small", of: 2, weightsRead: true });
+  assert.strictEqual(r.points, null);
+  assert.strictEqual(r.median, null);
+});

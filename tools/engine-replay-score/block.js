@@ -97,6 +97,8 @@ function barredLines({ date, route, size, total, set, rule, ev }) {
   out.push(row(spec.label, pad(runs.map((r) => ofText(r, r.passes))), fix2(latest.median), note));
   if (runs.length >= 2) {
     out.push((runs.length === 2 ? "spread between the two runs" : "spread between the " + runs.length + " runs").padEnd(LABEL.width) + plural(ev.spread, "item", "items"));
+  } else if (ev.needs === 1 && ev.spread !== null) {
+    out.push("spread of the last stamp that met its bar".padEnd(LABEL.width) + plural(ev.spread, "item", "items"));
   }
   out.push(row("the merged change's own tests, laid over", pad(runs.map((r) => (Number.isInteger(r.merged) ? ofText(r, r.merged) : "-"))), "printed, not part of the bar", ""));
   const incomplete = ev.verdict === "incomplete";
@@ -110,7 +112,7 @@ function barredLines({ date, route, size, total, set, rule, ev }) {
   else if (incomplete) beatsValue = yet;
   else {
     const by = "(" + joinAnd(ev.beats.map((d) => "by " + d)) + ")";
-    beatsValue = (ev.beats.length > 0 && ev.beats.every((d) => d > ev.spread) ? "met " : "not met ") + by;
+    beatsValue = (ev.beatsMet ? "met " : "not met ") + by;
   }
   out.push(("the bar, fixed on " + rule.fixed).padEnd(LABEL.width) + (rule.passes + " of " + rule.of + " in every run kept").padEnd(37) + barValue);
   out.push(("beats the " + rule.beats + " route by more than the spread, in every run kept").padEnd(77) + beatsValue);

@@ -274,3 +274,18 @@ test('ordinal names the third to tenth run and numerals past it', () => {
   assert.equal(ordinal(23), '23rd');
   assert.equal(ordinal(112), '112th');
 });
+
+test('beatsMet is true only when every run beats the comparison by more than the spread', () => {
+  assert.equal(evaluateRoute(read(med([10, 9])), BAR, 'medium').beatsMet, true);
+  assert.equal(evaluateRoute(read(med([10, 9], { against: 9 })), BAR, 'medium').beatsMet, false);
+  const metBefore = entry([10, 9], { hash: 'c'.repeat(64) });
+  assert.equal(evaluateRoute(read(med([9], { history: [metBefore] })), BAR, 'medium').beatsMet, true);
+  assert.equal(evaluateRoute(read(med([9], { against: 8, history: [metBefore] })), BAR, 'medium').beatsMet, false);
+});
+
+test('beatsMet is false when it cannot be judged', () => {
+  assert.equal(evaluateRoute(read(med([10])), BAR, 'medium').beatsMet, false);
+  assert.equal(evaluateRoute(read(med([10, 9], { against: null })), BAR, 'medium').beatsMet, false);
+  assert.equal(evaluateRoute(read(med([10, 9])), null, 'medium').beatsMet, false);
+  assert.equal(evaluateRoute(read({ v: 2, routes: {}, history: {} }), BAR, 'medium').beatsMet, false);
+});
