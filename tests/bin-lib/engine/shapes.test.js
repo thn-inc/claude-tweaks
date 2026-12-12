@@ -42,9 +42,27 @@ const cardOfLength = (n) => {
 };
 const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!station || (e.station === station && e.step === step)));
 
+test('the nine medium-route lines for 7010 are present, in order', () => {
+  const got = EVENTS.filter((e) => e.item === 7010).map((e) => [e.kind, e.station, e.step, e.task ? `${e.task.n}/${e.task.of}` : null, e.tasks ?? null]);
+  assert.deepStrictEqual(got, [
+    ['planned', 'schedule', 'admit', null, null], ['started', 'plan', 'write', null, null], ['finished', 'plan', 'write', null, 4],
+    ['finished', 'plan', 'check', null, null], ['started', 'plan', 'split', null, null], ['finished', 'plan', 'split', null, 5],
+    ['started', 'build', 'task', '2/5', null], ['finished', 'build', 'task', '2/5', null], ['sent-back', 'test', 'affected', '3/5', null],
+  ]);
+});
+
+test('each 7010 line validates with task and tasks deleted', () => {
+  for (const e of EVENTS.filter((x) => x.item === 7010)) {
+    const copy = { ...e };
+    delete copy.task;
+    delete copy.tasks;
+    assert.deepStrictEqual(validateEvent(copy), { ok: true, errors: [] }, `${e.kind} ${e.station}.${e.step}`);
+  }
+});
+
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 33);
+  assert.strictEqual(parsed.length, 42);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
