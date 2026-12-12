@@ -105,13 +105,12 @@ function firstMarks(facts) {
   return null;
 }
 
-// The marks that need no card: the first that matches decides, else null. Mark 6, given back, is not behind the setting line.
-function early(facts, release) {
+// Marks 6 to 10, after the comments are read: given back (not behind the setting line), not small, set aside, a part of an
+// order, a body over the limit. The first that matches decides, else null.
+function laterEarlyMarks(facts, release) {
   const where = `${facts.repo}#${facts.number}`;
   const { issue } = facts;
   const labels = issue.labels;
-  const first = firstMarks(facts);
-  if (first !== null) return first;
   if (facts.givenBack) return session('given-back', `${where} was given back by the engine: it is the session lane's while that comment stands`);
   if (!labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`);
   if (facts.setAside) return session('set-aside', `${where} is set aside: put it back to have it taken`);
@@ -124,6 +123,9 @@ function early(facts, release) {
   }
   return null;
 }
+
+// The marks that need no card: the first that matches decides, else null.
+const early = (facts, release) => firstMarks(facts) || laterEarlyMarks(facts, release);
 
 // The marks that need the card, read only when no early mark decided.
 function late(facts, release) {
@@ -319,8 +321,10 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     givenBack: null,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead };
-  if (firstMarks(facts) === null) facts.givenBack = readGivenBackComment(github, slug, number); // marks 1 to 5 decided: the comments are not read
-  if (early(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it
+  const first = firstMarks(facts);
+  if (first !== null) return out; // marks 1 to 5 decided: the comments are not read
+  facts.givenBack = readGivenBackComment(github, slug, number);
+  if (laterEarlyMarks(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's
   const read = readMain(github, slug, CARD_PATH);
