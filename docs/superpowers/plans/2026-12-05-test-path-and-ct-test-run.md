@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, POSIX sh launcher, `node --test`.
 
-**Spec:** `.claude-tweaks/pipelines/2026-12-05T180631-record-6629/work/6629-spec.md` (record #6629) and the order's `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/design.md` ("The commands and the path", "The classifier", "The cost log"), `storyboard.md` Scene 2-3 for exact answer text. Adapted from the specify-time plan at `refs/claude-tweaks/plans/6629`, whose assumed interfaces were written before #6626/#6627/#5761 landed; this plan uses the landed names.
+**Spec:** `.claude-tweaks/pipelines/archive/2026-12-05T180631-record-6629/work/6629-spec.md` (record #6629) and the order's `docs/superpowers/specs/2026-12-05-local-machine-cost-in-every-repository/design.md` ("The commands and the path", "The classifier", "The cost log"), `storyboard.md` Scene 2-3 for exact answer text. Adapted from the specify-time plan at `refs/claude-tweaks/plans/6629`, whose assumed interfaces were written before #6626/#6627/#5761 landed; this plan uses the landed names.
 
 ## Global Constraints
 

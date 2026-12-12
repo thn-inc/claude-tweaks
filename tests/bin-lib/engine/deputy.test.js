@@ -505,7 +505,7 @@ const GOLDEN = path.join(__dirname, '..', '..', 'fixtures', 'engine', 'deputy-an
 // events of item 7 without their per-run fields and without deputy.day; comment bodies of the engine
 const levelOf = (w) => ({
   events: w.events().filter((e) => e.item === 7).map(strip).map((e) => (e.deputy ? { ...e, deputy: (({ day, ...rest }) => rest)(e.deputy) } : e)),
-  comments: mine(w).map((c) => c.body),
+  comments: mine(w).map((c) => c.body.replace(/"release":"\d+\.\d+\.\d+"/g, '"release":"<release>"')),
 });
 
 test('#6956 AC16.1: at answers a fixture hold and reply write the events and post the comments the pinned fixture holds, deputy.day aside', async (t) => {
