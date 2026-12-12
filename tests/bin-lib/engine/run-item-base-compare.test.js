@@ -433,3 +433,33 @@ test('a throw after the copy was detached, outside the runner, puts the copy bac
   assert.ok(failed, 'the throw came after the detach');
   assertBack(w, cp, 'threw after the detach');
 });
+
+test('compareWithBase carries faultStep on a setup verdict', async (t) => {
+  const { run } = await compareAfterPass(t, (w) => w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'x' } }));
+  const c = await run();
+  assert.strictEqual(c.verdict, 'setup');
+  assert.strictEqual(c.faultStep, 'test');
+  assert.deepStrictEqual(c.all, []);
+});
+
+test('all holds every failing line past the first 3, scrubbed before the cut; lines stays the first 3', async (t) => {
+  const out = 'not ok 1 - a\n✖ b\nnot ok 3 - c\nnot ok 4 - d\nnot ok 5 - e\n';
+  const { run } = await compareAfterPass(t, (w) => w.baseQueue.push(failedOut(out)));
+  const c = await run();
+  assert.strictEqual(c.verdict, 'red');
+  assert.deepStrictEqual(c.lines, ['not ok 1 - a', '✖ b', 'not ok 3 - c']);
+  assert.deepStrictEqual(c.all, ['not ok 1 - a', '✖ b', 'not ok 3 - c', 'not ok 4 - d', 'not ok 5 - e']);
+});
+
+test('endedAt is the clock after the run; a cached verdict has endedAt null and all equal to its lines', async (t) => {
+  const { w, run } = await compareAfterPass(t, (x) => x.baseQueue.push({ ...failedOut('not ok 1\nnot ok 2\nnot ok 3\nnot ok 4\n'), act: () => x.tick(5000) }));
+  const before = w.now;
+  const c = await run();
+  assert.strictEqual(c.endedAt, before + 5000);
+  assert.strictEqual(c.all.length, 4);
+  const again = await run();
+  assert.strictEqual(again.cached, true);
+  assert.strictEqual(again.endedAt, null);
+  assert.deepStrictEqual(again.all, again.lines);
+  assert.strictEqual(again.lines.length, 3, 'the cache keeps the first 3');
+});
