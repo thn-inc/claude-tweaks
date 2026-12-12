@@ -331,11 +331,12 @@ When mechanizing a prose heuristic into a deterministic check:
     `plugin/bin/lib/strip-comments.js`, re-exported by `tests/helpers/strip-comments.js`)
     blanks comments to spaces before its callers' scans count tokens. Its
     callers, by test-file stem: `accept-label-reader`, `accept-monotonic`, `backfill-cli`, `below-floor-parent-close`, `blocker-lines`, `call-permissions`, `ci-health-skill-agnostic`, `cli`, `cli-entry`, `credential-scan`, `engine-loopback-list`, `engine-refused-list`, `evaluate-maturation-build-label`, `exit-code`, `fixture-identity-config-scan`, `gate-fragments`, `gh-host-seam`, `git-status-optional-locks`,
-    `grant-reads`, `hooks-event-env`, `hooks-event-process-ceiling`, `hooks-harness-refusal`, `hooks-pre-tool-use`, `init-verify-scope-cli`, `lens-reply`, `loop`, `macos-only-tests`, `markdown-blocks`, `merge`, `owner-kept-parked-meaning`, `owner-pid-probe`, `path-containment`, `path-guard`, `period`, `phase-exit-call-sites`, `plan-line-writer`, `porcelain-cwd-compare`, `post-merge`,
+    `grant-reads`, `hooks-event-env`, `hooks-event-process-ceiling`, `hooks-harness-refusal`, `hooks-pre-tool-use`, `init-verify-scope-cli`, `lens-reply`, `loop`, `macos-only-tests`, `markdown-blocks`, `merge`, `needs-list-scan`, `owner-kept-parked-meaning`, `owner-pid-probe`, `path-containment`, `path-guard`, `period`, `phase-exit-call-sites`, `plan-line-writer`, `porcelain-cwd-compare`, `post-merge`,
     `precondition`, `raw-markdown-read`, `recording-no-embed`, `relaunch`, `release-notes`, `repo-view-single-site`, `report`, `report-only-constant`, `risk-flags-writer`, `run`, `run-header`, `run-liveness-callers`, `set-aside-label-scan`, `settle`, `spawn-scan`, `staged-id-producers`, `station-literal`, `statusline-no-shell`, `step-yield-report-shared-count`, `subprocess-timing`, `test-step`, `timeout-source`, `tmp-dir-cleanup`, `trust-policy-keys`, `wall-clock-budget`,
     `windows-hide-spawn` and `wrap-up-learned-skills-pr`.
     `tests/strip-comments-callers-twin.test.js` pins this list and the helper header's to the
-    tree. It models regex literals (#3585); its residual
+    tree, so a new caller joins both lists in the same change: the twin test stays red until
+    both carry it (#7020 found out in PR CI). It models regex literals (#3585); its residual
     ambiguity is a regex right after `)` or `}`, which it reads as division. In
     `if (b) /"/.test(b); const c = "//"; fs.existsSync(c);` the quote inside the regex pairs with a
     later string, the `//` after it opens a line comment, and the guarded call counted as zero.
