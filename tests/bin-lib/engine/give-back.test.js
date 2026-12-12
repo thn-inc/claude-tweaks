@@ -162,7 +162,11 @@ function assertOrder(idx) {
 // the claim's own write (the claim, then its tombstone): the tombstone is the second
 const tombstones = (w) => w.writes.filter((x) => x.method === 'PUT' && /contents\/claims\/issue-7\.json/.test(x.path)).length - 1;
 
+const WAIT_SCOPE = `item:${SLUG}#7`;
+const openWait = (w) => events.startWait({ dir: w.dir, scope: WAIT_SCOPE, event: { repo: SLUG, item: 7, kind: 'waiting', reason: 'questions' }, now: new Date(w.now), account: 'primary' });
+
 function assertEnded(w) {
+  assert.strictEqual(WAIT_SCOPE in events.readWaiting(w.dir), false, 'the item\'s wait is ended');
   assert.strictEqual(given(w).length, 1, 'one comment with the marker');
   assert.strictEqual(w.events().filter((e) => e.kind === 'given-back').length, 1, 'one given-back event');
   assert.strictEqual(w.writes.filter((x) => x.method === 'DELETE' && /git\/refs\/heads/.test(x.path)).length >= 1, true);
@@ -229,6 +233,7 @@ test('AC3.4 AC9.2: a kill at each write and a rerun through endFor leaves the sa
   // count the seam calls of one run
   const probe = world(t);
   seed(probe);
+  openWait(probe);
   const counter = killAt(t, Infinity, 'before');
   gb.giveBack(stateOf(probe), checkpoint.readCheckpoint(probe.itemDir), ACT);
   const N = counter.count();
@@ -238,6 +243,7 @@ test('AC3.4 AC9.2: a kill at each write and a rerun through endFor leaves the sa
     for (let k = 1; k <= N; k++) {
       const w = world(t);
       seed(w);
+      openWait(w);
       const kill = killAt(t, k, mode);
       // the folder's removal is caught by giveBack itself (it is said, the next run finishes): a kill there is a return, not a throw
       let killed = false;
@@ -290,11 +296,9 @@ test('AC9.1: after the last step the loop resumes nothing: no checkpoint folder,
   // the loop resumes from items/ folders and open waits; its own pass over the repository is not isolated here
   const w = world(t);
   seed(w);
-  const scope = `item:${SLUG}#7`;
-  events.startWait({ dir: w.dir, scope, event: { repo: SLUG, item: 7, kind: 'waiting', reason: 'questions' }, now: new Date(w.now), account: 'primary' });
-  assert.ok(scope in events.readWaiting(w.dir), 'the wait is open before the act');
+  openWait(w);
+  assert.ok(WAIT_SCOPE in events.readWaiting(w.dir), 'the wait is open before the act');
   gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
-  assert.strictEqual(scope in events.readWaiting(w.dir), false, 'the wait is ended');
   assert.deepStrictEqual(checkpoint.itemFolders(w.dir).filter((f) => /widgets-7$/.test(f)), []);
 });
 
