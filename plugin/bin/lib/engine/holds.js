@@ -224,4 +224,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
