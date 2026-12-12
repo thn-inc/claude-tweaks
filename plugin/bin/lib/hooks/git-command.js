@@ -2206,6 +2206,25 @@ function scanHeredocBody(str, p, h) {
   return { end: str.length, terminated: false, text: str.slice(bodyStart) };
 }
 
+// An unquoted heredoc body with each backslash-newline pair removed, as bash does before expansion:
+// a line ending in an odd run of backslashes loses that last backslash and joins the next line.
+function joinBodyContinuations(text) {
+  if (!text.includes('\\\n')) return text;
+  const lines = text.split('\n');
+  const parts = [];
+  let cur = '';
+  for (let k = 0; k < lines.length; k += 1) {
+    const line = lines[k];
+    if (k < lines.length - 1 && endsInOddBackslashRun(line)) {
+      cur += line.slice(0, -1);
+    } else {
+      parts.push(cur + line);
+      cur = '';
+    }
+  }
+  return parts.join('\n');
+}
+
 // A line ending in `|`, `&&` or `||` (optionally followed by a comment) continues
 // onto the next line, so a later command receives its bodies.
 const CONTINUATION_RE = /(?:\|\||&&|\|)\s*(?:#.*)?$/;
@@ -2336,6 +2355,9 @@ function planHeredocBodies(str, start, pending, lineText, lineOpen) {
   // line's bodies are all kept (scanned as commands) whatever reads them; a mixed line such as
   // `cat $(cat <<A) <<B` keeps B's too, a spurious deny the scan accepts.
   const keep = lineOpen || pending.some((h) => h.sameLineClose) || CONTINUATION_RE.test(lineText) || !lineFeedsOnlyDataReaders(lineText);
+  // #4309: bash removes backslash-newline from an unquoted body before it expands, so `$\<nl>(cmd)`
+  // is a command substitution; the keep test and the kept chunk read the joined text.
+  for (const b of bodies) if (!b.h.quoted) b.text = joinBodyContinuations(b.text);
   const expands = bodies.some(({ h, text }) => !h.quoted && /\$\(|`/.test(text));
   if (keep || expands) {
     const shell = tokenize(lineText).typed.some((tok) => programNames(tok).some((n) => KNOWN_SHELL_WORDS.has(n)));
