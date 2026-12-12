@@ -85,6 +85,25 @@ class GithubError extends Error {
   }
 }
 
+const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
+
+// A GraphQL issue node -> { number, title, body, state, author, labels: [names], parent, subIssues: count, blockedBy }; the one shape
+// `readIssue` returns and the session's door client (dispatch/door-github.js) shares.
+function shapeIssue(i) {
+  const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
+  return {
+    number: i.number,
+    title: String(i.title || ''),
+    body: String(i.body || ''),
+    state: i.state,
+    author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
+    labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
+    parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
+    subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
+    blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
+  };
+}
+
 // Every call the engine makes to GitHub, by name: the permission of the six (ENGINE_PERMISSIONS) it needs and at what level.
 // `api(args, call)` and `gitEnv({ call })` take a key of this table; a name it does not hold is a CallNameError. A refusal
 // names the call, so the line says which one the six do not cover. `keychainOnly` marks the one call only the keychain path makes.
@@ -462,8 +481,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
-
   // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
   // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
   // repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
@@ -521,18 +538,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     const data = parse(what, r.stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub answered without the issue'); // exit 0, no issue and no error entry: not proof it is missing
-    const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
-    return {
-      number: i.number,
-      title: String(i.title || ''),
-      body: String(i.body || ''),
-      state: i.state,
-      author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
-      labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
-      parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
-      subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
-      blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
-    };
+    return shapeIssue(i);
   }
 
   // The repository's default branch, resolved once per repository per engine process.
@@ -789,5 +795,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };
