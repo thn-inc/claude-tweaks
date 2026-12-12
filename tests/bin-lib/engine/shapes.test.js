@@ -52,7 +52,9 @@ test('the nine medium-route lines for 7010 are present, in order', () => {
 });
 
 test('each 7010 line validates with task and tasks deleted', () => {
-  for (const e of EVENTS.filter((x) => x.item === 7010)) {
+  const rows = EVENTS.filter((x) => x.item === 7010);
+  assert.strictEqual(rows.length, 9);
+  for (const e of rows) {
     const copy = { ...e };
     delete copy.task;
     delete copy.tasks;
