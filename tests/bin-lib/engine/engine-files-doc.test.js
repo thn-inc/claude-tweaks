@@ -409,3 +409,17 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
   assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
+
+test('the given-back marker contract is documented (#7017)', () => {
+  const doc = docText();
+  const { GIVE_BACK_NEEDS } = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'give-back'));
+  const marker = '<!-- engine-given-back {repository name}#{n} {need} -->';
+  assert.ok(doc.includes(marker), 'the marker literal');
+  const para = doc.split(/\r?\n/).find((l) => l.includes(marker));
+  for (const need of GIVE_BACK_NEEDS) assert.ok(para.includes('`' + need + '`'), 'need ' + need + ' in the marker paragraph');
+  assert.ok(para.includes('Only `giveBack` writes it, and only where the setting line is on'), 'who writes it');
+  assert.ok(para.includes('mark 6 and `engine status` read it whatever the setting line says'), 'who reads it');
+  for (const key of ['reason', 'where', 'need', 'words', 'built', 'points', 'commented', 'closed', 'claimRunId']) assert.ok(para.includes('`' + key + '`'), 'ending field ' + key);
+  assert.ok(doc.includes('`given-back`') && para.includes('ending'), 'the ending reason');
+  assert.ok(doc.includes('`branchRemoved`'), 'branchRemoved');
+});
