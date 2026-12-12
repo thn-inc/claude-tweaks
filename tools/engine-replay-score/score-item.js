@@ -407,7 +407,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps 
 
 // The harness's pass rule, one closed rule over the printed line: the first failing condition of five, in this order, is
 // named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
-// `givenBack` is truthy when a trip back to Build was taken; `ceilings` counts visits that ended at the ceiling;
+// `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
+// one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).
 function passOf(line) {
   if (line.held) return { pass: false, failed: `held: ${line.held}` };

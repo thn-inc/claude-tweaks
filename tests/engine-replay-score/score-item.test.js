@@ -808,10 +808,10 @@ test('parity: an auth death is a launch fault to the engine and the harness alik
 });
 
 // passOf: one closed rule over the printed line, five conditions in a fixed order.
-const open = { findings: [{ id: 'f1', where: 'a.js:1', text: 'bad', state: 'open' }] };
-const failing = { held: 'x', givenBack: true, ceilings: 1, testsLastTime: false, findings: open };
+const openDoc = { findings: [{ id: 'f1', where: 'a.js:1', text: 'bad', state: 'open' }] };
+const allFailing = { held: 'x', givenBack: true, ceilings: 1, testsLastTime: false, findings: openDoc };
 test('AC5.1: passOf pins the order of the five conditions and their exact failed strings', () => {
-  const line = { ...failing };
+  const line = { ...allFailing };
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'held: x' });
   delete line.held;
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'given back' });
@@ -831,7 +831,7 @@ test('AC9.1: each condition is the one named when it is the first failing one', 
   assert.strictEqual(passOf({ ...ok, givenBack: true }).failed, 'given back');
   assert.strictEqual(passOf({ ...ok, ceilings: 2 }).failed, 'a visit ended at the ceiling');
   assert.strictEqual(passOf({ ...ok, testsLastTime: false }).failed, 'the Test step failed');
-  assert.strictEqual(passOf({ ...ok, findings: open }).failed, 'a finding left as is');
+  assert.strictEqual(passOf({ ...ok, findings: openDoc }).failed, 'a finding left as is');
 });
 
 test('AC8.1: a listed finding (ship: true) does not fail the item', () => {
