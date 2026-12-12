@@ -215,8 +215,10 @@ test('a temp tree that cannot be removed turns a pass into exit 2 and says so', 
 });
 
 test('empty output prints no blank line before the closing line', async () => {
-  const { deps, calls } = fakeDeps({ runTestCommand: result({ output: '' }) });
-  await run([], deps);
+  const logs = [];
+  const { deps, calls } = fakeDeps({ runTestCommand: result({ output: '' }), writeFile: (f, t) => logs.push(t) });
+  await run(['--log', 'x.log'], deps);
   assert.equal(calls.out.length, 1);
   assert.match(calls.out[0], /^engine-test-step: /);
+  assert.match(logs[0], /^engine-test-step: /);
 });

@@ -142,7 +142,7 @@ async function runIn(deps, flags, command, state) {
     else if (code !== 0) deps.stderr(`engine-test-step-ci.js: ${result.outcome}${result.reason ? ` (${result.reason})` : ''}`);
     if (flags.log !== null) {
       try {
-        deps.writeFile(flags.log, `${result.output ?? ''}\n${closing}\n`);
+        deps.writeFile(flags.log, `${result.output ? `${result.output}\n` : ''}${closing}\n`);
       } catch (err) {
         deps.stderr(`engine-test-step-ci.js: the log file could not be written (${err.code ?? err.message})`);
         if (code === 0) code = 2;
