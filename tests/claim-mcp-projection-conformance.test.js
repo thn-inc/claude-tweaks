@@ -128,3 +128,31 @@ test('claim-mcp: the paragraph search still finds its break under CRLF line endi
   assert.strictEqual(text, readText(FILE));
   assert.match(paragraphStarting(text, '**Read back the `bot:in-progress` add (MCP, #3131).**'), /mergeLabelNames/);
 });
+
+// #7010 — the claim blob carries the release of the code that wrote it; the two
+// MCP-path `node -e` claimPayload calls pass it in the guarded form.
+const GUARDED_RELEASE = "release:(()=>{try{return require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json').version}catch{return undefined}})()";
+
+function checkClaimReleaseDocs(md) {
+  const calls = [];
+  let at = md.indexOf('c.claimPayload({');
+  while (at !== -1) {
+    const fenceEnd = md.indexOf('\n```', at);
+    calls.push(md.slice(at, fenceEnd === -1 ? md.length : fenceEnd));
+    at = md.indexOf('c.claimPayload({', at + 1);
+  }
+  assert.strictEqual(calls.length, 2, 'issue-claims.md builds claimPayload with node -e exactly twice');
+  calls.forEach((c, i) => assert.ok(c.includes(GUARDED_RELEASE), `node -e claimPayload call #${i + 1} passes release in the guarded form`));
+  const marker = md.split('\n').find((l) => l.startsWith('<!-- agent-claim: {'));
+  assert.ok(marker, 'marker example line exists');
+  assert.ok(marker.includes('"release":"..."'), 'marker example carries the release key');
+  assert.match(md, /without (a )?`release` counts as older/);
+  assert.match(md, /advisory and diagnostic only/);
+}
+
+test('AC11.1: every node -e claimPayload call in issue-claims.md passes release in the guarded form', () => {
+  checkClaimReleaseDocs(ISSUE_CLAIMS);
+  const second = ISSUE_CLAIMS.lastIndexOf(GUARDED_RELEASE);
+  const broken = ISSUE_CLAIMS.slice(0, second) + ISSUE_CLAIMS.slice(second + GUARDED_RELEASE.length);
+  assert.throws(() => checkClaimReleaseDocs(broken), /guarded form/);
+});
