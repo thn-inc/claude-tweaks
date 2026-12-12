@@ -660,26 +660,26 @@ const COMMIT_RE = /^[0-9a-f]{40}$/;
 // The failing-base shape (#6998): a `waiting` event with cause `base-failed` and the `cleared` event that ends it.
 function baseFailedErrors(event) {
   const errors = [];
-  const bf = event.kind === 'waiting' && event.cause === 'base-failed';
-  if (event.kind === 'waiting' && !bf) {
+  const isBaseFailed = event.kind === 'waiting' && event.cause === 'base-failed';
+  if (event.kind === 'waiting' && !isBaseFailed) {
     for (const field of BASE_FAILED_FIELDS) {
       if (field in event) errors.push(`${field} is allowed only beside cause base-failed`);
     }
   }
-  if (bf) {
+  if (isBaseFailed) {
     for (const field of BASE_FAILED_FIELDS) {
       if (!(field in event)) errors.push(`base-failed waiting event requires ${field}`);
     }
     if (typeof event.reason === 'string' && event.reason !== 'setup') errors.push('base-failed waiting event requires reason setup');
     if ('agent' in event) errors.push('agent is allowed only beside cause credential');
   }
-  if (bf || event.kind === 'cleared') {
+  if (isBaseFailed || event.kind === 'cleared') {
     if (event.repo === null || ('item' in event && event.item !== null)) {
-      errors.push(`${bf ? 'base-failed waiting' : 'cleared'} event requires a non-null repo and a null item`);
+      errors.push(`${isBaseFailed ? 'base-failed waiting' : 'cleared'} event requires a non-null repo and a null item`);
     }
     if (typeof event.base === 'string' && !COMMIT_RE.test(event.base)) errors.push('base must be 40 lowercase hex characters');
   }
-  if (bf) {
+  if (isBaseFailed) {
     if (typeof event.lastPassed === 'string' && !COMMIT_RE.test(event.lastPassed)) errors.push('lastPassed must be 40 lowercase hex characters');
     if (isInt(event.failingTests) && event.failingTests < 0) errors.push('failingTests must not be negative');
     if (event.failure === 'install' && isInt(event.failingTests) && event.failingTests > 0) errors.push('failure install requires failingTests 0');
