@@ -1,6 +1,6 @@
 # Engine setup steps
 
-The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces. "The first day" at the end puts the steps in order.
+The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. The one exception is the medium baseline, which the maintainer measures and commits as `plugin/engine/baseline-medium.json` ("The medium baseline", below). Names are placeholders in braces. "The first day" at the end puts the steps in order.
 
 ## The engine's GitHub identity
 
