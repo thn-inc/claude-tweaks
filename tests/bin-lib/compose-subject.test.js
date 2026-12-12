@@ -1277,8 +1277,10 @@ test('AC2.1: --housekeeping --pr {n} --out-dir {d} exits 0 and writes a chore su
   const code = run(['--housekeeping', '--pr', '5207', '--out-dir', '/tmp/hk'], deps);
   assert.equal(code, 0, out.stderr);
   const title = 'chore: Prune 111 completed execution plans (#5207)';
-  assert.equal(out.files[nodePath.join(nodePath.resolve(PHANTOM_CWD, '/tmp/hk'), 'title.txt')], title);
-  const body = out.files[nodePath.join(nodePath.resolve(PHANTOM_CWD, '/tmp/hk'), 'body.md')];
+  // An absolute --out-dir reaches fs unchanged (AC8.1 below), so the key is the typed dir joined, never
+  // path.resolve'd: on win32 resolve would prefix the cwd's drive letter the CLI never adds.
+  assert.equal(out.files[nodePath.join('/tmp/hk', 'title.txt')], title);
+  const body = out.files[nodePath.join('/tmp/hk', 'body.md')];
   assert.equal(body, 'Prune 111 completed execution plans');
   assert.equal(out.stdout, `'${title}'\n`);
   assert.deepEqual(out.calls[0].slice(0, 3), ['pr', 'view', '5207']);
