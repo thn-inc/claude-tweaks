@@ -19,6 +19,7 @@ Scope keywords: NEEDS_WORDS, parseNeeds, limits.json, needs.md, handoffCard
 - `VERSIONS.handoffCard` stays 1. Every addition (card line, event field, example file) is optional and add-only.
 - With `plan.wider` not true, the builder's input is byte-identical to today's.
 - Refusal `pattern` is a plain substring, never a regular expression.
+- The sandbox note's text lives only in `plugin/engine/limits.json`: each refusal is `{ name, pattern, note }`, and the engine hands back the matched refusal's `note` as written. No module composes or spells the note inline (plan review, decided for the owner: "a fixed note from the table").
 - Do not hand-edit `plugin/engine/scored.json`. `tests/bin-lib/engine/scored-stamp.test.js` is expected red on this branch until the maintainer's score (ledger row 2); no task tries to make it pass.
 - No step gets a wider right; no line makes the engine delete, rename or write on a worker's word.
 
@@ -43,13 +44,13 @@ Scope keywords: NEEDS_WORDS, parseNeeds, limits.json, needs.md, handoffCard
 - Test: `tests/bin-lib/engine/limits.test.js` (new)
 
 **Interfaces:**
-- Produces: `shapes.NEEDS_WORDS` (frozen array of the eight words); `limits.parseNeeds(line: string) -> { ok: true, need, words, doneWhen } | { ok: false, error: string }`; `limits.validateLimits(obj) -> { ok, errors: string[] }`; `limits.loadLimits(file = LIMITS_PATH) -> table` (throws with the errors joined when invalid); `limits.refusalsOf(table) -> [{ name, pattern }]` (the sandbox line's, `[]` when none); `limits.LIMITS_PATH`.
+- Produces: `shapes.NEEDS_WORDS` (frozen array of the eight words); `limits.parseNeeds(line: string) -> { ok: true, need, words, doneWhen } | { ok: false, error: string }`; `limits.validateLimits(obj) -> { ok, errors: string[] }`; `limits.loadLimits(file = LIMITS_PATH) -> table` (throws with the errors joined when invalid); `limits.refusalsOf(table) -> [{ name, pattern, note }]` (the sandbox line's, `[]` when none); `limits.LIMITS_PATH`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/limits.test.js`:
   - `parseNeeds accepts each word of the closed list`: `parseNeeds('Needs: network to add the package yaml')` deep-equals `{ ok: true, need: 'network', words: 'to add the package yaml', doneWhen: null }`; the same shape for `sandbox`, `protected`, `tool`, `remove`, `rename`, `other` with words `'x y'`.
   - `parseNeeds table of cases`: `'Needs: other jq'` -> `{ ok: true, need: 'other', words: 'jq', doneWhen: null }`; `'Needs: github mark #1; see #2; done-when: no'` -> `{ ok: true, need: 'github', words: 'mark #1; see #2', doneWhen: false }`; `'Needs: github add the label; done-when: yes'` -> `doneWhen: true`; `ok: false` for `'Needs: git x'`, `'Needs:'`, `'Needs: Network x'`, `'Needs: other'`, `'Needs: other   '`, `'Needs: github mark #1'`, `'Needs: github mark #1; done-when: maybe'`, `'Needs: github ; done-when: yes'` (no edit words).
-  - `the shipped table validates and has one line per word but other`: `loadLimits()` returns `v: 1` and its `lines.map(l => l.need)` sorted equals `NEEDS_WORDS.filter(w => w !== 'other')` sorted; `refusalsOf(loadLimits())` contains `{ name: 'ps', pattern: 'ps: operation not permitted' }`.
-  - `validateLimits names the word`: a copy of the shipped table without the `tool` line fails with an error containing `tool`; one with `refusals: []` on the `network` line fails with an error containing `network`; one with a second `github` line fails with an error containing `github`; one with a line `need: 'git'` fails naming `git`; one with `need: 'other'` fails naming `other`.
+  - `the shipped table validates and has one line per word but other`: `loadLimits()` returns `v: 1` and its `lines.map(l => l.need)` sorted equals `NEEDS_WORDS.filter(w => w !== 'other')` sorted; `refusalsOf(loadLimits())` contains `{ name: 'ps', pattern: 'ps: operation not permitted', note: 'A test you changed needs `ps`, which the test sandbox refuses: write the test without it.' }`.
+  - `validateLimits names the word`: a copy of the shipped table without the `tool` line fails with an error containing `tool`; one with `refusals: []` on the `network` line fails with an error containing `network`; one with a second `github` line fails with an error containing `github`; one with a line `need: 'git'` fails naming `git`; one with `need: 'other'` fails naming `other`; one whose sandbox refusal has no `note` (or `note: ''`) fails naming `sandbox`.
   - `limits.js spells no copy of the list`: the source of `limits.js` does not contain the string `'protected'` or `"protected"` (it imports `NEEDS_WORDS`).
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -57,7 +58,7 @@ Scope keywords: NEEDS_WORDS, parseNeeds, limits.json, needs.md, handoffCard
 Run: `node --test tests/bin-lib/engine/limits.test.js`
 Expected: FAIL (cannot find module `limits`)
 
-- [ ] **Step 3: Implement.** `NEEDS_WORDS` in shapes.js with a one-line comment (add-only list; the brief fragment and `limits.json` follow it). `limits.json`: `{ "v": 1, "lines": [...] }`, one line each for github, sandbox, protected, network, tool, remove, rename, each with `need`, `knows`, `outcome`; texts in the spirit of storyboard walk 3c (`docs/superpowers/specs/2026-12-10-factory-v7-slice-4-the-full-route/storyboard.md`), using the record's two example lines verbatim for github and protected; the sandbox line carries `"refusals": [{ "name": "ps", "pattern": "ps: operation not permitted" }]` and its `outcome` says the engine sends the item back to Build with its note "write the test without it", counted as a trip. `validateLimits` also requires `knows`/`outcome` non-empty strings and each refusal's `name`/`pattern` non-empty strings. `parseNeeds` trims a trailing ``, requires the line to start with `Needs: ` (or be exactly `Needs:` -> refused), takes the first space-delimited token as the word.
+- [ ] **Step 3: Implement.** `NEEDS_WORDS` in shapes.js with a one-line comment (add-only list; the brief fragment and `limits.json` follow it). `limits.json`: `{ "v": 1, "lines": [...] }`, one line each for github, sandbox, protected, network, tool, remove, rename, each with `need`, `knows`, `outcome`; texts in the spirit of storyboard walk 3c (`docs/superpowers/specs/2026-12-10-factory-v7-slice-4-the-full-route/storyboard.md`), using the record's two example lines verbatim for github and protected; the sandbox line carries `"refusals": [{ "name": "ps", "pattern": "ps: operation not permitted", "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it." }]` and its `outcome` says the engine sends the item back to Build with the refusal's fixed note from this table, counted as a trip. `validateLimits` also requires `knows`/`outcome` non-empty strings and each refusal's `name`/`pattern`/`note` non-empty strings. `parseNeeds` trims a trailing ``, requires the line to start with `Needs: ` (or be exactly `Needs:` -> refused), takes the first space-delimited token as the word.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -103,6 +104,8 @@ Expected: FAIL after Step 1 (Needs card rejected / `need` undefined)
 
 ### Task 3: The brief fragment behind `plan.wider`
 
+**Review risk:** high
+
 **Files:**
 - Create: `plugin/engine/briefs/needs.md`
 - Modify: `plugin/engine/process.json` (`fit.briefs.needs`)
@@ -140,6 +143,8 @@ Expected: FAIL after Step 1 (no needs.md / buildInput ignores `needs` / no fit.b
 
 ### Task 4: The engine's note on a sandbox refusal
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/limits.js` (add `sandboxRefusal`)
 - Modify: `plugin/bin/lib/engine/run-item.js` (`tripBack` takes `note`; `testPhase` failed branch)
@@ -150,19 +155,19 @@ Expected: FAIL after Step 1 (no needs.md / buildInput ignores `needs` / no fit.b
 
 **Interfaces:**
 - Consumes: `refusalsOf`, `loadLimits` (Task 1); `createFailureCollector` from `failing-output.js` (`feed(text)` then `result().blocks: [{ text, file }]`, `file` is `'(file not named)'` when unnamed); `workspace.changedFiles({ exec, github, workDir, base, tree })`.
-- Produces: `limits.sandboxRefusal({ output: string, changed: string[], refusals, workDir?: string }) -> { name, pattern } | null`; `limits.SANDBOX_NOTE(name) -> string`; `tripBack(s, cp, { ..., note })` writes `note` on the `sent-back` event when given.
+- Produces: `limits.sandboxRefusal({ output: string, changed: string[], refusals, workDir?: string }) -> { name, pattern, note } | null` (the matched refusal as the table holds it); `tripBack(s, cp, { ..., note })` writes `note` on the `sent-back` event when given. No `SANDBOX_NOTE` helper: the note text is the table's.
 
 - [ ] **Step 1: Write the failing tests**
   - limits.test.js `sandboxRefusal fires only for a changed test file's block`: a node spec-reporter output with a block `test at tests/a.test.js:3:1` / `✖ uses ps (2ms)` / an indented line `Error: ps: operation not permitted` and `changed: ['tests/a.test.js']` returns the ps refusal; `changed: ['tests/b.test.js']` returns `null`; the same block without its `test at` line returns `null`; the same block with `test at /work/tests/a.test.js:3:1` and `workDir: '/work'` returns the refusal; a TAP block with `location: 'tests/a.test.js:3:1'` returns it; a pattern that only appears with different case returns `null`.
   - shapes.test.js `a sent-back event may carry a note`: the event example plus `note: 'ps'` validates; `note: ''` and `note: 3` do not.
-  - run-item.test.js (use the file's existing Test-step harness that drives a failed test run): `a changed test's sandbox refusal sends the item back with the engine's note` — the item's diff adds `tests/a.test.js` and the failing output holds the block above: one `sent-back` event with `reason: 'tests-failed'` and `note: 'ps'`, `roundTrips` 1, the next visit's material `note` equals `SANDBOX_NOTE('ps')`, and no base comparison ran. `the same output in a file the item did not change trips as today` — no `note` key on the event. `a block with no file trips as today`. `after the trips are used the refusal ends in today's hold` — checkpoint with `roundTrips: 2`: a `held` event with reason `third-trip-back`.
+  - run-item.test.js (use the file's existing Test-step harness that drives a failed test run): `a changed test's sandbox refusal sends the item back with the engine's note` — the item's diff adds `tests/a.test.js` and the failing output holds the block above: one `sent-back` event with `reason: 'tests-failed'` and `note: 'ps'`, `roundTrips` 1, the next visit's material `note` equals the table's ps refusal `note` (`refusalsOf(loadLimits())` entry named `ps`), and no base comparison ran. `a refusal named by an absolute path under the working copy still fires` — the same output with `test at {the harness's workDir}/tests/a.test.js:3:1` gives the same `sent-back` event with `note: 'ps'`. `the same output in a file the item did not change trips as today` — no `note` key on the event. `a block with no file trips as today`. `after the trips are used the refusal ends in today's hold` — checkpoint with `roundTrips: 2`: a `held` event with reason `third-trip-back`.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/limits.test.js tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/shapes.test.js`
 Expected: FAIL after Step 1 (`sandboxRefusal` undefined / note rejected / no note on the event)
 
-- [ ] **Step 3: Implement.** `sandboxRefusal`: collect blocks with a collector whose `limit` is `Math.max(output.length, 1)`; for each block whose file is named, normalise it (strip a leading `workDir + '/'` when given, then to POSIX separators) and match it against `changed`; return the first refusal whose `pattern` is a substring of one of that block's lines (`String.prototype.includes`). `SANDBOX_NOTE(name)` = `A test you changed needs `${name}`, which the test sandbox refuses: write the test without it.`. Event validation: `note` optional on `sent-back`, a non-empty string when present. In `testPhase`'s `r.outcome === 'failed'` branch, before the base comparison: compute `changed` with `workspace.changedFiles` (base `cp.base`, the tested `tree`; skip the check when `cp.base` is not a string), and when `sandboxRefusal` fires return `tripBack(...)` with `material` adding `note: SANDBOX_NOTE(name)` beside the failing output and `note: name`. A throw from the table read or `changedFiles` falls through to today's path (the note never makes a failure worse).
+- [ ] **Step 3: Implement.** `sandboxRefusal`: collect blocks with a collector whose `limit` is `Math.max(output.length, 1)`; for each block whose file is named, normalise it (strip a leading `workDir + '/'` when given, then to POSIX separators) and match it against `changed`; return the first refusal whose `pattern` is a substring of one of that block's lines (`String.prototype.includes`). The note is the matched refusal's `note`, read from the table, never composed in code. Event validation: `note` optional on `sent-back`, a non-empty string when present. In `testPhase`'s `r.outcome === 'failed'` branch, before the base comparison: compute `changed` with `workspace.changedFiles` (base `cp.base`, the tested `tree`; skip the check when `cp.base` is not a string), pass `workDir: testCtx.workDir` (the working copy the test command ran in — `test-step.js` runs it with `workingCopy: ctx.workDir`; never `s.dir`, which is the engine's own directory), and when `sandboxRefusal` fires return `tripBack(...)` with `material` adding `note: refusal.note` beside the failing output and `note: refusal.name`. A throw from the table read or `changedFiles` falls through to today's path (the note never makes a failure worse).
 
 - [ ] **Step 4: Run tests to verify they pass** (same command). Expected: PASS
 - [ ] **Step 5: Commit** the six files: `git commit -m "Send a changed test's sandbox refusal back with the engine's note — sent-back carries note"`
