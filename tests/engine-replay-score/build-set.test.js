@@ -2,7 +2,12 @@
 const test = require('node:test');
 const { TIERS } = require('../../plugin/bin/lib/issues/record-vocabulary');
 const assert = require('node:assert/strict');
-const { pathRowsOf, testsTouched, closingPull, readPage, candidatesIn, cutoffOf, REPO, QUERY } = require('../../tools/engine-replay-score/build-set');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { scratchDir } = require('../helpers/tmp-dir');
+const { initRepo } = require('../helpers/git-fixtures');
+const { gitItem, baseCanRun, pathRowsOf, testsTouched, closingPull, readPage, candidatesIn, cutoffOf, REPO, QUERY } = require('../../tools/engine-replay-score/build-set');
 
 test('pathRowsOf: screen, protected at any depth, scored, else null', () => {
   const card = { screens: ['app/screens/**'] };
@@ -91,4 +96,94 @@ test('a pull with no repository, or missing node lists, is skipped not thrown', 
 test('a GraphQL errors body reports its message and keeps the cause', () => {
   const gh = () => JSON.stringify({ errors: [{ message: 'rate limited' }], data: null });
   assert.throws(() => readPage({ gh, slug: REPO }), (e) => /^the GitHub read failed: rate limited$/.test(e.message) && e.cause instanceof Error);
+});
+
+const CARD = (affected) => `card: 1\nengine: on\nmerge-grants-from: 2026-12-05\ntests:\n${affected === null ? '  baseline: npm test\n' : `  affected: ${affected}\n`}ci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n`;
+const CMD = 'npm test -- --exclude-from a.txt --exclude-from b.txt';
+
+function fixture() {
+  const dir = scratchDir('build-set-git-');
+  initRepo(dir, { name: 'T', email: 't@example.com' });
+  const git = (args) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  const put = (p, text) => { fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true }); fs.writeFileSync(path.join(dir, p), text); };
+  const commit = (msg) => { git(['add', '-A']); git(['commit', '-q', '-m', msg]); return git(['rev-parse', 'HEAD']).trim(); };
+  return { dir, git, put, commit };
+}
+
+test('AC6.1: both --exclude-from files present passes; b.txt missing fails naming b.txt', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD(CMD));
+  f.put('a.txt', 'x\n'); f.put('b.txt', 'x\n'); f.put('tools/run-tests.js', "// --exclude-from\n");
+  const good = f.commit('good');
+  assert.equal(baseCanRun({ git: f.git, base: good }), null);
+  fs.rmSync(path.join(f.dir, 'b.txt'));
+  const bad = f.commit('bad');
+  assert.equal(baseCanRun({ git: f.git, base: bad }), 'b.txt is missing at the base');
+});
+
+test('AC6.2: a card with no tests.affected fails; a missing or unparsable card fails', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD(null));
+  const c1 = f.commit('no affected');
+  assert.equal(baseCanRun({ git: f.git, base: c1 }), 'the project card has no tests.affected at the base');
+  f.put('.claude-tweaks/project-card.yml', 'junk\n');
+  const c2 = f.commit('junk');
+  assert.equal(baseCanRun({ git: f.git, base: c2 }), 'the project card does not parse at the base');
+  fs.rmSync(path.join(f.dir, '.claude-tweaks'), { recursive: true });
+  f.put('x', '1');
+  const c3 = f.commit('no card');
+  assert.equal(baseCanRun({ git: f.git, base: c3 }), 'the project card is missing at the base');
+});
+
+test('a run-tests.js without --exclude-from fails when the command uses it', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD(CMD));
+  f.put('a.txt', 'x'); f.put('b.txt', 'x'); f.put('tools/run-tests.js', '// nothing\n');
+  assert.equal(baseCanRun({ git: f.git, base: f.commit('c') }), 'tools/run-tests.js has no --exclude-from at the base');
+  fs.rmSync(path.join(f.dir, 'tools'), { recursive: true });
+  assert.equal(baseCanRun({ git: f.git, base: f.commit('d') }), 'tools/run-tests.js is missing at the base');
+});
+
+test('AC6.3: a command with no --exclude-from passes', () => {
+  const f = fixture();
+  f.put('.claude-tweaks/project-card.yml', CARD('npm test'));
+  assert.equal(baseCanRun({ git: f.git, base: f.commit('c') }), null);
+});
+
+test("AC7.2: a squash-merged item's base is its only parent", () => {
+  const f = fixture();
+  f.put('a.txt', '1\n');
+  const parent = f.commit('one');
+  f.put('tests/x.test.js', '2\n');
+  const merge = f.commit('two');
+  const r = gitItem({ git: f.git, oid: merge });
+  assert.equal(r.base, f.git(['rev-parse', merge + '^']).trim());
+  assert.equal(r.base, parent);
+  assert.deepEqual(r.files, ['tests/x.test.js']);
+  assert.match(r.diff, /^diff --git a\/tests\/x\.test\.js/m);
+});
+
+test('the merge commit has no parent', () => {
+  const f = fixture();
+  f.put('a.txt', '1\n');
+  const root = f.commit('root');
+  const r = gitItem({ git: f.git, oid: root });
+  assert.deepEqual(r, { base: null, diff: null, files: [] });
+  assert.equal(baseCanRun({ git: f.git, base: null }), 'the merge commit has no parent');
+});
+
+test('a rename lists both names', () => {
+  const f = fixture();
+  f.put('old.txt', 'same content here\nmore\nlines\n');
+  f.commit('one');
+  fs.renameSync(path.join(f.dir, 'old.txt'), path.join(f.dir, 'new.txt'));
+  const r = gitItem({ git: f.git, oid: f.commit('two') });
+  assert.deepEqual(r.files, ['new.txt', 'old.txt']);
+});
+
+test('a failed git read throws "the git read failed:"', () => {
+  const f = fixture();
+  f.put('a.txt', '1');
+  f.commit('one');
+  assert.throws(() => gitItem({ git: f.git, oid: 'deadbeef'.repeat(5) }), /^Error: the git read failed:/);
 });

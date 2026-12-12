@@ -6,6 +6,8 @@ const path = require('node:path');
 const { PROTECTED_NAMES } = require('../../plugin/bin/lib/engine/sandbox');
 const { matchesAny } = require('../../plugin/bin/lib/engine/paths');
 const { scoredFiles } = require('./stamp');
+const { mergedFilesOf } = require('./replay-set');
+const { parseProjectCard } = require('../../plugin/bin/lib/engine/shapes');
 const { TIERS } = require('../../plugin/bin/lib/issues/record-vocabulary');
 
 const CHECKOUT = path.resolve(__dirname, '..', '..');
@@ -83,4 +85,41 @@ function candidatesIn(page, { slug, cutoff }) {
   return out;
 }
 
-module.exports = { pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
+// git(args) -> stdout in the checkout. A failed read is "the git read failed: ...".
+function readGit(git, args) {
+  try { return String(git(args)); } catch (err) {
+    throw new Error(`the git read failed: ${err && err.message ? err.message : err}`, { cause: err });
+  }
+}
+
+// The merge commit's first parent, its diff and the files of that diff. A merge commit with no parent has base null.
+function gitItem({ git, oid }) {
+  readGit(git, ['cat-file', '-e', `${oid}^{commit}`]);
+  let base = '';
+  try { base = String(git(['rev-parse', '--verify', '--quiet', `${oid}^1`])).trim(); } catch (_) { base = ''; }
+  if (!base) return { base: null, diff: null, files: [] };
+  const diff = readGit(git, ['diff', '--no-renames', '--no-ext-diff', '--no-color', base, oid]);
+  return { base, diff, files: mergedFilesOf(diff) };
+}
+
+// null when the base can run the card's test command; else the why.
+function baseCanRun({ git, base }) {
+  if (base === null) return 'the merge commit has no parent';
+  const exists = (p) => readGit(git, ['ls-tree', base, '--', p]).split('\n').some((l) => /^\S+ blob /.test(l));
+  const card = '.claude-tweaks/project-card.yml';
+  if (!exists(card)) return 'the project card is missing at the base';
+  let parsed;
+  try { parsed = parseProjectCard(readGit(git, ['show', `${base}:${card}`])); } catch (_) { return 'the project card does not parse at the base'; }
+  const affected = parsed && parsed.tests && parsed.tests.affected;
+  if (typeof affected !== 'string' || !affected.trim()) return 'the project card has no tests.affected at the base';
+  const excludes = [...affected.matchAll(/--exclude-from\s+(\S+)/g)].map((m) => m[1]);
+  for (const p of excludes) if (!exists(p)) return `${p} is missing at the base`;
+  if (excludes.length) {
+    const runner = 'tools/run-tests.js';
+    if (!exists(runner)) return `${runner} is missing at the base`;
+    if (!readGit(git, ['show', `${base}:${runner}`]).includes('--exclude-from')) return `${runner} has no --exclude-from at the base`;
+  }
+  return null;
+}
+
+module.exports = { gitItem, baseCanRun, pathRowsOf, protectedAt, testsTouched, ROW_WORDS, QUERY, REPO, readPage, closingPull, candidatesIn, cutoffOf };
