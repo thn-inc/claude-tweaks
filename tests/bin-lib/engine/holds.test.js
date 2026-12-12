@@ -866,3 +866,14 @@ test("the builder's words take the model-words path", async (t) => {
   await hold(only.s, desc());
   assert.ok(!questions(only.w)[0].body.includes('The builder says'));
 });
+
+test('the 200-character cut keeps a code point and an escape whole', async (t) => {
+  const emoji = seeded(t);
+  withNeedsCard(emoji.w, `other ${'x'.repeat(199)}\u{1F600}\u{1F600}`);
+  await hold(emoji.s, desc());
+  assert.ok(questions(emoji.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(199)}\u{1F600}`));
+  const lt = seeded(t);
+  withNeedsCard(lt.w, `other ${'x'.repeat(199)}<b>`);
+  await hold(lt.s, desc());
+  assert.ok(questions(lt.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(199)}`));
+});

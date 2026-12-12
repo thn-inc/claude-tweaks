@@ -300,7 +300,8 @@ const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 // The words a builder's `Needs:` line may open with (#7016): add-only. The brief fragment and plugin/engine/limits.json follow it.
 const NEED_GITHUB = 'github';
 const NEED_SANDBOX = 'sandbox';
-const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
+const NEED_OTHER = 'other';
+const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', NEED_OTHER]);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
@@ -1305,7 +1306,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

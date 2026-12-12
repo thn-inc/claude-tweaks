@@ -77,7 +77,7 @@ test('loadLimits throws with the errors joined when the file is invalid', () => 
 
 test('limits.js spells no copy of the list', () => {
   const source = readText(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'limits.js'));
-  for (const word of NEEDS_WORDS.filter((w) => w !== 'other')) {
+  for (const word of NEEDS_WORDS) {
     assert.ok(!source.includes("'" + word + "'") && !source.includes('"' + word + '"'), word);
   }
 });

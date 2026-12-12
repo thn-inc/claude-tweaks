@@ -3,11 +3,10 @@
 // to name a limit. The closed list of words is shapes.NEEDS_WORDS; `other` is the open entry and has no line.
 const fs = require('node:fs');
 const path = require('node:path');
-const { NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, result } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, result } = require('./shapes');
 const { createFailureCollector } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
-const OPEN_WORD = 'other';
 const PREFIX = 'Needs: ';
 const DONE_WHEN = '; done-when: ';
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
@@ -45,7 +44,7 @@ function validateLimits(obj) {
   for (const line of obj.lines) {
     const need = line && typeof line === 'object' ? line.need : undefined;
     const tag = 'line ' + JSON.stringify(need);
-    if (!NEEDS_WORDS.includes(need) || need === OPEN_WORD) { errors.push(tag + ': need is not a word that takes a line'); continue; }
+    if (!NEEDS_WORDS.includes(need) || need === NEED_OTHER) { errors.push(tag + ': need is not a word that takes a line'); continue; }
     if (seen.has(need)) errors.push(tag + ': a second line for ' + need);
     seen.add(need);
     if (!filled(line.knows)) errors.push(tag + ': knows is empty');
@@ -62,7 +61,7 @@ function validateLimits(obj) {
     }
   }
   for (const word of NEEDS_WORDS) {
-    if (word !== OPEN_WORD && !seen.has(word)) errors.push('line ' + JSON.stringify(word) + ': missing');
+    if (word !== NEED_OTHER && !seen.has(word)) errors.push('line ' + JSON.stringify(word) + ': missing');
   }
   return result(errors);
 }

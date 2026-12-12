@@ -120,9 +120,17 @@ const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').
 const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
 // The builder's words from a `Needs: other` line, as the model-words path leaves them: one line, cut to 200 characters. null when none is left.
 const BUILDER_WORDS_MAX = 200;
+// Cut on code points, and never inside an `&…;` entity the path produced (back up to before the `&`).
+function cutWords(text) {
+  const cut = [...text].slice(0, BUILDER_WORDS_MAX).join('');
+  if (cut.length === text.length) return cut;
+  const amp = cut.lastIndexOf('&');
+  const entity = amp < 0 ? null : /^&[#\w]+;/.exec(text.slice(amp));
+  return entity && amp + entity[0].length > cut.length ? cut.slice(0, amp) : cut;
+}
 function builderLine(s, words) {
   const t = modelWords(s.scrub(words));
-  return t === null ? null : `The builder says, not checked: ${t.replace(/\s*\n\s*/g, ' ').slice(0, BUILDER_WORDS_MAX)}`;
+  return t === null ? null : `The builder says, not checked: ${cutWords(t.replace(/\s*\n\s*/g, ' '))}`;
 }
 const NO_READING = 'it held only references to issues or pull requests, which are not shown';
 
@@ -200,7 +208,7 @@ function builderSaysOf(s) {
   let text = null;
   try { text = checkpoint.readCard(s.itemDir); } catch { return null; }
   const need = shapes.cardNeed(text);
-  return need && need.need === 'other' ? builderLine(s, need.words) : null;
+  return need && need.need === shapes.NEED_OTHER ? builderLine(s, need.words) : null;
 }
 
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
