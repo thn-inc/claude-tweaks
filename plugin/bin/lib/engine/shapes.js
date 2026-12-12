@@ -358,6 +358,8 @@ const FIELD_TYPES = Object.freeze({
     branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
     // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
     about: ['object'],
+    // the medium route's task of a visit and the plan's task count (#7020)
+    task: ['object'], tasks: ['integer'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -737,6 +739,21 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   }
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
   errors.push(...branchFieldErrors(event));
+  if ('task' in event) {
+    if (!['started', 'finished', 'sent-back'].includes(event.kind)) errors.push('task is allowed only on started, finished and sent-back events');
+    const task = event.task;
+    if (task !== null && typeof task === 'object' && !Array.isArray(task)) {
+      const nOk = isInt(task.n) && task.n >= 1;
+      const ofOk = isInt(task.of) && task.of >= 1;
+      if (!nOk) errors.push('task.n must be a positive integer');
+      if (!ofOk) errors.push('task.of must be a positive integer');
+      if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
+    }
+  }
+  if (isInt(event.tasks) && event.tasks < 1) errors.push('tasks must be a positive integer');
+  if ('tasks' in event && !(event.kind === 'finished' && event.station === 'plan' && ['write', 'split'].includes(event.step))) {
+    errors.push('tasks is allowed only on a finished event at plan.write or plan.split');
+  }
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.

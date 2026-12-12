@@ -1414,3 +1414,43 @@ test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without abo
   assert.deepStrictEqual(ABOUT_CARD_KEYS, ['did', 'decided', 'open', 'status']);
   assert.deepStrictEqual(aboutErrors(full), []);
 });
+
+// #7020: the medium route's task of a visit and the plan's task count
+const taskBase = { v: 2, key: 'k'.repeat(16), at: '2026-12-10T10:00:00.000Z', repo: 'o/r', item: 7010, order: null, account: 'a1' };
+const taskStarted = { ...taskBase, kind: 'started', station: 'build', step: 'task', try: 1, due: '2026-12-10T10:20:00Z' };
+const taskFinished = (step) => ({ ...taskBase, kind: 'finished', station: step === 'task' ? 'build' : 'plan', step, try: 1, outcome: 'passed' });
+const taskSentBack = { ...taskBase, kind: 'sent-back', to: 'build', reason: 'tests-failed' };
+const taskHeld = { ...taskBase, kind: 'held', text: 't' };
+
+test('task and tasks are pinned types', () => {
+  assert.deepStrictEqual(FIELD_TYPES.event.task, ['object']);
+  assert.deepStrictEqual(FIELD_TYPES.event.tasks, ['integer']);
+});
+
+test('a task on started, finished and sent-back passes, and an extra key passes', () => {
+  for (const base of [taskStarted, taskFinished('task'), taskSentBack]) {
+    assert.deepStrictEqual(validateEvent({ ...base, task: { n: 2, of: 5 } }), { ok: true, errors: [] });
+    assert.deepStrictEqual(validateEvent({ ...base, task: { n: 2, of: 5, title: 'x' } }), { ok: true, errors: [] });
+  }
+});
+
+test('a bad task fails, naming the field', () => {
+  for (const task of [{ n: 6, of: 5 }, { n: 0, of: 5 }, { n: 2 }, 3, [2, 5], null, { n: '2', of: 5 }, { n: 2, of: 2.5 }]) {
+    const r = validateEvent({ ...taskStarted, task });
+    assert.strictEqual(r.ok, false, JSON.stringify(task));
+    assert.ok(r.errors.some((m) => m.startsWith('task')), JSON.stringify(task) + ' ' + r.errors);
+  }
+});
+
+test('task on a held event fails', () => {
+  assert.ok(validateEvent({ ...taskHeld, task: { n: 1, of: 2 } }).errors.includes('task is allowed only on started, finished and sent-back events'));
+});
+
+test('tasks rides only on a finished event at plan.write or plan.split', () => {
+  for (const step of ['write', 'split']) assert.deepStrictEqual(validateEvent({ ...taskFinished(step), tasks: 4 }), { ok: true, errors: [] });
+  assert.ok(validateEvent({ ...taskFinished('write'), tasks: 0 }).errors.includes('tasks must be a positive integer'));
+  const only = 'tasks is allowed only on a finished event at plan.write or plan.split';
+  for (const e of [taskStarted, taskFinished('task'), taskFinished('check')]) {
+    assert.ok(validateEvent({ ...e, tasks: 4 }).errors.includes(only), e.step);
+  }
+});
