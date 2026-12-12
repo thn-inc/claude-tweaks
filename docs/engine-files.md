@@ -126,7 +126,7 @@ Every event requires: `v`, `key`, `at`, `repo`, `item`, `order`, `account`, `kin
 
 A worker block requires: `model`, `effort`, `turns`, `firstTurn`, `tokens`.
 
-Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, `conventions-too-long`, `claimed`, `not-small`, `not-ready`, `not-granted`, `set-aside`
+Refused reasons: `body-too-long`, `screen-path`, `blocked`, `part-of-an-order`, `conventions-too-long`, `claimed`, `not-small`, `not-ready`, `not-granted`, `set-aside`, `failing-base`
 
 Waiting reasons: `tokens`, `no-allowance`, `questions`, `setup`
 
@@ -410,6 +410,7 @@ A hard kill of the engine can leave `test-{tag}/`, `test-packages-{hex}/`, `gone
 - Every version is an integer of at least 1. A reader accepts any such integer, including one larger than it knows, and rejects a missing, fractional, zero or string version.
 - A shape only gains fields: the new goes beside the old, nothing is renamed, and every validator accepts unknown extra fields. A known field keeps its type and meaning.
 - The event kinds are a closed set of seventeen kinds. A new kind is a contract change that needs a release note, and a copy of the validator in another repository rejects it until it re-copies: a validator copy made before `word`, `line`, `measured`, `counted` or `cleared` that checks `kind` rejects such an event until it re-copies. Two readers take it: the hub's event intake (`thn-inc/dispatch`, which takes it with "The Engines page") and cc-router's agent (`thn-inc/terminal-config`, on its next copy from a named release).
+- Refused reasons are add-only. `failing-base` (#7012) is the newest: the engine's own issue for a failing base, which the door leaves to the session lane whatever its size. The one reader that validates events is the report (`report.js`, `readEvents`): a report of an older release counts a `refused` line with this reason as malformed, lists it under "malformed" and leaves it out of its counts, and aborts nothing. Admit's repeat check (`alreadyRefused`), the checkpoint and resume read events without validating them, so a run in flight on the previous release is not affected. A validator copied into another repository rejects such a line until it re-copies.
 - The handoff card's first line is `CARD {n}`; a bare `CARD` fails. The card's limit counts the text with `\r\n` read as `\n`.
 - Findings, weights and allowance carry a `v` the storyboard (the design's filled-in examples these shapes were copied from, `docs/superpowers/specs/2026-11-28-factory-v7-slice-2-the-skeleton/storyboard.md`) did not write; the project card keeps its `card` key and the process data its `version`.
 - `sent-back` and `interrupted` are kinds of their own. The storyboard wrote both as outcomes of a `finished` event; `sent-back` requires `to` and `reason`.

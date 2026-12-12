@@ -1069,3 +1069,18 @@ test('AC11.1: engine once writes no word, whether it ends at once or stays up fo
   assert.ok(minutes >= 3, 'it stayed up across minutes');
   assert.deepStrictEqual(waiting.events().filter((e) => e.kind === 'word'), []);
 });
+
+test('AC11.1: engine status --not-taken prints one line per session-lane item and exits 0', async (t) => {
+  const w = world(t);
+  require(path.join(LIB, 'engine', 'paths')).addRepository(w.dir, SLUG);
+  w.issues.set(8, goodIssue({ number: 8, labels: ['ready', 'size:medium', 'auto:build'] }));
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['status', '--not-taken'], c.deps), 0, text(c.out));
+  assert.deepStrictEqual(c.out, ['  acme/widgets #8   not small\n']);
+});
+
+test('AC11.2: engine status --other prints the usage and exits 2', async (t) => {
+  const c = cli(world(t));
+  assert.strictEqual(await engine.run(['status', '--other'], c.deps), 2);
+  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken]\n']);
+});

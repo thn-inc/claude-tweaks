@@ -570,7 +570,8 @@ const resumeVerb = pauseVerbOf(pause.resumeCommand);
 // `status` (#6388): read-only. A credential that cannot be read is refused before the engine's folder is touched.
 async function statusVerb(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`);
-  if (args.length) { out(statusModule.USAGE_STATUS); return 2; }
+  const notTaken = args.length === 1 && args[0] === '--not-taken';
+  if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
@@ -589,6 +590,11 @@ async function statusVerb(args, deps) {
     dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),
     keychainHolds: () => claim.keychainHolds({ exec: deps.exec, env: childEnv(deps.env) }), text: claim.KEYCHAIN_TEXT,
   });
+  if (notTaken) {
+    const r = statusModule.notTakenLines({ dir, github, now: deps.now, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines });
+    for (const line of r.lines) out(line);
+    return r.code;
+  }
   const result = statusModule.statusLines({ dir, github, now: deps.now, env: deps.env, bootId: bootOrNull(deps), alive: deps.alive, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), identity: idLines, picked: deps.picker !== null && deps.picker !== undefined });
   for (const line of result.lines) out(line);
   return result.code;
