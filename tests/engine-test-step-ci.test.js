@@ -73,6 +73,7 @@ test('AC3.1 AC3.2 AC3.3: the working copy is <itemDir>/work and the item folder 
   assert.equal(opts.outDir, itemDir(opts.engineDir, 'claude-tweaks', 1000));
   assert.ok(opts.outDir.length >= ITEM_FOLDER_MIN);
   assert.ok(calls.out.at(-1).includes(`item folder ${opts.outDir.length} characters`));
+  assert.ok(calls.out.at(-1).endsWith(', head abc123'));
 });
 
 test('engineDirFor pads the /tmp root the real run uses (22 characters) to exactly the engine length', () => {

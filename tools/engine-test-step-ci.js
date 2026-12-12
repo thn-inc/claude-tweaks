@@ -9,8 +9,9 @@
 // checkpoint.js gives an engine item under a temporary engine folder, and the command then runs through worker.js's
 // runTestCommand, the only way this tool reaches the sandbox. A standalone clone, because a linked worktree's gitfile points
 // outside the sandbox profile; an engine-length item folder (ITEM_FOLDER_MIN), because the maintainer's real folder is that
-// long and paths of about 234 characters hit ENAMETOOLONG. A temp root shorter than that is padded by one path part. The root is made under /tmp, which keeps the item folder at the engine's real length; os.tmpdir() on macOS (/private/var/folders/.../T/) would overshoot it, and is only the fallback. Without
-// --command the command is the card's tests.baseline. --log also writes the output and the closing line to a file.
+// long and paths of about 234 characters hit ENAMETOOLONG. A temp root shorter than that is padded by one path part. The root is made under /tmp, which keeps the item
+// folder at the engine's real length; os.tmpdir() on macOS (/private/var/folders/.../T/) would overshoot it, and is only
+// the fallback. Without --command the command is the card's tests.baseline. --log also writes the output and the closing line to a file.
 // The temp tree is removed when the run ends. Slice 4 parts 7-8 reuse run and engineDirFor.
 // Exit codes: 0 the command passed with no failing-tests totals line; 1 it failed, was interrupted, hit a ceiling, or passed
 // with a totals line that says tests failed; 2 a setup fault (no sandbox, a launch error, a clone or card that failed, an
@@ -135,7 +136,7 @@ async function runIn(deps, flags, command, state) {
       outDir: item, engineDir, signal: deps.signal, env: deps.env,
     });
     const seconds = Math.round((deps.now() - started) / 1000);
-    const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, item folder ${item.length} characters`;
+    const closing = `engine-test-step: ${result.outcome} (reason ${result.reason ?? 'none'}), exit ${result.code ?? 'none'}, ${seconds}s, item folder ${item.length} characters, head ${head.slice(0, 10)}`;
     if (result.output) deps.stdout(result.output);
     if (result.detail) deps.stderr(result.detail);
     deps.stdout(closing);
