@@ -4409,8 +4409,9 @@ test('AC5.1: a marked record without auto:build never reaches dispatch-groups.js
   const scenario = withQueue(S1(), queue);
   const base = fakeRun(scenario, { sessionDir: path.dirname(sessionPaths('qp-t3')['dispatch-groups.json']) });
   const r = pull(scenario, { passes: [...PASSES.slice(0, 5), ...ENGINE_SMALL_PASS], run: (cmd, args, opts) => (args.includes('show') ? CARD_ON : base(cmd, args, opts)), before: (ctx) => { ctx.state.integrationBranch = 'main'; }, deps: { readEngineTakesSmall: () => true } });
-  assert.ok(groupNumbers(r).flat().includes(9001), 'control: the granted record is queued');
-  assert.ok(!groupNumbers(r).flat().includes(9110), 'the marker gives an ungranted record no way into the groups');
+  const queued = groupNumbers(r).flat();
+  assert.ok(queued.includes(9001), 'control: the granted record is queued');
+  assert.ok(!queued.includes(9110), 'the marker gives an ungranted record no way into the groups');
   assert.ok(!r.json('dispatch-exclusions.json').some((e) => e.records.includes(9110)), 'nor into any exclusion entry');
 });
 
