@@ -158,6 +158,7 @@ test('AC1.1: the example checkpoint validates', () => {
 });
 
 // A frozen copy of the validator as it was before the Needs line, so a release-1 reader still accepts the new card.
+// Only the labelled-line acceptance is pinned: the length check and the CARD_STATUSES error text are left out on purpose.
 function validateHandoffCardBefore(text) {
   const labels = ['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:'];
   const norm = text.replace(/\r\n/g, '\n');
@@ -189,6 +190,7 @@ test('a card may carry one Needs line between Open: and STATUS:', () => {
   assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('Open:', 'Needs: other jq\nOpen:')).ok, false);
   assert.strictEqual(validateHandoffCard(CARD_TEXT + 'Needs: other jq\n').ok, false);
   assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other needs jq').replace(/\n/g, '\r\n')).ok, true);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: github mark #1')).ok, false);
 });
 
 test('cardOpenReading ends the Open section at a Needs line', () => {
@@ -207,7 +209,6 @@ test('both example cards validate', () => {
 test('a frozen copy of today\'s validator accepts the Needs card', () => {
   assert.deepStrictEqual(validateHandoffCardBefore(NEEDS_CARD_TEXT), []);
 });
-
 
 test('AC3.1: an event and a checkpoint with an unknown extra field still validate', () => {
   for (const e of EVENTS) {
