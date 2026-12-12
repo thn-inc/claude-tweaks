@@ -1,6 +1,6 @@
 ---
 name: dispatch-queue-exclusion-addition
-description: Use when adding an exclusion reason to /dispatch's queue pull (`plugin/bin/lib/dispatch/queue-pull.js`, #5230) — a pass that drops candidates from `dispatch-groups.json` or tags them in `dispatch-exclusions.json` — or changing a pass's position or whether it removes candidates. Lists every site the reason must land in, which of them a test derives from the script, and the decisions each pass owes (removing or not, bypass, cache-hit behavior, fail-open posture, MCP transport). Keywords - queue pull, exclusion reason, dispatch-exclusions.json, appendExclusion, removing reason, REMOVING_REASONS, #N report, notFound, exclusion report, queue-pull-notes, fail open.
+description: Use when adding an exclusion reason to /dispatch's queue pull (`plugin/bin/lib/dispatch/queue-pull.js`, #5230) — a pass that drops candidates from `dispatch-groups.json` or tags them in `dispatch-exclusions.json` — or changing a pass's position, whether it removes candidates, or narrowing which records an existing pass excludes. Lists every site the reason must land in, which of them a test derives from the script, and the decisions each pass owes (removing or not, bypass, cache-hit behavior, fail-open posture, MCP transport). Keywords - queue pull, narrow a pass, predicate, exclusion reason, dispatch-exclusions.json, appendExclusion, removing reason, REMOVING_REASONS, #N report, notFound, exclusion report, queue-pull-notes, fail open.
 ---
 
 # Dispatch queue-pull exclusion addition

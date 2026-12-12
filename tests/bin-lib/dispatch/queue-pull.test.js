@@ -4349,6 +4349,94 @@ test('engine-small: omitting it excludes nothing and reads nothing; a corrupt ex
   assert.match(stop.thrown.line, /^dispatch: queue-pull stopped -- engine-small exclusion pass hit a corrupt exclusions file: /);
 });
 
+// #6999: the engine's own failing-base issue carries a marker line in its body; the session lane takes it whatever its size.
+const { markerLine } = require('../../../plugin/bin/lib/engine/base-failed-marker');
+const marked = (number, labels = SMALL_LABELS, changed = 'main') => ({
+  ...smallRec(number, labels),
+  body: `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', changed)}\n`,
+});
+
+test('AC8.1: a marked small ready granted record is not left to the engine; the unmarked one is', () => {
+  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]] });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]);
+  assert.ok(r.errs.includes('engine-small: left to the engine: #9101\n'), r.stderr);
+  assert.ok(!r.stderr.includes('#9107'), r.stderr);
+});
+
+test('AC2.1: the cannot-tell marker also keeps a small ready granted record from the engine', () => {
+  const r = engineSmallPull({ groups: [[marked(9107, SMALL_LABELS, 'cannot-tell')]] });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+});
+
+test('AC9.1: every small record marked -> no entry and no left-to-the-engine line', () => {
+  const r = engineSmallPull({ groups: [[marked(9107, SMALL_LABELS)], [marked(9108, SMALL_LABELS)]] });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.ok(!r.stderr.includes('engine-small: left to the engine'), r.stderr);
+});
+
+test('AC11.1: the marked record stays in dispatch-groups.json and bare drain can rank it', () => {
+  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]] });
+  assert.deepEqual(groupNumbers(r), [[9101], [9107]]);
+  const ranked = rankNext(r.json('dispatch-groups.json'), r.json('dispatch-exclusions.json')).map((c) => c.number);
+  assert.ok(ranked.includes(9107), 'the marked record is rankable');
+  assert.ok(!ranked.includes(9101), 'the unmarked small record stays excluded');
+});
+
+test('AC6.1: a small ready granted record with no string body is excluded as today', () => {
+  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [{ ...smallRec(9102, SMALL_LABELS), body: null }], [{ ...smallRec(9103, SMALL_LABELS), body: 7 }]] });
+  assert.deepEqual(entriesOf(r, 'engine-small').flatMap((e) => e.records), [9101, 9102, 9103]);
+});
+
+test('AC5.1/AC5.2: a marked record without auto:build gets no way in', () => {
+  const r = pull(S1());
+  assert.ok(r.ghCalls.some((a) => a[0] === 'issue' && a[1] === 'list' && a[2] === '--label' && a[3] === 'auto:build'), 'the pool fetch requires the grant');
+  const groups = [[marked(9110, ['ready', 'size:low'])], [marked(9111, SMALL_LABELS)], [smallRec(9112, SMALL_LABELS)]];
+  const before = JSON.parse(JSON.stringify(groups));
+  const stripped = groups.map((g) => g.map((c) => ({ ...c, body: 'Main fails.' })));
+  const { engineSmallExclusions } = require('../../../plugin/bin/lib/dispatch/engine-small');
+  const run = (gs) => engineSmallExclusions({ groups: gs, keyOn: true, readCard: () => ({ ok: true, text: CARD_ON }), stderr: { write() {} } });
+  const withMarker = run(groups);
+  const without = run(stripped);
+  assert.deepEqual(without.map((x) => x.records[0]), [9111, 9112], 'control: stripped bodies leave the small granted records to the engine');
+  for (const x of withMarker) assert.ok(without.some((y) => JSON.stringify(y) === JSON.stringify(x)), 'the marker only removes entries, never adds one');
+  assert.deepEqual(withMarker.map((x) => x.records[0]), [9112]);
+  assert.deepEqual(groups, before, 'nothing is mutated');
+});
+
+test('AC5.1: a marked record without auto:build never reaches dispatch-groups.json', () => {
+  const body = withBody(9110) + '\n' + markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main') + '\n';
+  const queue = [ghRecord(9001, { body: withBody(9001), labels: SMALL_LABELS }), ghRecord(9110, { body, labels: ['ready', 'size:low'] })];
+  const scenario = withQueue(S1(), queue);
+  const base = fakeRun(scenario, { sessionDir: path.dirname(sessionPaths('qp-t3')['dispatch-groups.json']) });
+  const r = pull(scenario, { passes: [...PASSES.slice(0, 5), ...ENGINE_SMALL_PASS], run: (cmd, args, opts) => (args.includes('show') ? CARD_ON : base(cmd, args, opts)), before: (ctx) => { ctx.state.integrationBranch = 'main'; }, deps: { readEngineTakesSmall: () => true } });
+  const queued = groupNumbers(r).flat();
+  assert.ok(queued.includes(9001), 'control: the granted record is queued');
+  assert.ok(!queued.includes(9110), 'the marker gives an ungranted record no way into the groups');
+  assert.ok(!r.json('dispatch-exclusions.json').some((e) => e.records.includes(9110)), 'nor into any exclusion entry');
+});
+
+test('engine-small: a marked small record in a two-record group is untouched', () => {
+  const r = engineSmallPull({ groups: [[marked(9108, SMALL_LABELS), smallRec(9109, ['auto:build', 'ready', 'size:medium'])]] });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.deepEqual(groupNumbers(r), [[9108, 9109]]);
+});
+
+test('AC12.1: the retained fence entriesFromFiles returns no entry for the marked record', () => {
+  const { runFence } = require('../../../plugin/bin/lib/dispatch/engine-small');
+  const dir = scratchDir('qp-6999-fence-');
+  const groupsPath = path.join(dir, 'groups.json');
+  const exclusionsPath = path.join(dir, 'exclusions.json');
+  fs.writeFileSync(groupsPath, JSON.stringify([[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]]));
+  fs.writeFileSync(exclusionsPath, '[]');
+  const errs = [];
+  const code = runFence({
+    exclusionsPath, groupsPath, integrationBranch: 'main', stderr: { write: (s) => errs.push(s) },
+    deps: { resolvePolicy: () => ({ 'engine-takes-small': { value: 'on' } }), run: () => CARD_ON },
+  });
+  assert.equal(code, 0, errs.join(''));
+  assert.deepEqual(JSON.parse(fs.readFileSync(exclusionsPath, 'utf8')), [{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]);
+});
+
 // The sites a non-removing exclusion reason is registered in (dispatch-queue-exclusion-addition): the module's PASSES row, the retained
 // script's header bullet and pass block, the notes, SKILL.md's Step 2 queue sentence, the report file, the MCP transport, the two docs.
 const EXCLUSION_REASON_SITES = [
