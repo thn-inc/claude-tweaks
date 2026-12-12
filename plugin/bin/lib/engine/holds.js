@@ -7,7 +7,9 @@ const { WORDS, NOTE_MAX, runAgainStep } = require('./answers');
 const question = require('./question');
 const pulls = require('./pulls');
 const deputyRule = require('./deputy-rule');
-const { branchVisitsOf } = require('./checkpoint');
+const checkpoint = require('./checkpoint');
+const shapes = require('./shapes');
+const { branchVisitsOf } = checkpoint;
 const { neutralize } = require('../driver/events');
 
 const ALL = ['merge', 'change', 'stop'];
@@ -116,6 +118,12 @@ const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').
 // modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
 // a caller chooses its fallback from what neutralize left, not from the raw text.
 const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
+// The builder's words from a `Needs: other` line, as the model-words path leaves them: one line, cut to 200 characters. null when none is left.
+const BUILDER_WORDS_MAX = 200;
+function builderLine(s, words) {
+  const t = modelWords(s.scrub(words));
+  return t === null ? null : `The builder says, not checked: ${t.replace(/\s*\n\s*/g, ' ').slice(0, BUILDER_WORDS_MAX)}`;
+}
 const NO_READING = 'it held only references to issues or pull requests, which are not shown';
 
 const readingLine = (reading) => {
@@ -143,7 +151,7 @@ function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
 }
 
 // `passage`: the worker's account (about.passageLines), lines already made safe one each; the deputy's call passes none (#6954 AC9).
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], builderSays = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver, cause);
   const effectOf = effectFor(pr, station);
@@ -155,6 +163,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     `Checked by code: ${checked}`,
     ...(typeof reading === 'string' ? [readingLine(reading)] : []),
     ...passage,
+    ...(typeof builderSays === 'string' ? [builderSays] : []),
     ...(draft ? [
       `The deputy (a model) suggests: ${draft.answer}`,
       ...(draft.answer === 'change' ? [`  Its note: "${draft.note}"`] : []),
@@ -186,11 +195,20 @@ function branchLinesOf(cp) {
   return branchLines({ ...visits, updated: visits.updated || Boolean(cp && cp.branchUpdate) });
 }
 
+// The builder's line when the last card kept says `Needs: other`, else null; a card that cannot be read is no card.
+function builderSaysOf(s) {
+  let text = null;
+  try { text = checkpoint.readCard(s.itemDir); } catch { return null; }
+  const need = shapes.cardNeed(text);
+  return need && need.need === 'other' ? builderLine(s, need.words) : null;
+}
+
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
   const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null } = desc;
   const found = [...desc.found, ...branchLinesOf(cp)];
+  const builderSays = builderSaysOf(s);
   const repoName = s.slug.split('/')[1];
   const n = ((cp && cp.asked) || 0) + 1;
   const offers = offersFor(reason, { atFacts, cause });
@@ -199,7 +217,7 @@ function ask(s, cp, desc) {
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
   const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, offers, pr, rule: scrubbedRule, cause, mark, block, draft }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -224,4 +242,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };
