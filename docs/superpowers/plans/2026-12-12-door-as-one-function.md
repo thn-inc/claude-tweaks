@@ -34,6 +34,9 @@ AC6's sixth clause says "a parent and an open blocker give `part-of-an-order`", 
 1. A project card or convention document at fault (missing, not a file, not parsing, not valid) is the repository's setup, not a read failure: `gatherDoor` throws `DoorSetupError` (new, exported by door.js, `name: 'DoorSetupError'`, `text` holding today's admit setup text), never a verdict. admit maps it to `waiting: 'setup'` with today's text; `engine status` prints it as the repository's "could not be read" line.
 2. `readDoorFacts` / `gatherDoor` take `now` (`readClaim` needs it to tell a stale claim; passed in, never read from a clock) and two optional seams: `issue` (an issue the caller already read, so admit reads it once) and `policy` (admit's existing test seam: a handed object is read for the two keys instead of the file).
 3. `facts` also carries `claimDetail` (the claim's one-line detail when `claim` is `'foreign'`, else `null`), so admit's `claimed` text stays byte-identical; `card`, `keyFiles` and `conventionChars` are `null` when an early mark decided and the card stage was not read.
+4. (Plan review, second round) `body-too-long` needs no card, so it is an early mark: `early(facts, release)` ends with check 8 (body longer than `limits(release.process).issue`), after part-of-an-order, and `late()` keeps only screen-path and conventions-too-long. `gatherDoor` / `readDoorFacts` take one more optional seam, `process` (the caller's process data, the object `verdict`'s `release.process` holds); with it, an oversized body is decided before the card is read, so a repository with no card or a bad one still gives `body-too-long` as today. Without it, the reader skips check 8 when deciding whether to read the card, and `verdict` still gives `body-too-long`. admit and `engine status` both pass `process`.
+5. (Plan review, second round, settled after an answered round) The repository's setup faults outside the door's card stage (the card's `tests.*` setup waits, and the policy and models read) keep their place before screen-path and conventions-too-long: admit holds a `screen-path` or `conventions-too-long` verdict until those checks have run, so an item with a screen path in a repository with a bad `tests.affected` still waits on `setup`, as today. AC10 stands as written.
+6. (Plan review, second round) `readSetting` reads any failure of the policy file (a `GithubError` or a `NoCredentialError`, by `err.name`) as `UNREAD` and rethrows nothing else of GitHub's, as AC5 says ("a file that cannot be read for another reason ... gives the wider route off and `settingUnread: true`").
 
 ### Project-skill rules (quoted verbatim; why each applies)
 
@@ -467,14 +470,14 @@ Create `plugin/bin/lib/engine/door.js` (`'use strict'`). Header comment: what th
 
 Top-level requires: only `./shapes` (`workerSteps`), `./paths` (`matchesAny`), `./files` (`oneLine`), `./base-failed-marker` (`hasBaseFailedMarker`) and `../issues/record-vocabulary` (`LABELS`, `TIERS`). Move `limits(proc)` from admit.js byte for byte (comment line included) and have admit.js import it: `const { limits } = require('./door');` in place of its own declaration.
 
-`verdict(facts, release)` = `early(facts) || late(facts, release)`, both internal. `where = `${facts.repo}#${facts.number}``, `labels = facts.issue.labels`. `early(facts)` returns the first that matches, else `null`:
+`verdict(facts, release)` = `early(facts, release) || late(facts, release)`, both internal. `where = `${facts.repo}#${facts.number}``, `labels = facts.issue.labels`. `early(facts)` returns the first that matches, else `null`:
 1. `facts.claim === 'foreign'` → `{ verdict: null, outside: 'claimed', text: `${where} is claimed: ${facts.claimDetail}` }` (`'own'` and `'none'` fall through).
 2. `facts.issue.state !== 'OPEN'` → not-in-line, ``${where} is closed``; `!labels.includes(LABELS.READY)` → not-in-line, ``${where} is not labelled ${LABELS.READY}``; `!facts.granted` → not-in-line, ``${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights``. (Never `labels.includes(LABELS.AUTO_BUILD)`: the grant-reads scan fails it.)
 3. `facts.blockedBy.length` → `{ verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${facts.blockedBy.map(oneLine).join(', ')}` }`.
 4. `hasBaseFailedMarker(facts.issue.body)` → session `failing-base`, the text in the test.
-5. `!labels.includes(SMALL)` → session `not-small`; 6. `facts.setAside` → session `set-aside`; 7. `parent !== null || subIssues > 0` → session `part-of-an-order` (texts in the test).
+5. `!labels.includes(SMALL)` → session `not-small`; 6. `facts.setAside` → session `set-aside`; 7. `parent !== null || subIssues > 0` → session `part-of-an-order` (texts in the test); 8. when `release` is not `null`, body longer than `limits(release.process).issue` → `body-too-long` (amendment 4: it needs no card). `verdict(facts, release)` = `early(facts, release) || late(facts, release)`.
 
-`late(facts, release)`: throws `TypeError('the facts hold no card: the reader stopped at an early mark')` when `facts.card === null`; `max = limits(release.process)`; then 8. body longer than `max.issue` → `body-too-long`; 9. the first of `facts.keyFiles` (in order) with `matchesAny(file, facts.card.screens)` → `screen-path`; 10. `facts.conventionChars > max.convention` → `conventions-too-long`; else `{ verdict: 'engine', route: 'small' }`. Session results are `{ verdict: 'session', reason, text }`. Export `{ verdict, REASONS, REASON_WORDS, SMALL, limits }`.
+`late(facts, release)`: throws `TypeError('the facts hold no card: the reader stopped at an early mark')` when `facts.card === null`; `max = limits(release.process)`; then 9. the first of `facts.keyFiles` (in order) with `matchesAny(file, facts.card.screens)` → `screen-path`; 10. `facts.conventionChars > max.convention` → `conventions-too-long`; else `{ verdict: 'engine', route: 'small' }`. Session results are `{ verdict: 'session', reason, text }`. Export `{ verdict, REASONS, REASON_WORDS, SMALL, limits }`.
 
 - [ ] **Step 4: Run it to see it pass**
 
@@ -502,7 +505,7 @@ Expected: PASS (admit unchanged in behavior; grant-reads and spawn-scan see the 
 
 **Interfaces:**
 - Consumes (lazily, through one memoised `lib()` in door.js): `GithubError`, `readClaim({ github, slug, number, host, machine, now })` (`./claim`); `buildGrant`, `issueLabelState`, `unreadableError` (`./admin-labels`); `issueEvents(github, slug, n)` (`./pulls`); `parseDependencies`, `partitionByOpenBodyBlockers` (`../issues/record-dependencies`); `parseCrossRepoDependencies`, `parseCrossRepoRef`, `GRAPHQL_INT_MAX` (`../issues/cross-repo-refs`); `bodyForeignBlockers` (`../issues/cross-repo-states`); `extractKeyFiles` (`../issues/grouping`); `parseFlatLines` (`../policy-schema`). At top level, besides Task 4's: `parseProjectCard`, `validateProjectCard` (`./shapes`), `conventionsFor` (`./paths`), `findSection` (`../markdown-blocks`, loads nothing).
-- Produces: `gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue, policy }) -> { facts, issue, grant, aside, card, cardSha7, conventions }` (`card` the parsed project card or `null`, `conventions` `[{ read, text }]`); `readDoorFacts(args) -> facts` (`gatherDoor(args).facts`); `DoorSetupError`; moved verbatim and exported: `keyFilesOf(issue)`, `blockers({ github, slug, issue })`, `readMain(github, slug, p)`, `CARD_PATH`, `POLICY_PATH`. admit.js re-exports `keyFilesOf`, `CARD_PATH`, `POLICY_PATH` (identities, not copies).
+- Produces: `gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue, policy, process }) -> { facts, issue, grant, aside, card, cardSha7, conventions }` (`card` the parsed project card or `null`, `conventions` `[{ read, text }]`); `readDoorFacts(args) -> facts` (`gatherDoor(args).facts`); `DoorSetupError`; moved verbatim and exported: `keyFilesOf(issue)`, `blockers({ github, slug, issue })`, `readMain(github, slug, p)`, `CARD_PATH`, `POLICY_PATH`. admit.js re-exports `keyFilesOf`, `CARD_PATH`, `POLICY_PATH` (identities, not copies).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -668,11 +671,11 @@ Expected: FAIL — `door.readDoorFacts is not a function` (and the load and re-e
 1. Move from admit.js into door.js, as top-level declarations: `CARD_PATH`, `POLICY_PATH`, `NATIVE_UNREADABLE`, `STATE_QUERY` and `foreignState` (with its comment), `localState`, `readMain`, `LIST_ITEM`, `SPAN`, `BOLD_FILE`, `BOLD_LABEL`, `barePath`, `keyFilesOf`, `blockers` (each with its comment). Each moved function gains exactly one first line that destructures what it used from module scope, e.g. `  const { GithubError, parseCrossRepoRef, GRAPHQL_INT_MAX } = lib();`, and is otherwise byte-identical. `lib()` returns one memoised flat object: `let loaded = null; function lib() { if (loaded === null) { const claim = require('./claim'); ... loaded = { GithubError: claim.GithubError, readClaim: claim.readClaim, ... }; } return loaded; }` with every name listed under Consumes.
 2. admit.js: delete those declarations; `const { limits, CARD_PATH, POLICY_PATH, readMain, keyFilesOf, blockers } = require('./door');`; drop requires it no longer uses (`record-dependencies`, `cross-repo-refs`, `cross-repo-states`, `grouping`, `markdown-blocks`); keep `keyFilesOf`, `CARD_PATH`, `POLICY_PATH` in `module.exports`. admit's flow is unchanged in this task.
 3. `class DoorSetupError extends Error { constructor(text) { super(text); this.name = 'DoorSetupError'; this.text = text; } }`
-4. `readSetting(github, slug)` (internal): `readMain(github, slug, POLICY_PATH)` in a try; a `NoCredentialError` (by `err.name`) is rethrown, any other `GithubError` gives `UNREAD`; `{ bad }` gives `UNREAD`; `file === null` gives `settingOf({}, false)`; `typeof file.text !== 'string'` gives `UNREAD`; else `settingOf(lib().parseFlatLines(file.text), false)`. `settingOf(flat, unread)`: `small = flat['engine-takes-small'] === 'on'`, `wider = small && flat['engine-takes-wider'] === 'on'`, returns `{ setting: { small, wider }, settingUnread: unread }`. `UNREAD = { setting: { small: false, wider: false }, settingUnread: true }` (return a fresh copy each time). A handed `policy` object goes through `settingOf(policy, false)`.
+4. `readSetting(github, slug)` (internal): `readMain(github, slug, POLICY_PATH)` in a try; a `GithubError` or a `NoCredentialError` (by `err.name`) gives `UNREAD` (amendment 6), anything else is rethrown; `{ bad }` gives `UNREAD`; `file === null` gives `settingOf({}, false)`; `typeof file.text !== 'string'` gives `UNREAD`; else `settingOf(lib().parseFlatLines(file.text), false)`. `settingOf(flat, unread)`: `small = flat['engine-takes-small'] === 'on'`, `wider = small && flat['engine-takes-wider'] === 'on'`, returns `{ setting: { small, wider }, settingUnread: unread }`. `UNREAD = { setting: { small: false, wider: false }, settingUnread: true }` (return a fresh copy each time). A handed `policy` object goes through `settingOf(policy, false)`.
 5. `gatherDoor` — the two-stage read (the non-obvious part):
 
 ```js
-function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy }) {
+function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc }) {
   const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, unreadableError } = lib();
   const where = `${slug}#${number}`;
   const issue = given || github.issue(slug, number); // a GithubError (a 404 included) propagates
@@ -694,7 +697,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     ...(policy === undefined ? readSetting(github, slug) : settingOf(policy, false)),
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [] };
-  if (early(facts) !== null) return out; // decided before the card: nothing of the repository is read for it
+  if (early(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it (amendment 4)
   // the card stage: admit's reads and setup texts, unchanged; a fault is the repository's (DoorSetupError)
   ...
   return out;
@@ -804,6 +807,16 @@ test('the plan carries wider from the setting line read at the head of main', ()
   assert.strictEqual(run(w, { policy: undefined }).plan.wider, true);
 });
 
+test('an oversized body in a repository with no card is refused body-too-long: the length needs no card', () => {
+  const w = withIssue(world(), { body: 'x'.repeat(MATERIAL.issue + 1) });
+  w.files.delete('.claude-tweaks/project-card.yml');
+  assert.deepStrictEqual(refusedOf(run(w)), [false, 'body-too-long']);
+});
+
+test('a screen-path item in a repository whose tests.affected is unusable waits on setup, as today (AC10)', () => {
+  // Build the world so the key files match the card's screens and the card's tests.affected is one of the values admit's AFFECTED setup wait refuses today; assert [run(w).ok, run(w).waiting] deep-equals [false, 'setup'].
+});
+
 test('a set-aside item in a repository with no card is refused set-aside: a card fault waits only for an item past the early marks', () => {
   const w = world({ events: [asideEvent(20, 'labeled', 'build-admin', '2026-12-04T09:00:00Z')] });
   w.files.delete('.claude-tweaks/project-card.yml');
@@ -824,10 +837,10 @@ Expected: FAIL after Step 1 — `failing-base` is `not-small` today, the claim c
 - [ ] **Step 3: Implement**
 
 In `admit()` keep the issue read, `gone` (404, closed) and the Engine settings check as they are; replace everything from the `not-small` check through the `validateProjectCard` setup wait (the label, grant, set-aside, order, blocker, length, claim and card reads) with items 1-3, keep the code from the three `tests.*` setup waits through the policy and models read (item 4), and delete the screen and convention code that follows it:
-1. `let door; try { door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy }); } catch (err) { if (err instanceof DoorSetupError) return setup(err.text); throw err; }` (`setup` moves up, unchanged: `(text) => wait('setup', `${slug}: ${text}`)`).
+1. `let door; try { door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc }); } catch (err) { if (err instanceof DoorSetupError) return setup(err.text); throw err; }` (`setup` moves up, unchanged: `(text) => wait('setup', `${slug}: ${text}`)`).
 2. `if (say) { noticeNotCounted(say, number, LABELS.AUTO_BUILD, door.grant, noticed); noticeNotCounted(say, number, LABELS.SET_ASIDE, door.aside, noticed); }`
-3. `const v = verdict(door.facts, { process: proc });` `claimed` → `refusal(ctx, 'claimed', v.text)`; `not-in-line` → `refusal(ctx, door.facts.issue.labels.includes(LABELS.READY) ? 'not-granted' : 'not-ready', v.text)` (a closed issue never gets here); `waits` and `session` → `refusal(ctx, v.reason, v.text)`.
-4. The engine's own checks follow, unchanged in order and text, reading `card = door.card`: the three `AFFECTED` setup waits, the policy and models read, `siblings`, queued, questions, allowance. The plan takes `card: door.cardSha7`, `projectCard: door.card`, `keyFiles: door.facts.keyFiles`, `conventions: door.conventions`, and ends `mode: ..., wider: door.facts.setting.wider`.
+3. `const v = verdict(door.facts, { process: proc });` `claimed` → `refusal(ctx, 'claimed', v.text)`; `not-in-line` → `refusal(ctx, door.facts.issue.labels.includes(LABELS.READY) ? 'not-granted' : 'not-ready', v.text)` (a closed issue never gets here); `waits` and `session` → `refusal(ctx, v.reason, v.text)`, except a `session` verdict with reason `screen-path` or `conventions-too-long`: hold it (`const late = v`) and refuse it after item 4's `tests.*` setup waits and policy and models read, at the place screen-path and conventions-too-long hold in today's admit (amendment 5), so a repository setup fault there still waits on `setup` first.
+4. The engine's own checks follow, unchanged in order and text, reading `card = door.card`: the three `AFFECTED` setup waits, the policy and models read, then the held `late` refusal from item 3 when there is one, then `siblings`, queued, questions, allowance (keep today's relative place of screen-path and conventions-too-long against `siblings`). The plan takes `card: door.cardSha7`, `projectCard: door.card`, `keyFiles: door.facts.keyFiles`, `conventions: door.conventions`, and ends `mode: ..., wider: door.facts.setting.wider`.
 5. Delete what moved: the label, set-aside, order, blocker, length, claim, card, screen and convention code and the `limits` import; drop now-unused requires (`readClaim`, `buildGrant`, `issueLabelState`, `unreadableError`, `pulls`, `parseProjectCard`, `validateProjectCard`, `conventionsFor`, `matchesAny`, `TIERS`, `SMALL` if unused). Rewrite the header's "Order" bullet to: gone, engine-settings, the door's verdict (its reading order lives in door.js), the card's `tests.*` setup waits, then queued, questions, allowance; point the "Blockers" and "Limits" bullets at door.js.
 
 - [ ] **Step 4: Run the suites and record the risk proofs**
@@ -848,6 +861,7 @@ Proof(public-contract): REFUSED_REASONS only gains 'failing-base' at its end (sh
 ### Task 7: `engine status` — the "not with the engine" block and `--not-taken`
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: plugin/bin/lib/engine/status.js
@@ -980,7 +994,7 @@ The spec's second ASSUMPTION: "reading the counted grant and `set-aside` needs t
 
 status.js:
 1. Requires: `const door = require('./door');`, `const { LABELS } = require('../issues/record-vocabulary');`, `const { resolveValue } = require('../policy-schema');` and `const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap`. `USAGE_STATUS = 'usage: engine status [--not-taken]'`.
-2. `doorRows`: `const id = lock.readMachineId(dir);` then per repository, with a fresh `permissions` Map, in a try: for each issue of `issues.listOpenIssues(github, repo, { labels: [LABELS.READY, LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues`, `v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now }), { process: proc })`, and push `{ number: issue.number, reason: v.reason }` when `v.verdict === 'session'`; return `{ repo, items }`. The catch returns `{ repo, error: collapse(err.message, 200) }` only for an `err.name` of `GithubError`, `NoCredentialError` or `DoorSetupError`, and rethrows anything else.
+2. `doorRows`: `const id = lock.readMachineId(dir);` then per repository, with a fresh `permissions` Map, in a try: for each issue of `issues.listOpenIssues(github, repo, { labels: [LABELS.READY, LABELS.AUTO_BUILD], limit: FETCH_LIMIT }).issues`, `v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc })`, and push `{ number: issue.number, reason: v.reason }` when `v.verdict === 'session'`; return `{ repo, items }`. The catch returns `{ repo, error: collapse(err.message, 200) }` only for an `err.name` of `GithubError`, `NoCredentialError` or `DoorSetupError`, and rethrows anything else.
 3. `doorCountLines(items, words = door.REASON_WORDS)` — the wrapping rule (non-obvious):
 
 ```js
@@ -1023,7 +1037,7 @@ Expected: PASS.
 
 ### Task 8: The stale-location sweep and the whole-branch checks
 
-**Role:** transcription
+**Role:** integration
 
 **Files:**
 - Modify: docs/plugin-structure.md
