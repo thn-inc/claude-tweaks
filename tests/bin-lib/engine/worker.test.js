@@ -2398,12 +2398,22 @@ test('runPlainTestCommand: TMPDIR is private under outDir and HOME is its child'
 
 test('runPlainTestCommand: no forge credential reaches the child', POSIX, async () => {
   const r = await plainRun('env', { env: { GH_TOKEN: 'x', GITHUB_TOKEN: 'y' } }).run();
+  assert.equal(r.outcome, 'passed');
+  assert.match(r.output, /TMPDIR=/);
   assert.doesNotMatch(r.output, /GH_TOKEN|GITHUB_TOKEN/);
+});
+
+test('runPlainTestCommand: needs no program directory or toolchain read root, which only a profile uses', POSIX, async () => {
+  const p = plainRun('printf hi');
+  p.opts.env.PATH = p.opts.workingCopy;
+  const r = await p.run();
+  assert.equal(r.outcome, 'passed');
+  assert.match(r.output, /hi/);
 });
 
 test('runPlainTestCommand: an aborted signal is interrupted engine-restart', POSIX, async () => {
   const ac = new AbortController();
-  const p = plainRun('sleep 5', { signal: ac.signal });
+  const p = plainRun('sleep 30', { signal: ac.signal });
   const done = p.run();
   setTimeout(() => ac.abort('engine-restart'), 300);
   const r = await done;

@@ -33,8 +33,8 @@
 //
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
-// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps and
-// SANDBOX_EXEC, /bin/sh by absolute path; `bin` with workerEnv's environment, /bin/ps with a pinned locale and zone alone,
+// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps,
+// SANDBOX_EXEC and /bin/sh, by absolute path; `bin` with workerEnv's environment, /bin/ps with a pinned locale and zone alone,
 // SANDBOX_EXEC and /bin/sh with testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working
 // copy and out of it again; a caller's read path outside the working copy that is a link leading through the working
 // copy and out again; an `outDir`, PATH entry or `bin` under the CLI's own scratch root in /tmp (the CLI's sandbox
@@ -863,9 +863,13 @@ async function runSandboxed(args, own) {
   // The header line of a cut must fit.
   if (commandOutput < MIN_OUTPUT) throw new RangeError(`commandOutput must be at least ${MIN_OUTPUT}, got ${commandOutput}`);
   if (silence !== undefined) assertCount(silence, 'silence', Math.floor(MAX_TIMER_MS / 1000));
-  const programs = programsFor({ workingCopy, env }, checked);
-  const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
-  const readPaths = [...new Set([...checked.readPaths, ...roots, ...(args.extraReadPaths ?? [])])];
+  // The read paths are the profile's alone: a launch with no profile (`launchFor`) has none, and no refusal of theirs.
+  let readPaths = [];
+  if (!args.launchFor) {
+    const programs = programsFor({ workingCopy, env }, checked);
+    const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
+    readPaths = [...new Set([...checked.readPaths, ...roots, ...(args.extraReadPaths ?? [])])];
+  }
 
   // Every refusal that depends on the directory's name comes before anything is written. The names are fresh and
   // random; the sibling it is taken away to must lie outside every path the profile makes writable.
@@ -924,19 +928,22 @@ async function runSandboxed(args, own) {
     const startUp = tailKeeper(STDERR_KEPT);
     const keeper = tailKeeper(commandOutput);
     const collector = guardedCollector(commandOutput);
-    let run = probe ? await runLine(NOTHING, startUp) : await runLine(command, keeper, collector);
-    if (!probe) {
-      // no start-up run: the command's own run is the one result
-    } else if (run.cause === null && run.code === 0) {
-      const { notes } = run;
+    let run;
+    if (probe) {
+      run = await runLine(NOTHING, startUp);
+      if (run.cause === null && run.code === 0) {
+        const { notes } = run;
+        run = await runLine(command, keeper, collector);
+        // That run is over: what matters now is whether the command's own process was recorded.
+        run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
+      } else if (run.cause === null) {
+        const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
+        const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
+        const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
+        run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
+      }
+    } else {
       run = await runLine(command, keeper, collector);
-      // That run is over: what matters now is whether the command's own process was recorded.
-      run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
-    } else if (run.cause === null) {
-      const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
-      const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
-      const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
-      run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
     }
     const { cut, text, total } = keeper.result();
     // The keeper's `[cut: …]` header is never reached: the composed tail is always shorter than the kept text. `?? text` is
