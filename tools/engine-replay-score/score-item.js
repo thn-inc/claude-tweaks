@@ -1,22 +1,25 @@
 'use strict';
 // Scores one replay item. In a throwaway clone of this checkout that holds the item's base commit and its history and
 // nothing later (no remote, no other ref: the item's merged answer is not in it), at that commit, it runs the engine's own
-// Build worker step and the convention check after it (with its trip back to Build), then the project card's
-// affected-test step on a local commit of what Build left (nothing is
-// pushed), then the Review worker step, and returns one scoring line or a not-run reason. A Build whose workers ended
-// with no change is a measurement, not a failure: its line has testsFirstTime false, no files, Build's tokens, findings
-// null (no Review of an empty diff) and `held`. A not-run reason is for what the harness could not run; every failure, a
-// throw included, is one, and later steps do not run. Every string returned passes `scrub`, so no local path leaves here.
+// Build worker step and the convention check after it, then the project card's affected-test step on a local commit of
+// what Build left (nothing is pushed), then the Review worker step, with the engine's trips back to Build between them (a
+// convention not read, failing tests, an open finding; one counter, up to the process's `roundTrips`), and returns one
+// scoring line or a not-run reason. The line ends with the route, the harness's verdict (passOf) and what it judged:
+// `ceilings`, `trips` and `testsLastTime`. A Build whose workers ended with no change is a measurement, not a failure:
+// its line has no files, Build's tokens, no Review of an empty diff, and `held`. A not-run reason is for what the
+// harness could not run; every failure, a throw included, is one, and later steps do not run. Every string returned
+// passes `scrub`, so no local path leaves here.
 //
-// The harness's own git calls (the clone, the checkout, the local commit) go through execFileSync with an environment
+// The harness's own git calls (the clone, the checkout, the local commit) go through harness-git.js's runner, in an environment
 // stripped of GIT_* and of the GitHub tokens, hooks and templates off, as tools/engine-measure.js does; the engine's own
 // calls go through its modules.
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { git, firstLine, cleanEnv, ID_ENV } = require('./harness-git');
 const build = require('../../plugin/bin/lib/engine/build');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const review = require('../../plugin/bin/lib/engine/review');
+const baseTest = require('../../plugin/bin/lib/engine/base-test');
 const findings = require('../../plugin/bin/lib/engine/findings');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
@@ -26,10 +29,14 @@ const { parseProjectCard, workerSteps, TOKEN_KINDS } = require('../../plugin/bin
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
+const { layOver } = require('./merged-tests');
+const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
+const { engineVersion } = require('../../plugin/bin/lib/engine/files');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
-const IDENTITY = { name: 'replay', email: 'replay@localhost' };
+// The hold past the process's `roundTrips`, as tripBack words it.
+const thirdTrip = (reason) => `a third trip back to build would be needed (${reason})`;
 
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
 // with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
@@ -57,24 +64,6 @@ function scrubDeep(value, scrub) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubDeep(v, scrub)]));
   }
   return value;
-}
-
-// The environment every git call of the harness runs in, and the one the engine's workspace calls get.
-function cleanEnv() {
-  return Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && k !== 'GH_TOKEN' && k !== 'GITHUB_TOKEN'));
-}
-
-function git(args, extraEnv = {}) {
-  return execFileSync('git', ['-c', 'core.hooksPath=', '-c', 'init.templateDir=', ...args], {
-    env: { ...cleanEnv(), ...extraEnv }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-}
-
-// The first line of what a failure says: git's own stderr when there is one, else the error's message.
-function firstLine(err) {
-  const stderr = err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
-  const text = stderr || (err && (err.message || err.code)) || String(err);
-  return String(text).split('\n')[0];
 }
 
 class NotRun extends Error {}
@@ -121,13 +110,15 @@ function sumTokens(...blocks) {
 // that is not whole (the tree cannot be read), stays not run: the harness could not run the item.
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
-// -> { built, tree, blocks, held?, empty? }: the passing or held try, the tree it left, and every try's worker block.
+// -> { built, tree, blocks, ceilings, held?, empty? }: the passing or held try, the tree it left, every try's worker
+// block, and how many of its tries ended at a ceiling (the last included).
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {} }) {
   const ends = [];
   const blocks = [];
   let start = from || { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start, until a try is continued
   let why = null;
   let last = null;
+  const ceilingsOf = () => ends.filter((e) => e.outcome === 'ceiling').length;
   // build.builtTree, a throw being the stage's not-run reason
   const stage = () => {
     try { return build.builtTree({ ctx: { github, workDir, base }, workerStreams: streams }); } catch (err) {
@@ -138,8 +129,8 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
   const heldOr = ({ held, empty, notRun }) => {
     const tree = stage();
     if (tree.incompleteStream) stop(notRun);
-    if (tree.noChange) return { built: last, tree, blocks, held: empty, empty: true };
-    return { built: last, tree, blocks, held };
+    if (tree.noChange) return { built: last, tree, blocks, ceilings: ceilingsOf(), held: empty, empty: true };
+    return { built: last, tree, blocks, ceilings: ceilingsOf(), held };
   };
   await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
   const installed = await step('Build', () => testStep.installStep({
@@ -181,15 +172,15 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       if (built.outputFile) streams.push(built.outputFile);
       last = built;
       const end = judgeTry.buildEnd(built, stage);
-      if (end.passed) return { built, tree: end.built, blocks };
+      if (end.passed) return { built, tree: end.built, blocks, ceilings: ceilingsOf() };
       const { entry } = end;
+      ends.push(entry);
       if (entry.card === 'gap') {
         const question = entry.question || 'see its card';
         return heldOr({ held: `a gap card: ${question}`, empty: `a gap card: ${question} (no change)`, notRun: `the Build worker met a gap it cannot settle: ${question}` });
       }
       if (end.built) why = end.built.incompleteStream ? 'a done card and an incomplete stream' : 'a done card and no change';
       else why = entry.card && entry.card !== 'none' ? `a ${entry.card} card` : `${entry.outcome}${entry.reason ? ` (${entry.reason})` : ''}`;
-      ends.push(entry);
       if (judgeTry.continueEnd(entry, built, { workDir, ends: ends.length, tries: stepTries })) {
         start = await step('Build', () => {
           const stuck = build.removeCardFile(workDir);
@@ -218,31 +209,37 @@ function startFrom({ itemDir, workDir, github, start, now }) {
 // document neither read nor handed sends the item back to Build (a convention-not-read trip): the next visit is handed the
 // documents (build.tripConventions; today's text, as the first visit's material is), starts from the judged tree and the
 // last worker's card, and has its tries afresh. A trip past the process's `roundTrips` is where the engine would hold the
-// item: the judged tree is scored, with `held` naming why. The harness takes no other trip back, so only these count.
-// -> buildTries' result over every visit: the last visit's pass or hold, and every try's worker block.
-async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, signal, proc, projectCard, root, deps }) {
+// item: the judged tree is scored, with `held` naming why. `trips` is the item's count so far, which the trips back
+// after Test and Review (score) share; `start` the visit's recorded start; `streams` the item's worker streams so far.
+// -> buildTries' result over every visit: the last visit's pass or hold, every try's worker block, the ceilings of every
+// visit, the trip count and the material the last visit was handed.
+async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, start: from = null, trips: tripsSoFar, streams, signal, proc, projectCard, root, deps }) {
   const implement = workerSteps(proc).get('build.implement');
   const read = (rel) => {
     try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
   };
-  const streams = [];
   const blocks = [];
   let material = first;
-  let start = null;
-  for (let trips = 0; ; trips += 1) {
+  let start = from;
+  let trips = tripsSoFar;
+  let ceilings = 0;
+  for (;;) {
     const visit = await buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries: implement.tries, start, streams, deps });
     blocks.push(...visit.blocks);
-    if (visit.held) return { ...visit, blocks };
+    ceilings += visit.ceilings;
+    const out = (v) => ({ ...v, blocks, ceilings, trips, material });
+    if (visit.held) return out(visit);
     const chk = await step('stage', () => build.afterBuild({ ctx: { github, workDir, base, projectCard, material }, workerStreams: streams }),
       (msg) => `the worker's tree could not be staged: ${msg}`);
     if (chk.incompleteStream || chk.noChange) stop("the checks after Build found the worker's stream cut short or no change");
-    if (chk.missingConventions.length === 0) return { built: visit.built, tree: chk, blocks };
+    if (chk.missingConventions.length === 0) return out({ built: visit.built, tree: chk });
     // the documents first, then the round-trip limit, as conventionTrip asks before tripBack: a document the engine cannot
     // hand over is its setup fault (here a not-run reason) whether or not a trip is left
     const got = await step('Build', () => build.tripConventions({ material, missing: chk.missingConventions, read, limit: implement.material.convention }));
     if (got.absent !== undefined) stop(`the convention document ${got.absent} is not in this checkout`);
     if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
-    if (trips >= proc.roundTrips) return { built: visit.built, tree: chk, blocks, held: 'a third trip back to build would be needed (convention-not-read)' };
+    if (trips >= proc.roundTrips) return out({ built: visit.built, tree: chk, held: thirdTrip('convention-not-read') });
+    trips += 1;
     material = { ...material, convention: got.docs };
     start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
   }
@@ -251,8 +248,9 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
 // The Review step as the engine runs it (run-item's reviewPhase; each try judged by judge-try.js, as judgeReview judges
 // it): up to the step's `tries`, an invalid
 // reply, a dead worker or a silence uses a try and the next starts fresh, a ceiling's next try is handed the earlier
-// try's account, and a fault or a stop is never tried again. -> { reply, name, blocks }: every try's worker block.
-async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLimit }) {
+// try's account, and a fault or a stop is never tried again. Each try is handed `given` (the diff, and the open findings
+// when there are any) and the open findings' `openIds`. -> { reply, name, blocks }: every try's worker block.
+async function reviewTries({ reviewCtx, material: given, openIds, workDir, signal, stepTries, overLimit }) {
   const ends = [];
   const blocks = [];
   let why = null;
@@ -260,10 +258,10 @@ async function reviewTries({ reviewCtx, diff, workDir, signal, stepTries, overLi
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
     if (verdict.kind === 'fault') stop('the Review worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') stop(`the Review worker gave no usable reply in ${ends.length} tries (${why})`);
-    const material = { diff };
+    const material = { ...given };
     const earlier = ends[ends.length - 1];
     if (verdict.continued && earlier.account) material['earlier-try'] = earlier.account;
-    const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, signal }));
+    const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, openIds, signal }));
     if (read.refused) stop(overLimit);
     const early = judgeTry.launchEnd(read);
     if (early && early.fault !== undefined) stop(`the Review worker gave no usable reply (${early.fault})`);
@@ -285,7 +283,7 @@ function silencesInARow(ends) {
   return k;
 }
 
-async function score({ item, root, scratch, proc, card, models, deps, signal }) {
+async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null, scrub = (t) => String(t) }) {
   const n = item.name;
   const number = Number(n);
   const itemDir = path.join(scratch, 'items', `replay-${n}`);
@@ -325,7 +323,7 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     // `commit` is the base, as the engine's own checkpoint holds it once schedule · workspace is done: the checkpoint's
     // validator takes a string only, never null.
     checkpoint.writeCheckpoint(itemDir, {
-      v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route: 'small', card: 'replay', branch: `item/${n}-1`,
+      v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route, card: 'replay', branch: `item/${n}-1`,
       models: { implement: as(models.implement), read: as(models.read) }, commit: base, pushed: false,
       last: { station: 'schedule', step: 'workspace', try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null,
       base, starts: 0, startCard: null,
@@ -341,54 +339,145 @@ async function score({ item, root, scratch, proc, card, models, deps, signal }) 
     account: 'replay', model: models.implement.model, effort: models.implement.effort, github, projectCard,
     launchWorker: deps.launchWorker, now: deps.now,
   };
-  // 4-5. Build, its checks (a convention-not-read trip back), and the tree it left
-  const { built, tree, blocks: buildBlocks, held, empty } = await buildVisits({ ctx, itemDir, workDir, github, base, material, signal, proc, projectCard, root, deps });
-  // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
-  if (empty) {
-    return { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: sumTokens(...buildBlocks), findings: null, held };
+  // 4-7. Build and its checks, a local commit of the tree it left, the affected tests on it, and Review of the diff, visit
+  // by visit, with the trips back in the engine's order and on its one counter: run-item's testPhase sends failing tests
+  // back with their output (`failing-output`), and routePhase an open finding after Review (`finding`, findingMaterial),
+  // each through tripBack, which holds the item instead past `roundTrips` (a third trip back); Review is handed the open
+  // findings and their ids as reviewPhase hands them, and the open findings over the limit a worker can be handed hold the
+  // item (findingsOver) before Review and again after its pass. A failing Test is first run on the base, as testPhase does
+  // through baseTest.compareWithBase: a green base takes the tests-failed trip, a red one holds the item with no trip (the
+  // failure is the setup's), and a base run that was stopped or could not run is not run. A held Build, or a trip past the
+  // limit, is still tested and reviewed once on the tree it left, and goes no further.
+  const reviewStep = review.readStep(proc);
+  const overLimit = 'the diff is over the review material limit';
+  const findingsOver = (size) => `the open findings are ${size} characters; the limit a worker can be handed is ${reviewStep.material.finding}`;
+  const streams = [];
+  const buildBlocks = [];
+  const reviewBlocks = [];
+  let handed = material;
+  let start = null;
+  let trips = 0;
+  let ceilings = 0;
+  let doc = null;
+  let testsFirstTime = null;
+  let testsLastTime = false;
+  let held;
+  let changed = [];
+  let final = null; // the last local commit and its tree, where the merged change's tests are laid over
+  for (;;) {
+    const visit = await buildVisits({ ctx, itemDir, workDir, github, base, material: handed, start, trips, streams, signal, proc, projectCard, root, deps });
+    buildBlocks.push(...visit.blocks);
+    ceilings += visit.ceilings;
+    ({ trips, held } = visit);
+    handed = visit.material;
+    // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
+    if (visit.empty) { changed = []; break; }
+    const { built, tree } = visit;
+    changed = tree.changed;
+    // tripBack: a trip within the limit hands the next visit `more` and starts it from the tested tree and the last
+    // worker's card; past the limit it holds the item
+    const tripBack = (reason, more) => {
+      if (trips < proc.roundTrips) {
+        trips += 1;
+        handed = { ...handed, ...more };
+        start = { tree: tree.tree, card: checkpoint.readCard(itemDir) };
+        return true;
+      }
+      held = thirdTrip(reason);
+      return false;
+    };
+
+    // a local commit of that tree, then the affected tests on it
+    const commit = await step('commit', () => {
+      const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', tree.tree, '-p', base, '-m', `replay ${n}`], ID_ENV);
+      git(['-C', workDir, 'update-ref', 'HEAD', made]);
+      return made;
+    }, (msg) => `the local commit failed: ${msg}`);
+    final = { commit, tree: tree.tree };
+    const testCtx = { github, workDir, itemDir, outDir: itemDir, proc, projectCard };
+    const tested = await step('Test', () => testStep.runTest({
+      ctx: testCtx, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
+      runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
+    }));
+    if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
+    if (tested.outcome === 'interrupted') stop(`the test command was stopped (${tested.reason})`);
+    const passed = tested.outcome === 'passed';
+    if (testsFirstTime === null) testsFirstTime = passed;
+    testsLastTime = passed;
+    if (!passed && !held) {
+      // testPhase's base comparison, by the engine's own compareWithBase. The harness has no branch to put the copy back
+      // from, so the copy's commit is the base (ensureCopy finds HEAD where the base run left it and only the tree is put
+      // back), and HEAD goes back to the local commit after.
+      const c = await step('Test', async () => {
+        const s = { github, workDir, slug: 'replay', dir: scratch, itemDir, signal, now: deps.now, say: () => {}, sayScrub: (t) => String(t), scrub: (t) => String(t) };
+        const got = await baseTest.compareWithBase(s, { commit: base, base }, {
+          tree: tree.tree, command: baseTest.baselineCommand(projectCard), version: engineVersion(), testCtx,
+          runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
+        });
+        git(['-C', workDir, 'update-ref', 'HEAD', commit]);
+        return got;
+      });
+      // testPhase's order: a stopped run first, then a setup fault (a moved tree in the engine's words), then green or red
+      const stoppedBy = () => (signal.reason === 'pause' ? 'pause' : 'engine-restart');
+      if (c.verdict === 'interrupted') stop(`the test command on the base was stopped (${c.reason})`);
+      if (c.verdict === 'setup' && signal && signal.aborted) stop(`the test command on the base was stopped (${stoppedBy()})`);
+      if (c.verdict === 'setup') stop(`the test command could not run on the base: ${c.treeMoved ? 'HEAD or the index moved while the test command ran on the base' : c.detail}`);
+      if (c.verdict === 'green') { if (tripBack('tests-failed', { 'failing-output': tested.output })) continue; }
+      else held = `the base ${base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+    }
+
+    // Review of the diff, handed the open findings. The size check before it mirrors reviewPhase's own check before the
+    // launch; doc changes only in mergePass, after which routePhase's check below asks the same, so it is a guard only.
+    if (findings.openSize(doc) > reviewStep.material.finding) { held = held || findingsOver(findings.openSize(doc)); break; }
+    const diff = await step('Review', () => {
+      let text;
+      try { text = workspace.diffText({ github, workDir, base, commit }); } catch (err) {
+        if (!(err instanceof workspace.WorkspaceError)) throw err;
+        if (err.code === 'too-large') stop(overLimit);
+        stop(`git diff failed: ${firstLine(err).replace(/^git diff failed: /, '')}`);
+      }
+      if (text.length > reviewStep.material.diff) stop(overLimit);
+      return text;
+    });
+    const open = findings.openFindings(doc);
+    const given = open.length ? { diff, finding: findings.findingMaterial(doc) } : { diff };
+    const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built.card && built.card.text ? built.card.text : null };
+    const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit });
+    reviewBlocks.push(...read.blocks);
+    const prev = doc;
+    doc = await step('Review', () => findings.mergePass(prev, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
+    if (findings.openFindings(doc).length > 0 && !held) {
+      const size = findings.openSize(doc);
+      if (size > reviewStep.material.finding) { held = findingsOver(size); break; }
+      if (tripBack('finding', { finding: findings.findingMaterial(doc) })) continue;
+    }
+    break;
   }
 
-  // 6. a local commit of that tree, then the affected tests on it
-  const commit = await step('commit', () => {
-    const id = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
-    const made = git(['-C', workDir, '-c', 'commit.gpgsign=false', 'commit-tree', tree.tree, '-p', base, '-m', `replay ${n}`], id);
-    git(['-C', workDir, 'update-ref', 'HEAD', made]);
-    return made;
-  }, (msg) => `the local commit failed: ${msg}`);
-  const tested = await step('Test', () => testStep.runTest({
-    ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
-    runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
-  }));
-  if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
-  if (tested.outcome === 'interrupted') stop(`the test command was stopped (${tested.reason})`);
-  const testsFirstTime = tested.outcome === 'passed';
-
-  // 7. Review of the diff
-  const overLimit = 'the diff is over the review material limit';
-  const diff = await step('Review', () => {
-    let text;
-    try { text = workspace.diffText({ github, workDir, base, commit }); } catch (err) {
-      if (!(err instanceof workspace.WorkspaceError)) throw err;
-      if (err.code === 'too-large') stop(overLimit);
-      stop(`git diff failed: ${firstLine(err).replace(/^git diff failed: /, '')}`);
-    }
-    if (text.length > review.readStep(proc).material.diff) stop(overLimit);
-    return text;
-  });
-  const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built.card && built.card.text ? built.card.text : null };
-  const read = await reviewTries({ reviewCtx, diff, workDir, signal, stepTries: review.readStep(proc).tries, overLimit });
-  const found = await step('Review', () => findings.mergePass(null, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
-
-  // 8. the line
-  const changed = tree.changed;
-  return {
-    item: n, testsFirstTime, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
-    tokens: sumTokens(...buildBlocks, ...read.blocks), findings: found, ...(held ? { held } : {}),
+  // 8. the line, then the harness's verdict on it
+  const line = {
+    item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
+    tokens: sumTokens(...buildBlocks, ...reviewBlocks), findings: doc, ...(held ? { held } : {}),
   };
+  const judged = { ceilings, trips, testsLastTime };
+  // points: Build's tokens under the implement model's family, Review's under the read model's (summed when the same)
+  const tokensByKey = {};
+  for (const [blocks, m] of [[buildBlocks, models.implement.model], [reviewBlocks, models.read.model]]) {
+    const key = familyOf(m) || m;
+    const t = sumTokens(...blocks);
+    const into = tokensByKey[key] || (tokensByKey[key] = Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])));
+    for (const k of TOKEN_KINDS) into[k] += t[k];
+  }
+  const points = weights ? pointsOf(tokensByKey, weights) : null;
+  // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
+  const mergedTests = final === null ? 'not laid over: Build left no change'
+    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
+  const { pass, failed } = passOf({ ...line, ...judged });
+  return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests, points };
 }
 
 // -> { line } | { notRun }. Never throws.
-async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps = {}, signal }) {
+async function scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', deps = {}, signal, weights = null }) {
   const seams = {
     launchWorker: deps.launchWorker || worker.launchWorker,
     runTestCommand: deps.runTestCommand || worker.runTestCommand,
@@ -397,7 +486,7 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps 
     now: deps.now || (() => new Date()),
   };
   try {
-    const line = await score({ item, root, scratch, proc, card, models, deps: seams, signal });
+    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, scrub });
     return { line: scrubDeep(line, scrub) };
   } catch (err) {
     const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;
@@ -405,4 +494,28 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, deps 
   }
 }
 
-module.exports = { scrubOf, scrubDeep, scoreItem };
+// The harness's pass rule, one closed rule over the printed line: the first failing condition of five, in this order, is
+// named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
+// `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
+// one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
+// `testsLastTime` is true only when the last Test step passed (false when none ran).
+function passOf(line) {
+  if (line.held) return { pass: false, failed: `held: ${line.held}` };
+  if (line.givenBack) return { pass: false, failed: 'given back' };
+  if (line.ceilings > 0) return { pass: false, failed: 'a visit ended at the ceiling' };
+  if (line.testsLastTime !== true) return { pass: false, failed: 'the Test step failed' };
+  if (line.findings && findings.openFindings(line.findings).length > 0) return { pass: false, failed: 'a finding left as is' };
+  return { pass: true };
+}
+
+// The stations of a route the harness replays. Only the keys are read (unreplayable); each value only names, for the
+// reader, the harness step that takes the station ('end': nothing to replay, the harness stops there), and nothing
+// dispatches on them. A route with a station not named here is refused by the CLI, not scored half.
+const STATIONS = Object.freeze({ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' });
+
+// The first station of `stations` that the harness cannot replay, or null.
+function unreplayable(stations) {
+  return stations.find((s) => !Object.prototype.hasOwnProperty.call(STATIONS, s)) ?? null;
+}
+
+module.exports = { scrubOf, scrubDeep, scoreItem, passOf, STATIONS, unreplayable };
