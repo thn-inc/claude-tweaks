@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/pause.js
   - plugin/bin/lib/engine/self-pause.js
   - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/loop-setup.js
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/admin-labels.js
@@ -27,7 +28,7 @@ files:
 
 ### 1. Read what the engine holds
 - **URL:** `engine status`
-- **Action:** type it. A header line (`engine {version} · running since {HH:MM}[, silent since {HH:MM}] | not running · account {name} · room above your reserve: ...`) is followed by the GitHub identity (`github: {login} · token from the hub · {owner/name} good for {N} min`, one line per repository when several are on the list, `no token: {why}` for one with none, or `github: {login} · fixed token from the keychain`), then by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine[, silent since {HH:MM}] · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`.
+- **Action:** type it. A header line (`engine {version} · running since {HH:MM}[, silent since {HH:MM}] | not running · account {name} · room above your reserve: ...`) is followed by the GitHub identity (`github: {login} · token from the hub · {owner/name} good for {N} min`, one line per repository when several are on the list, `no token: {why}` for one with none, or `github: {login} · fixed token from the keychain`), then by the quiet floor: every reason nothing new starts, one per line (`paused by you since ...`, `setup: ...`, `switched off in {owner/name}: nothing new is taken`, `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)`, `not admitting in {owner/name}: {k} questions wait for you`, `no engine is running on this machine[, silent since {HH:MM}] · 1 answer waits on #N ...`), or `setup: complete` when there is none. Four sections follow: `working`, `waiting for tokens`, `waiting for you · answer in a comment on the issue, as its first line`, and `claimed by the engine, with no checkpoint on this machine`. Then, for each repository on the engine's list that has a token, a block `not with the engine · {owner/name}` whose first line counts the open `ready` + `auto:build` items the door gives to the session lane, by reason (`the session lane's, by the door's reason   a screen path 14 · too long 3 · …`, or `none`), ending `list them: engine status --not-taken`. `engine status --not-taken` lists those items one per line, `  {owner/name} #{n}   {reason words}`.
 - **Should feel:** like reading a ward board. Each item sits under exactly one heading, and the floor says why nothing starts before the maintainer has to ask.
 - **Should understand:**
   - A repository with no token also gets its `setup: ...` line, and no GitHub read is made for it. With neither the hub chosen nor a keychain item, `status` prints the first screen (`engine: no GitHub identity on this machine ...`) and exits 1.
@@ -35,11 +36,13 @@ files:
   - `status` never starts, stops, writes or creates anything. It works with no engine running and before the machine was ever set up.
   - A claim it cannot read is listed with the error and the command exits 1, so the list is never silently short.
   - The answers that wait (`· 1 answer waits` on the pause line, `1 answer waits on #N` beside `no engine is running on this machine`) are counted by reading each held item's issue on GitHub, so an admin's `/answer` posted while no engine runs is counted. An issue that cannot be read is named on a line of its own, `answers on {owner/name} #N could not be read ({error}); they are not counted`, and the command exits 1.
+  - The `not with the engine` block names only items whose door verdict is the session lane's (`a screen path`, `too long` for an over-long body or conventions, `set aside`, `not small`, `a part of an order`, `a failing base`); items the engine takes and items that wait are left out. A repository whose reads fail prints `  (could not be read: {reason})` in place of its counts and the command exits 1, while the next repository's block still prints. `--not-taken` prints the setup lines first, so a repository left out for having no token shows there too; any other argument prints `usage: engine status [--not-taken]` and exits 2.
   - `silent since {HH:MM}` is when the `liveness` file in the engine folder was last touched (every engine process touches it every 30 seconds). It follows `running since` when an engine holds the lock but has not touched the file for two minutes, and follows `no engine is running on this machine` once the engine is gone (`run-the-engine-loop-6393.md`, step 5).
 - **Red flags:**
   - An item under two headings.
   - A floor that is empty while nothing runs.
   - A file or folder created in the engine's folder by `status`.
+  - An item in the `not with the engine` block that `engine check #N` says would be taken.
 
 ### 2. Pause before leaving
 - **URL:** `engine pause`, then `engine pause --now`
@@ -100,3 +103,4 @@ files:
 - Updated during the build of #6561 (run `2026-12-04T170457-spec-6561`): step 1's account segment and step 4's allowance judgment follow the running engine's recorded account-pick choice, with the header's fallback note when none is recorded.
 - Updated during the build of #6668 (run `2026-12-05T131143-spec-6668`): step 1's quiet floor lists `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)` while a worker's login wait stops the loop admitting. `files:` adds `plugin/bin/lib/engine/loop-setup.js`, whose `loginWaitOf` decides whether that line shows.
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 4 says `engine check` counts a grant only as an admin's last change, lists unreadable grants on a line of their own and counts the engine's own guarded files; step 5 says only an admin's take-off ends a claim. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
+- Updated during the build of #7012 (run `2026-12-12T140838-spec-7012`): step 1 shows the `not with the engine` block per repository and `engine status --not-taken`, which list the items the door leaves to the session lane, with the reason. `files:` adds `plugin/bin/lib/engine/door.js`.
