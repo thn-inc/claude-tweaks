@@ -98,8 +98,8 @@ function cardLines(github, repos, proc) {
 }
 
 // The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
-function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
-  const id = lock.readMachineId(dir); // the id this machine's claims carry, if the engine has ever run here; never created
+function claimedRows({ github, dir, repos, held, damaged, now, machine, id = lock.readMachineId(dir) }) {
+  // `id`: the id this machine's claims carry, if the engine has ever run here; never created
   if (id === null || repos.length === 0) return { rows: [] };
   const rows = [];
   let failed = false;
@@ -124,8 +124,7 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
 // `waits`: the items the door holds for a blocking part not merged (behind the setting line), `on` order.waitsOn's entries. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
-function doorRows({ github: client, dir, repos, now, machine, proc }) {
-  const id = lock.readMachineId(dir);
+function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.readMachineId(dir) }) {
   // one read of a file on main per repository and path in this run: the card and the convention documents are the same for every item
   const files = new Map();
   const github = { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } }; // a failed read throws and is not kept
@@ -179,13 +178,16 @@ function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
     if (seen.state === 'own' || seen.state === 'foreign') {
       const at = Date.parse(seen.at);
       if (Number.isNaN(at)) return UNKNOWN;
-      const lane = seen.state === 'own' || seen.engine ? 'with the engine on another machine' : 'with the session lane';
+      let lane = 'with the session lane';
+      if (seen.state === 'own') lane = 'with the engine on this machine'; // its claim, its checkpoint not here
+      else if (seen.engine) lane = 'with the engine on another machine';
       return { kind: 'claimed', text: `${lane}, claimed ${ageText(ms - at)} ago` };
     }
     const issue = client.issue(ref.repo, ref.number);
+    // fail-closed: a blocking ref of its own that cannot be read holds it too (waitsOn lists it), so it still waits itself
     if (waitsOn({ github, slug: ref.repo, issue }).length) return { kind: 'waits', text: `${shownRef(ref.text)} waits itself` };
     if (issue.state === 'CLOSED') return { kind: 'closed', text: 'closed without a merged pull request' };
-    if (issue.labels.includes(LABELS.READY)) return { kind: 'ready', text: 'with no lane yet: ready, not claimed' };
+    if (issue.labels.includes(LABELS.READY)) return { kind: 'ready', text: 'with no lane yet: `ready`, not claimed' };
     // the engine's own stop card: its marker the last line, the newest by id
     const marker = cardMarker(ref.repo.slice(ref.repo.indexOf('/') + 1), ref.number);
     const isMine = pulls.engineMatcher(client, ref.repo);
@@ -205,11 +207,20 @@ function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
 
 // One waits row's text after the item's label -> { text, unknown }: the first ref that waits itself is placed, else the first;
 // it is named when the place does not name it and the item waits for more than one ref.
+// An unreadable ref other than the placed one is said after it, so none is hidden. `ctx.memo` keeps each ref's place for one
+// status call (a ref several items wait for is read once).
 function waitText(ctx, on) {
-  const places = on.map((ref) => placeOf(ctx, ref));
+  const placeOnce = (ref) => {
+    if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
+    const key = `${ref.repo}#${ref.number}`;
+    if (!ctx.memo.has(key)) ctx.memo.set(key, placeOf(ctx, ref));
+    return ctx.memo.get(key);
+  };
+  const places = on.map(placeOnce);
   const i = Math.max(0, places.findIndex((p) => p.kind === 'waits'));
   const named = on.length > 1 && places[i].kind !== 'waits' ? `${shownRef(on[i].text)} ` : '';
-  return { text: `waits for ${refsText(on.map((r) => r.text))} · ${named}${places[i].text}`, unknown: places.some((p) => p === UNKNOWN) };
+  const hidden = on.filter((r, j) => j !== i && places[j] === UNKNOWN).map((r) => ` · ${shownRef(r.text)} ${UNKNOWN.text}`).join('');
+  return { text: `waits for ${refsText(on.map((r) => r.text))} · ${named}${places[i].text}${hidden}`, unknown: places.some((p) => p === UNKNOWN) };
 }
 
 const COUNT_LEAD = "  the session lane's, by the door's reason   ";
@@ -429,12 +440,13 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   }
   for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
-  const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
+  const id = lock.readMachineId(dir); // read once for this call: the claims, the door and the waits rows
+  const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine, id });
   if (claimed.failed) code = 1;
   const claimedLines = claimed.rows;
-  const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
+  const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc, id });
   if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
-  const placing = { github, cps, log, now, machine, id: lock.readMachineId(dir) };
+  const placing = { github, cps, log, now, machine, id, memo: new Map() }; // the memo lives for this call only
   const waitRows = [];
   for (const b of doorBlocks) {
     for (const it of b.waits || []) {

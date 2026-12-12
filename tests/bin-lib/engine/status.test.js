@@ -1391,7 +1391,7 @@ function walkWorld(t, { wider = true } = {}) {
   w.issues.set(7003, goodIssue({ number: 7003, title: 'Part 7003', labels: [VOCAB.AUTO_BUILD] }));
   const item = checkpoint.itemDir(w.dir, 'widgets', 7003);
   fs.mkdirSync(item, { recursive: true });
-  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#7003`, held: null }, now(w)());
+  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#7003`, held: null, commit: '', pushed: false, last: { station: 'build', step: 'implement', try: 1 } }, now(w)());
   checkpoint.writeAdmit(item, { order: { number: 7000, title: 'The order', body: 'The order body.' } });
   fs.appendFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify({ v: 1, kind: 'started', repo: SLUG, item: 7003, at: new Date(w.now - 20 * 60000).toISOString() })}\n`);
   w.issues.set(7004, part(7004, 'Blocked by #7003'));
@@ -1409,7 +1409,7 @@ test('AC6.1: engine status prints the waits section as walk 2 draws it', (t) => 
   const w = walkWorld(t);
   const r = ask(w);
   const working = r.lines.indexOf('working');
-  assert.deepStrictEqual(r.lines.slice(working, working + 2), ['working', '  acme/widgets #7003   test · affected   at its checkpoint   a part of order #7000']);
+  assert.deepStrictEqual(r.lines.slice(working, working + 2), ['working', '  acme/widgets #7003   build · commit   at its checkpoint   a part of order #7000']);
   assert.deepStrictEqual(r.lines.slice(working + 2, working + 4), ['', WAITS_HEADING], 'the section comes right after working');
   assert.deepStrictEqual(waitsOf(r.lines), [
     '  acme/widgets #7004   waits for #7003 · with the engine, at Build since 09:40',
@@ -1437,7 +1437,7 @@ test('the waits section: an engine claim elsewhere, a closed part, a ready part,
     '  acme/widgets #7012   waits for #7010 · with no lane since today: not `ready` since a stop on 2026-11-30',
     '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the engine on another machine, claimed 15 min ago',
     '  acme/widgets #7031   waits for #7030 · closed without a merged pull request',
-    '  acme/widgets #7041   waits for #7040 · with no lane yet: ready, not claimed',
+    '  acme/widgets #7041   waits for #7040 · with no lane yet: `ready`, not claimed',
     '  acme/widgets #7051   waits for #7050 and #7004 · #7004 waits itself',
   ]);
   w.issues.get(7051).body = 'Blocked by #7050\nBlocked by #7040\n\n### Key Files\n\n- `src/a.js`\n';
@@ -1487,4 +1487,55 @@ test('with the setting line absent no waits section is printed', (t) => {
   const r = ask(w);
   assert.strictEqual(r.lines.indexOf(WAITS_HEADING), -1);
   assert.ok(!r.lines.some((l) => l.includes(' waits for ')), r.lines.join('\n'));
+});
+
+test('an engine claim of this machine with no checkpoint here is with the engine on this machine', (t) => {
+  const w = walkWorld(t);
+  w.blobs.set('claims/issue-655.json', { content: JSON.stringify({ runId: '2026-11-30T093000-engine-655', claimedAt: new Date(w.now - 30 * 60000).toISOString(), ttlHours: 8760, host: MACHINE }), sha: 'e'.repeat(40) }); // a claim with no id: its host (this machine's name) decides
+  assert.strictEqual(waitsOf(ask(w).lines)[3], '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the engine on this machine, claimed 30 min ago');
+});
+
+test('an unreadable ref beside the placed one is said after it, and the code is 1', (t) => {
+  const w = walkWorld(t);
+  w.issues.set(7060, part(7060, 'Blocked by #7004\nBlocked by #99999999999'));
+  const r = ask(w);
+  assert.strictEqual(waitsOf(r.lines)[4], '  acme/widgets #7060   waits for #7004 and #99999999999 (state unreadable) · #7004 waits itself · #99999999999 (state unreadable) state unknown');
+  assert.strictEqual(r.code, 1);
+});
+
+test('a ref placed for two items is read once in a status call, and again in the next call', (t) => {
+  const w = walkWorld(t);
+  w.issues.set(7040, goodIssue({ number: 7040, title: 'Part 7040', labels: [VOCAB.READY] }));
+  w.issues.set(7041, part(7041, 'Blocked by #7040'));
+  w.issues.set(7042, part(7042, 'Blocked by #7040'));
+  const rows = waitsOf(ask(w).lines);
+  assert.deepStrictEqual(rows.slice(-2), ['  acme/widgets #7041   waits for #7040 · with no lane yet: `ready`, not claimed', '  acme/widgets #7042   waits for #7040 · with no lane yet: `ready`, not claimed']);
+  assert.strictEqual(w.reads.filter((x) => x === 'issue 7040').length, 1);
+  ask(w);
+  assert.strictEqual(w.reads.filter((x) => x === 'issue 7040').length, 2, 'nothing is kept across calls');
+});
+
+test('a blocker in another repository has its claim and issue read through github.for(that repository)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(655, goodIssue({ number: 655, title: 'Dispatch 655', repo: 'thn-inc/dispatch', labels: [VOCAB.READY] }));
+  w.issues.set(30, part(30, 'Blocked by thn-inc/dispatch#655'));
+  const base = fake(w).github;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const seen = [];
+  const sibling = { ...theirs, api: (args, call) => { seen.push(call); return theirs.api(args, call); }, issue: (slug, n) => { seen.push(`issue ${slug}#${n}`); return theirs.issue(slug, n); } };
+  const dispatchArgs = (args) => args.some((a) => /thn-inc\/dispatch|owner=thn-inc/.test(String(a)));
+  const github = {
+    ...base,
+    api: (args, call) => { if (dispatchArgs(args)) throw new Error(`the base client read thn-inc/dispatch: ${args.join(' ')}`); return base.api(args, call); },
+    issue: (slug, n) => { if (slug === 'thn-inc/dispatch') throw new Error('the base client read the issue of thn-inc/dispatch'); return base.issue(slug, n); },
+    for: (repo) => (repo === 'thn-inc/dispatch' ? sibling : base.for(repo)),
+  };
+  const r = ask(w, { github });
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #30   waits for thn-inc/dispatch #655 · with no lane yet: `ready`, not claimed']);
+  assert.ok(seen.includes('read the claim'), seen.join(', '));
+  assert.ok(seen.includes('issue thn-inc/dispatch#655'), seen.join(', '));
+  assert.strictEqual(r.code, 0);
 });
