@@ -19,6 +19,7 @@ const { execFileSync } = require('child_process');
 const build = require('../../plugin/bin/lib/engine/build');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const review = require('../../plugin/bin/lib/engine/review');
+const baseTest = require('../../plugin/bin/lib/engine/base-test');
 const findings = require('../../plugin/bin/lib/engine/findings');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
@@ -31,9 +32,12 @@ const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
+const { engineVersion } = require('../../plugin/bin/lib/engine/files');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 const IDENTITY = { name: 'replay', email: 'replay@localhost' };
+// The hold past the process's `roundTrips`, as tripBack words it.
+const thirdTrip = (reason) => `a third trip back to build would be needed (${reason})`;
 const ID_ENV = { GIT_AUTHOR_NAME: IDENTITY.name, GIT_AUTHOR_EMAIL: IDENTITY.email, GIT_COMMITTER_NAME: IDENTITY.name, GIT_COMMITTER_EMAIL: IDENTITY.email };
 
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
@@ -254,7 +258,7 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
     const got = await step('Build', () => build.tripConventions({ material, missing: chk.missingConventions, read, limit: implement.material.convention }));
     if (got.absent !== undefined) stop(`the convention document ${got.absent} is not in this checkout`);
     if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
-    if (trips >= proc.roundTrips) return out({ built: visit.built, tree: chk, held: 'a third trip back to build would be needed (convention-not-read)' });
+    if (trips >= proc.roundTrips) return out({ built: visit.built, tree: chk, held: thirdTrip('convention-not-read') });
     trips += 1;
     material = { ...material, convention: got.docs };
     start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
@@ -360,9 +364,10 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // back with their output (`failing-output`), and routePhase an open finding after Review (`finding`, findingMaterial),
   // each through tripBack, which holds the item instead past `roundTrips` (a third trip back); Review is handed the open
   // findings and their ids as reviewPhase hands them, and the open findings over the limit a worker can be handed hold the
-  // item (findingsOver) before Review and again after its pass. testPhase's comparison with the base before a tests-failed
-  // trip (baseTest.compareWithBase) is not mirrored: every failing Test takes the trip, so a red base fails again and ends
-  // held. A held Build, or a trip past the limit, is still tested and reviewed once on the tree it left, and goes no further.
+  // item (findingsOver) before Review and again after its pass. A failing Test is first run on the base, as testPhase does
+  // through baseTest.compareWithBase: a green base takes the tests-failed trip, a red one holds the item with no trip (the
+  // failure is the setup's), and a base run that was stopped or could not run is not run. A held Build, or a trip past the
+  // limit, is still tested and reviewed once on the tree it left, and goes no further.
   const reviewStep = review.readStep(proc);
   const overLimit = 'the diff is over the review material limit';
   const findingsOver = (size) => `the open findings are ${size} characters; the limit a worker can be handed is ${reviewStep.material.finding}`;
@@ -398,7 +403,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
         start = { tree: tree.tree, card: checkpoint.readCard(itemDir) };
         return true;
       }
-      held = `a third trip back to build would be needed (${reason})`;
+      held = thirdTrip(reason);
       return false;
     };
 
@@ -409,8 +414,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       return made;
     }, (msg) => `the local commit failed: ${msg}`);
     final = { commit, tree: tree.tree };
+    const testCtx = { github, workDir, itemDir, outDir: itemDir, proc, projectCard };
     const tested = await step('Test', () => testStep.runTest({
-      ctx: { github, workDir, itemDir, outDir: itemDir, proc, projectCard }, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
+      ctx: testCtx, tree: tree.tree, signal, runTestCommand: deps.runTestCommand,
       runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
     }));
     if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
@@ -418,7 +424,27 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const passed = tested.outcome === 'passed';
     if (testsFirstTime === null) testsFirstTime = passed;
     testsLastTime = passed;
-    if (!passed && !held && tripBack('tests-failed', { 'failing-output': tested.output })) continue;
+    if (!passed && !held) {
+      // testPhase's base comparison, by the engine's own compareWithBase. The harness has no branch to put the copy back
+      // from, so the copy's commit is the base (ensureCopy finds HEAD where the base run left it and only the tree is put
+      // back), and HEAD goes back to the local commit after.
+      const c = await step('Test', async () => {
+        const s = { github, workDir, slug: 'replay', dir: scratch, itemDir, signal, now: deps.now, say: () => {}, sayScrub: (t) => String(t), scrub: (t) => String(t) };
+        const got = await baseTest.compareWithBase(s, { commit: base, base }, {
+          tree: tree.tree, command: baseTest.baselineCommand(projectCard), version: engineVersion(), testCtx,
+          runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
+        });
+        git(['-C', workDir, 'update-ref', 'HEAD', commit]);
+        return got;
+      });
+      // testPhase's order: a stopped run first, then a setup fault (a moved tree in the engine's words), then green or red
+      const stoppedBy = () => (signal.reason === 'pause' ? 'pause' : 'engine-restart');
+      if (c.verdict === 'interrupted') stop(`the test command on the base was stopped (${c.reason})`);
+      if (c.verdict === 'setup' && signal && signal.aborted) stop(`the test command on the base was stopped (${stoppedBy()})`);
+      if (c.verdict === 'setup') stop(`the test command could not run on the base: ${c.treeMoved ? 'HEAD or the index moved while the test command ran on the base' : c.detail}`);
+      if (c.verdict === 'green') { if (tripBack('tests-failed', { 'failing-output': tested.output })) continue; }
+      else held = `the base ${base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+    }
 
     // Review of the diff, handed the open findings. The size check before it mirrors reviewPhase's own check before the
     // launch; doc changes only in mergePass, after which routePhase's check below asks the same, so it is a guard only.
@@ -502,8 +528,9 @@ function passOf(line) {
   return { pass: true };
 }
 
-// The stations of a route the harness replays, each by the harness step that takes it ('end': nothing to replay, the
-// harness stops there). A route with a station not named here is refused by the CLI, not scored half.
+// The stations of a route the harness replays. Only the keys are read (unreplayable); each value only names, for the
+// reader, the harness step that takes the station ('end': nothing to replay, the harness stops there), and nothing
+// dispatches on them. A route with a station not named here is refused by the CLI, not scored half.
 const STATIONS = Object.freeze({ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' });
 
 // The first station of `stations` that the harness cannot replay, or null.

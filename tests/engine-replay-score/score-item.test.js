@@ -121,7 +121,7 @@ async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, l
   return { r, launcher, runner, scratch: dir, fx };
 }
 
-test('AC1.1: a scored item gives the four fields', async () => {
+test('AC1.1: a scored item gives the whole line: its thirteen keys, in order, and their values', async () => {
   const fx = fixture();
   const { r } = await score({ fx });
   assert.strictEqual(r.notRun, undefined, r.notRun);
@@ -334,7 +334,7 @@ async function withUserGitConfig(config, fn) {
   fs.writeFileSync(path.join(home, '.gitconfig'), config);
   const was = process.env.HOME;
   process.env.HOME = home;
-  try { return await fn(home); } finally { process.env.HOME = was; }
+  try { return await fn(home); } finally { if (was === undefined) delete process.env.HOME; else process.env.HOME = was; }
 }
 
 test("the base fetch names protocol v2: a user's protocol.version=0 does not refuse a base no ref points at", async () => {
@@ -740,7 +740,20 @@ async function withHanded(fn) {
 }
 const FAILED = { outcome: 'failed', reason: null, output: 'not ok 1 - a is wrong\n' };
 const PASSED = { outcome: 'passed', output: '' };
-const failsFirst = () => fakeRunner((n) => (n === 1 ? FAILED : PASSED));
+// A runner whose runs on the item's base (HEAD at the base commit, not the harness's local `replay` commit) answer
+// `onBase`; the item's own runs go to `runner`, so `calls` counts the item's Test steps alone.
+function withBase(runner, onBase = PASSED) {
+  const baseCalls = [];
+  const fn = async (opts) => {
+    if (gitIn(opts.workingCopy, 'log', '-1', '--format=%s').startsWith('replay ')) return runner(opts);
+    baseCalls.push(opts);
+    return onBase;
+  };
+  fn.calls = runner.calls;
+  fn.baseCalls = baseCalls;
+  return fn;
+}
+const failsFirst = () => withBase(fakeRunner((n) => (n === 1 ? FAILED : PASSED)));
 const F1 = [{ read: 'f1 at src/a.js:2', text: 'line two is wrong' }];
 
 test('AC1.1: a failing first test then a passing one makes one trip back and passes', async () => {
@@ -753,10 +766,25 @@ test('AC1.1: a failing first test then a passing one makes one trip back and pas
   assert.strictEqual(r.line.pass, true);
   assert.strictEqual(r.line.failed, undefined);
   assert.strictEqual(runner.calls.length, 2);
+  assert.strictEqual(runner.baseCalls.length, 1, 'the failing Test was first run on the base, which passed');
   assert.strictEqual(handed.build.length, 2);
   assert.strictEqual(handed.build[0]['failing-output'], undefined);
   assert.strictEqual(handed.build[1]['failing-output'], FAILED.output, "the second Build is handed the first Test's output");
   assert.strictEqual(handed.review.length, 1, 'the visit whose tests failed goes back before Review');
+});
+
+test("a failing Test whose base fails too holds the item with the engine's text, takes no trip and builds once", async () => {
+  const fx = fixture();
+  const runner = withBase(fakeRunner(FAILED), FAILED);
+  const launcher = fakeLauncher();
+  const { r } = await score({ fx, runner, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = `the base ${fx.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(runner.baseCalls.length, 1);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
 });
 
 test('AC2.1: a finding inside the change with ship false, then a fixed verdict, makes one trip back and passes', async () => {
@@ -788,6 +816,38 @@ test('AC2.2: a finding still open until the trips run out ends held', async () =
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 3);
 });
 
+test('open findings over the limit a worker can be handed hold the item after a Review pass', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.stations.review.find((s) => s.step === 'read').material.finding = 10;
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  const { r } = await score({ proc, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = 'the open findings are 17 characters; the limit a worker can be handed is 10';
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1);
+});
+
+test('open findings over the limit a worker can be handed hold the item before Review starts', async () => {
+  const findingsMod = require('../../plugin/bin/lib/engine/findings');
+  const limit = PROC.stations.review.find((s) => s.step === 'read').material.finding;
+  const { openSize } = findingsMod;
+  // the first size of a real findings doc is its own (under the limit, so the finding's trip is taken); every later one is over
+  let sized = 0;
+  findingsMod.openSize = (doc) => (doc && sized++ > 0 ? limit + 1 : openSize(doc));
+  const launcher = fakeLauncher({ reply: () => openReply() });
+  let r;
+  try { ({ r } = await score({ launcher })); } finally { findingsMod.openSize = openSize; }
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const held = `the open findings are ${limit + 1} characters; the limit a worker can be handed is ${limit}`;
+  assert.strictEqual(r.line.held, held);
+  assert.strictEqual(r.line.failed, `held: ${held}`);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 2);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 1, 'the second visit is held before its Review');
+});
+
 test('AC3.1: a ceiling try continued to a finish gives ceilings 1 and fails on the ceiling', async () => {
   const launcher = fakeLauncher({ build: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}), card: (n) => (n === 1 ? 'partial' : 'done') });
   const { r } = await score({ launcher });
@@ -803,7 +863,7 @@ test('AC4.1: a last try at the ceiling is held, counts its ceiling, and fails on
   const { r } = await score({ launcher });
   assert.strictEqual(r.notRun, undefined, r.notRun);
   assert.match(r.line.held, /^no usable end in 2 tries \(/);
-  assert.ok(r.line.ceilings >= 1, String(r.line.ceilings));
+  assert.strictEqual(r.line.ceilings, 2);
   assert.ok(r.line.failed.startsWith('held: '), r.line.failed);
   assert.strictEqual(r.line.pass, false);
 });
@@ -828,7 +888,7 @@ test('AC6.3: the convention trip counts in the same counter', async () => {
   const launcher = writesB([]);
   const { r, runner } = await score({
     fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard,
-    proc: { ...PROC, roundTrips: 1 }, runner: fakeRunner(FAILED),
+    proc: { ...PROC, roundTrips: 1 }, runner: withBase(fakeRunner(FAILED)),
   });
   assert.strictEqual(r.notRun, undefined, r.notRun);
   assert.strictEqual(r.line.held, 'a third trip back to build would be needed (tests-failed)');
