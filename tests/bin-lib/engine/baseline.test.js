@@ -1306,6 +1306,7 @@ test('AC4.2: --size large exits 2 with the usage line, and --size with no value 
   assert.ok(io.stderr.includes('usage: node tools/engine-baseline.js'));
   const io2 = sizeIo(w, path.join(w.root, 'checkout'));
   assert.strictEqual(await run(['--size'], io2.deps), 2);
+  assert.ok(io2.stderr.includes('usage: node tools/engine-baseline.js'));
 });
 
 test('AC4.3: no --size writes baseline.json in the engine folder as today and nothing under root', async () => {

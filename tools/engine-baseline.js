@@ -13,7 +13,8 @@
 // the engine's folder on the machine and is never committed. --size low|medium (default low, the last one wins): medium
 // counts size:medium records by the same rule and writes the committed projection (committedBaseline) to
 // plugin/engine/baseline-medium.json under deps.root (default: the folder above tools/, the checkout holding this file).
-// Exit codes: 0 written; 1 weights.json missing or invalid, the main checkout not found, or the archive missing; 2 usage.
+// Exit codes: 0 written; 1 weights.json missing or invalid, the main checkout not found, the archive missing, no size:medium
+// record qualifies, or the committed baseline fails validation; 2 usage, including a --size value other than low or medium.
 // Seam: run(argv, deps).
 
 const { execFileSync } = require('node:child_process');
@@ -38,6 +39,12 @@ function defaultGit(args, { cwd } = {}) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+// The default writer for the committed medium file: makes its folder, then writes atomically.
+function writeMedium(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, text);
+}
+
 const USAGE = 'usage: node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>] [--size low|medium]\n';
 
 const VALUE_FLAGS = new Set(['--archive', '--config-dir', '--engine-dir', '--size']);
@@ -48,7 +55,7 @@ function parseArgs(argv) {
     const flag = argv[i];
     if (!VALUE_FLAGS.has(flag)) return { error: `unknown argument: ${flag}` };
     const value = argv[i + 1];
-    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value` };
+    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value`, usage: flag === '--size' };
     i++;
     if (flag === '--archive') opts.archive = value;
     else if (flag === '--config-dir') opts.configDirs.push(value);
@@ -125,8 +132,7 @@ async function run(argv, deps = {}) {
     const verdict = validateCommittedBaseline(committed);
     if (!verdict.ok) return fail(1, `the committed baseline is not valid: ${verdict.errors.join('; ')}`);
     const out = path.join(deps.root || path.join(__dirname, '..'), 'plugin', 'engine', 'baseline-medium.json');
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    (deps.writeFile || writeFileAtomic)(out, `${JSON.stringify(committed, null, 2)}\n`);
+    (deps.writeFile || writeMedium)(out, `${JSON.stringify(committed, null, 2)}\n`);
     stdout(`baseline: size:medium, median ${Number(committed.median.toFixed(4))} points over ${committed.count} records, measured ${committed.date}; written to plugin/engine/baseline-medium.json\n`);
     if (committed.thin) stdout(`the baseline is thin: ${committed.count} records; the report will say the bar is not readable\n`);
     return 0;
