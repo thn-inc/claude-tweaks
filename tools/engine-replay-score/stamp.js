@@ -106,7 +106,12 @@ function processPart(proc, route) {
     for (const step of Array.isArray(station) ? station : []) {
       if (!isObj(step)) continue;
       if (Array.isArray(step.routes) && !step.routes.includes(route)) continue;
-      steps[`${s}.${step.step}`] = step;
+      // A step with no name, or a name repeated at its station, would let one step's key hide another's edit.
+      const key = `${s}.${step.step}`;
+      if (typeof step.step !== 'string' || step.step === '' || Object.hasOwn(steps, key)) {
+        throw new Error(`${PROCESS_PATH}: station ${s} has a step with no name or a repeated name ${step.step}`);
+      }
+      steps[key] = step;
     }
   }
   const shared = {};
@@ -132,7 +137,12 @@ function routeState(root, route, { rows = ROUTE_ROWS } = {}) {
   const scored = [];
   const procFile = path.join(root, PROCESS_PATH);
   if (fs.existsSync(procFile)) {
-    const proc = JSON.parse(fs.readFileSync(procFile, 'utf8'));
+    let proc;
+    try {
+      proc = JSON.parse(fs.readFileSync(procFile, 'utf8'));
+    } catch (err) {
+      throw new Error(`${PROCESS_PATH} does not parse: ${err.message}`);
+    }
     files[`${PROCESS_KEY}${route}`] = sha256(canonical(processPart(proc, route)));
     scored.push(PROCESS_PATH);
   }
