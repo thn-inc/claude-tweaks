@@ -74,7 +74,7 @@ Build the payload once, from either transport, the same way:
 node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
   console.log(JSON.stringify(c.claimPayload({issueNumber:Number(process.argv[1]),
   runId:process.argv[2],sessionId:process.env.CLAUDE_CODE_SESSION_ID||'',
-  host:require('os').hostname(),release:(()=>{try{return require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json').version}catch{return undefined}})(),now:Date.now()})))" -- "$ISSUE" "$RUN_ID" > /tmp/claim-payload-${ISSUE}.json
+  host:require('os').hostname(),release:require('${CLAUDE_PLUGIN_ROOT}/bin/lib/plugin-version.js').pluginRelease(),now:Date.now()})))" -- "$ISSUE" "$RUN_ID" > /tmp/claim-payload-${ISSUE}.json
 ```
 
 - **Bootstrap the branch** (once per run, before the first claim/release write). Branch creation
@@ -355,7 +355,7 @@ affects claim state. Generate bodies with the module — never hand-write marker
 node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
   console.log(c.claimPayload({issueNumber:Number(process.argv[1]),
   runId:process.argv[2],sessionId:process.env.CLAUDE_CODE_SESSION_ID||'',
-  host:require('os').hostname(),release:(()=>{try{return require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json').version}catch{return undefined}})(),now:Date.now()}).commentBody)" -- "$ISSUE" "$RUN_ID" > /tmp/claim-${ISSUE}.md
+  host:require('os').hostname(),release:require('${CLAUDE_PLUGIN_ROOT}/bin/lib/plugin-version.js').pluginRelease(),now:Date.now()}).commentBody)" -- "$ISSUE" "$RUN_ID" > /tmp/claim-${ISSUE}.md
 ```
 
 <!-- when: transport=gh -->
@@ -378,9 +378,10 @@ content itself carries, so the comment is a legible copy of the blob, not a seco
 <!-- agent-claim-release: {"runId":"...","reason":"...","releasedAt":"<ISO>"} -->
 ```
 
-The `release` key is the plugin release (`X.Y.Z`) of the code that wrote the claim, read from
-that plugin's own `.claude-plugin/plugin.json` and left out when unreadable or not `X.Y.Z`. A
-claim without `release` counts as older than any release. `release` is advisory and diagnostic
+The `release` key is the plugin release (`X.Y.Z`) of the code that wrote the claim, read by
+`pluginRelease()` (`bin/lib/plugin-version.js`) from that plugin's own `.claude-plugin/plugin.json`
+and left out when unreadable or not `X.Y.Z`. A claim without `release` counts as older than any
+release. A tombstone keeps none: `claimRelease` reads null there, and the comment marker keeps it. `release` is advisory and diagnostic
 only: it never decides a lock, a TTL, a takeover or a release of a claim (`claimRelease` and
 `isOlderRelease` in `bin/lib/issues/claims.js` read and compare it).
 

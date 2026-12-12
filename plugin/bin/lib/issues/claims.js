@@ -164,7 +164,8 @@ function releaseTimeFromClaim(content) {
 }
 
 // The plugin release a claim blob records (#7010), or null: absent, unreadable, a tombstone,
-// or a value that is not X.Y.Z. Never throws.
+// or a value that is not X.Y.Z. Never throws. A tombstone keeps no release; a released claim's
+// release survives only in its agent-claim comment marker.
 function claimRelease(content) {
   if (content === null || content === undefined) return null;
   let parsed = null;

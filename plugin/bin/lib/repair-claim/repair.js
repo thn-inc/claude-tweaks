@@ -71,6 +71,7 @@ function repairClaim({
     })
     : claimPayload({
       issueNumber, runId, sessionId, host, note: `repair-and-claim: ${reason}`, now,
+      // undefined: this code's own release; null: no release key (#7010).
       release: release === undefined ? pluginRelease() : release,
     });
   const content = mode === 'release' ? payload.tombstoneContent : payload.fileContent;

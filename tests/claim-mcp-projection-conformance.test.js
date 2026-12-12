@@ -131,8 +131,8 @@ test('claim-mcp: the paragraph search still finds its break under CRLF line endi
 });
 
 // #7010 — the claim blob carries the release of the code that wrote it; the two
-// MCP-path `node -e` claimPayload calls pass it in the guarded form.
-const GUARDED_RELEASE = "release:(()=>{try{return require('${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json').version}catch{return undefined}})()";
+// MCP-path `node -e` claimPayload calls take it from pluginRelease().
+const PLUGIN_RELEASE = "release:require('${CLAUDE_PLUGIN_ROOT}/bin/lib/plugin-version.js').pluginRelease()";
 
 function checkClaimReleaseDocs(md) {
   const calls = [];
@@ -143,7 +143,7 @@ function checkClaimReleaseDocs(md) {
     at = md.indexOf('c.claimPayload({', at + 1);
   }
   assert.strictEqual(calls.length, 2, 'issue-claims.md builds claimPayload with node -e exactly twice');
-  calls.forEach((c, i) => assert.ok(c.includes(GUARDED_RELEASE), `node -e claimPayload call #${i + 1} passes release in the guarded form`));
+  calls.forEach((c, i) => assert.ok(c.includes(PLUGIN_RELEASE), `node -e claimPayload call #${i + 1} passes release from pluginRelease()`));
   const marker = md.split('\n').find((l) => l.startsWith('<!-- agent-claim: {'));
   assert.ok(marker, 'marker example line exists');
   assert.ok(marker.includes('"release":"..."'), 'marker example carries the release key');
@@ -151,18 +151,18 @@ function checkClaimReleaseDocs(md) {
   assert.match(md, /advisory and diagnostic\s+only/);
 }
 
-test('AC11.1: every node -e claimPayload call in issue-claims.md passes release in the guarded form', () => {
+test('AC11.1: every node -e claimPayload call in issue-claims.md passes release from pluginRelease()', () => {
   checkClaimReleaseDocs(ISSUE_CLAIMS);
-  const second = ISSUE_CLAIMS.lastIndexOf(GUARDED_RELEASE);
-  const broken = ISSUE_CLAIMS.slice(0, second) + ISSUE_CLAIMS.slice(second + GUARDED_RELEASE.length);
-  assert.throws(() => checkClaimReleaseDocs(broken), /guarded form/);
+  const second = ISSUE_CLAIMS.lastIndexOf(PLUGIN_RELEASE);
+  const broken = ISSUE_CLAIMS.slice(0, second) + ISSUE_CLAIMS.slice(second + PLUGIN_RELEASE.length);
+  assert.throws(() => checkClaimReleaseDocs(broken), /from pluginRelease\(\)/);
 });
 
 test('AC11.1: the first node -e snippet runs and stamps the running plugin release into the blob', () => {
   const start = ISSUE_CLAIMS.indexOf('node -e "const c=require(');
   const end = ISSUE_CLAIMS.indexOf('" -- "$ISSUE"', start);
   assert.ok(start !== -1 && end !== -1, 'the payload snippet must exist');
-  const pluginDir = path.join(ROOT, 'plugin');
+  const pluginDir = path.join(ROOT, 'plugin').split(path.sep).join('/'); // spliced into JS source: backslashes would be escapes
   const code = ISSUE_CLAIMS.slice(start + 'node -e "'.length, end).split('${CLAUDE_PLUGIN_ROOT}').join(pluginDir);
   const out = JSON.parse(execFileSync(process.execPath, ['-e', code, '--', '1', 'r'], { encoding: 'utf8' }));
   const { version } = JSON.parse(read('plugin/.claude-plugin/plugin.json'));

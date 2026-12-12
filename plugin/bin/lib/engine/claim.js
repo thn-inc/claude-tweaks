@@ -726,6 +726,8 @@ function claimIssue({ github, slug, number, runId, now, host, machine }) {
   }
   if (seen.state === 'foreign') return { ok: false, reason: 'claimed', detail: seen.detail };
   if (seen.state === 'unreadable') return { ok: false, reason: seen.transport ? 'transport' : 'claimed', detail: seen.detail };
+  // The engine compares against engineVersion(), so it stamps the same reading; its 'unknown'
+  // fallback never reaches the blob, since claimPayload keeps only an X.Y.Z release (#7010).
   const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, machine, owner, repo, now: t, release: engineVersion() });
   const deps = { ghApi: claimStoreApi(github) };
   const write = () => writeClaimBlob(deps, slug, number, {

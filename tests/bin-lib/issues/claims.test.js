@@ -298,7 +298,8 @@ test('AC5.1: no lock decision reads release', () => {
   const end = engineSrc.findIndex((l, i) => i > start && l === '};');
   const isMineText = engineSrc.slice(start, end + 1).join('\n');
   assert.ok(isMineText.includes('isOwnRunId'), 'extraction is non-vacuous');
-  const check = (text) => assert.ok(!/\brelease\b/.test(text) && !/claimRelease/.test(text), 'reads release');
+  const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''); // a comment is not a read
+  const check = (text) => assert.ok(!/\brelease\b/.test(code(text)) && !/claimRelease/.test(code(text)), 'reads release');
   for (const text of [classifyClaimBlob.toString(), isStale.toString(), isMineText]) check(text);
   assert.throws(() => check(isMineText.replace('isOwnRunId(', 'blob.release && isOwnRunId(')));
 });
