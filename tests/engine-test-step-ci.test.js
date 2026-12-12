@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { scratchDir } = require('./helpers/tmp-dir');
 const { readText } = require('./helpers/read-skill');
@@ -86,7 +87,11 @@ test('the default temp root is made under /tmp and resolved', () => {
   try {
     assert.equal(dir, fs.realpathSync(dir));
     assert.match(path.basename(dir), /^ets/);
-    if (process.platform !== 'win32') assert.equal(path.dirname(dir), fs.realpathSync('/tmp'));
+    // /tmp when it is writable; inside the engine's test sandbox it is not, and the root falls back to os.tmpdir().
+    let tmpWritable = false;
+    try { fs.rmSync(fs.mkdtempSync('/tmp/ets-probe-'), { recursive: true, force: true }); tmpWritable = true; } catch { /* not writable */ }
+    const expected = tmpWritable ? fs.realpathSync('/tmp') : fs.realpathSync(os.tmpdir());
+    if (process.platform !== 'win32') assert.equal(path.dirname(dir), expected);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
