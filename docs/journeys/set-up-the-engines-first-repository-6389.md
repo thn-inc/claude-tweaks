@@ -10,6 +10,7 @@ files:
   - plugin/bin/lib/engine/identity.js
   - plugin/bin/lib/timing/transcript.js
   - tools/engine-baseline.js
+  - tests/bin-lib/engine/project-card.test.js
 ---
 
 # Set Up claude-tweaks as the Engine's First Repository
@@ -83,6 +84,7 @@ files:
 - **Should feel:** deliberate. The engine guards the card in code, whatever the card's `guarded` list says, so it never merges a change to it without the maintainer's answer; the card is also in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
 - **Should understand:**
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
+  - The card's `guarded` list and `merge-sensitive-paths` must name the same paths. `tests/bin-lib/engine/project-card.test.js` fails when they differ. It also fails when a path factory v7 slice 4 guards (the stamps, the bar, the baseline, the limits table, the refused-suites file, the settings file, the card) or any file under `plugin/engine/` is missed by either list's own matcher. Editing one list means editing the other in the same pull request. The test file is itself on both lists, so a change to it is held for the maintainer on either lane.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
   - The first `engine check` or `engine once` typed in a checkout puts its repository on the list and says so: `engine: {owner/name} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.` On the hub path the command then waits up to 90 seconds for that token (`engine: waiting for a GitHub token for {owner/name} (cc-router's agent looks once a minute) …`) before it prints a `setup:` line and ends.
   - `engine check` in the checkout prints the identity block before its backlog rows: what the engine's login reaches, whether a rule on main or the claims branch refuses it, and whether a test command could read its token. Read it before the pull request is merged (`check-who-the-engine-is-in-a-repository-6458.md`).
@@ -105,4 +107,5 @@ files:
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 5 says the engine guards the card in code, not only through the card's own `guarded` list.
 - Updated during the build of #6459 (run `2026-12-03T081827-spec-6459`), which rewrote `docs/engine-setup.md` for both identity paths and the first day, and added the identity proof: step 1 points to the first day and the proof.
+- Updated during the build of #7011 (run `2026-12-12T181635-spec-7011`), which added the test that keeps the two guarded lists naming the same paths and put that test on both lists: step 5 says what it checks and that a change to one list needs the other.
 - Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.
