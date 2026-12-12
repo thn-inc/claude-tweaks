@@ -1273,8 +1273,111 @@ test('committedBaseline reads the size from the rule and refuses an unknown rule
 test('validateCommittedBaseline refuses each broken field and accepts an unknown one', async () => {
   const valid = committedBaseline(await mediumFull(3));
   const broken = [{ v: 0 }, { v: 1.5 }, { size: 'size:large' }, { median: -1 }, { count: 0 }, { count: valid.count + 1 },
-    { date: '2026-1-1' }, { weights: '' }, { rule: '' }, { thin: !valid.thin }];
+    { date: '2026-1-1' }, { weights: '' }, { rule: '' }, { thin: !valid.thin }, { median: '1' }, { median: NaN },
+    { records: [{ record: 1 }], count: 1 }, { skipped: [{ record: 1 }] }];
   for (const patch of broken) assert.strictEqual(validateCommittedBaseline({ ...valid, ...patch }).ok, false, JSON.stringify(patch));
   assert.strictEqual(validateCommittedBaseline({ ...valid, extra: 1 }).ok, true);
   assert.strictEqual(validateCommittedBaseline({ ...valid, v: 2 }).ok, true);
+});
+
+// --size medium (#7006): the committed projection goes under the checkout's plugin/engine/.
+const MEDIUM_FILE = (root) => path.join(root, 'plugin', 'engine', 'baseline-medium.json');
+const sizeIo = (w, root, extra = {}) => { const io = w.io(); io.deps.root = root; Object.assign(io.deps, extra); return io; };
+const sizeArgv = (w, ...more) => [...more, '--archive', w.archive, '--config-dir', w.config, '--engine-dir', w.engine];
+
+test('AC4.1: --size medium writes plugin/engine/baseline-medium.json under root and prints one line', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  for (let r = 1; r <= 10; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 0, io.stderr);
+  const c = JSON.parse(readText(MEDIUM_FILE(root)));
+  assert.deepStrictEqual(validateCommittedBaseline(c), { ok: true, errors: [] });
+  assert.strictEqual(c.size, 'size:medium');
+  assert.strictEqual(c.weights, WEIGHTS.measured);
+  assert.strictEqual(io.stdout, `baseline: size:medium, median ${Number(c.median.toFixed(4))} points over ${c.count} records, measured ${c.date}; written to plugin/engine/baseline-medium.json\n`);
+  assert.deepStrictEqual(fs.readdirSync(w.engine), ['weights.json']);
+});
+
+test('AC4.2: --size large exits 2 with the usage line, and --size with no value exits 2', async () => {
+  const w = world();
+  const io = sizeIo(w, path.join(w.root, 'checkout'));
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'large'), io.deps), 2);
+  assert.ok(io.stderr.includes('usage: node tools/engine-baseline.js'));
+  const io2 = sizeIo(w, path.join(w.root, 'checkout'));
+  assert.strictEqual(await run(['--size'], io2.deps), 2);
+});
+
+test('AC4.3: no --size writes baseline.json in the engine folder as today and nothing under root', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.ok(fs.existsSync(path.join(w.engine, 'baseline.json')));
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+});
+
+test('AC7.1: --help names --size', async () => {
+  const w = world();
+  const io = w.io();
+  assert.strictEqual(await run(['--help'], io.deps), 0);
+  assert.ok(io.stdout.includes('--size'));
+});
+
+test('AC8.1, AC8.2: with no root dep the file goes under the folder above tools/, and the archive still resolves through git\'s common dir', async () => {
+  const w = world();
+  const main = path.join(w.root, 'main');
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+  w.addQualifying(1, { mergedAt: day(1), size: 'size:medium' });
+  fs.renameSync(w.archive, path.join(main, '.claude-tweaks', 'pipelines', 'archive'));
+  const written = [];
+  const io = w.io();
+  io.deps.git = () => `${path.join(main, '.git')}\n`;
+  io.deps.writeFile = (file, text) => { written.push(file); assert.ok(text.endsWith('\n')); };
+  assert.strictEqual(await run(['--size', 'medium', '--config-dir', w.config, '--engine-dir', w.engine], io.deps), 0, io.stderr);
+  assert.deepStrictEqual(written, [MEDIUM_FILE(path.join(__dirname, '..', '..', '..'))]);
+});
+
+test('AC9.1: nine qualifying records write thin: true, exit 0 and print the thin line', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  for (let r = 1; r <= 9; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 0, io.stderr);
+  assert.strictEqual(JSON.parse(readText(MEDIUM_FILE(root))).thin, true);
+  const lines = io.stdout.trim().split('\n');
+  assert.strictEqual(lines.length, 2);
+  assert.strictEqual(lines[1], 'the baseline is thin: 9 records; the report will say the bar is not readable');
+});
+
+test('AC9.2: no qualifying medium record writes nothing and exits 1', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 1);
+  assert.strictEqual(io.stderr, 'baseline: no size:medium record qualifies; nothing written\n');
+  assert.strictEqual(io.stdout, '');
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+});
+
+test('--size low behaves exactly as no --size', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'low'), io.deps), 0, io.stderr);
+  assert.strictEqual(w.written().records.length, 1);
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+  assert.ok(io.stdout.startsWith('baseline: 1.35 over 1 records, thin -> '));
+});
+
+test('the last --size wins', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'low', '--size', 'medium'), io.deps), 0, io.stderr);
+  assert.ok(fs.existsSync(MEDIUM_FILE(root)));
 });

@@ -15,8 +15,10 @@
 //
 // The maintainer runs it once by hand through tools/engine-baseline.js, which supplies the real gh runner and writes
 // baseline.json into the engine's folder on the machine ($CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine);
-// that file stays on the machine, and its validator lives here, not in shapes.js. The size:medium baseline's committed projection (committedBaseline) is written into the repository at plugin/engine/baseline-medium.json by tools/engine-baseline.js --size medium; its validator lives here too. This module starts no process (only
-// worker.js under lib/engine/ may, behind the sandbox guard): gh comes in as the `runner` parameter. The tests build
+// that file stays on the machine, and its validator lives here, not in shapes.js. The size:medium baseline's committed
+// projection (committedBaseline) is written into the repository at plugin/engine/baseline-medium.json by
+// tools/engine-baseline.js --size medium; its validator lives here too. This module starts no process (only worker.js
+// under lib/engine/ may, behind the sandbox guard): gh comes in as the `runner` parameter. The tests build
 // their own fixture archive, transcripts and fake gh runner. The same rule counts the medium baseline (#7006): a `size`
 // parameter swaps the size label it filters on and the one size word in the rule it reports.
 const fs = require('node:fs');
