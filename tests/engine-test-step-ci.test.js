@@ -75,8 +75,8 @@ test('AC3.1 AC3.2 AC3.3: the working copy is <itemDir>/work and the item folder 
   assert.ok(calls.out.at(-1).includes(`item folder ${opts.outDir.length} characters`));
 });
 
-test('engineDirFor pads the /tmp root the real run uses to the engine length (one over: a 23-character root leaves a zero-length pad, which becomes one character)', () => {
-  assert.equal(engineDirFor('/private/tmp/ets-abcdef').item.length, ITEM_FOLDER_MIN + 1);
+test('engineDirFor pads the /tmp root the real run uses (22 characters) to exactly the engine length', () => {
+  assert.equal(engineDirFor('/private/tmp/etsabcdef').item.length, ITEM_FOLDER_MIN);
 });
 
 test('engineDirFor pads a short root and leaves a long one', () => {

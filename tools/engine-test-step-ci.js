@@ -67,7 +67,7 @@ function defaultDeps() {
     git: async (args) => (await execFile('git', args, { maxBuffer: 16 * 1024 * 1024 })).stdout,
     loadProcess,
     mkdtemp: () => {
-      try { return fs.realpathSync(fs.mkdtempSync('/tmp/ets-')); } catch { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))); }
+      try { return fs.realpathSync(fs.mkdtempSync('/tmp/ets')); } catch { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ets-'))); }
     },
     rm: (dir) => fs.rmSync(dir, { recursive: true, force: true }),
     writeFile: (file, text) => fs.writeFileSync(file, text),
