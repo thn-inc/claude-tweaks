@@ -24,7 +24,7 @@ files:
   - The closing line names the outcome, the reason, the command's exit code, the seconds, the item folder's length (71, the engine's real length) and the head that was cloned.
   - Exit 1 is a test verdict: the command failed, was interrupted, hit a ceiling, or passed while its totals line reported failures. Exit 2 is a setup fault: no sandbox, a launch error, a clone or card that failed, or an unwritable log or temp tree after a pass. Its reason is on stderr.
   - The loopback and setuid-`ps` suites the card excludes are not run here; `test.yml` runs them.
-- **Red flags:** the log shows no failure blocks but exit 1 (read the closing line's reason); the item folder is not 71 (the temp root fell back to `os.tmpdir()`); a red caused only by `tests/bin-lib/engine/end.test.js` before #6988 merged (expected then, not this change's fault); a log that ends at the `running` line (the step was cancelled or timed out before the command ended, and nothing else is printed until it ends).
+- **Red flags:** the log shows no failure blocks but exit 1 (read the closing line's reason); the item folder is not 71 (the temp root fell back to `os.tmpdir()`); a log that ends at the `running` line (the step was cancelled or timed out before the command ended, and nothing else is printed until it ends).
 
 ### 2. Download the full log — the `engine-test-step-log` artifact
 - **URL:** the workflow run's Artifacts section, `engine-test-step-log`

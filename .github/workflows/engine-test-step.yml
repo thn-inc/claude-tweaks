@@ -31,7 +31,8 @@ jobs:
   engine-test-step:
     name: engine Test step (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 60
+    # The card's baseline took 3581 s on macos-latest (run 48972169923), so 60 minutes cancelled it.
+    timeout-minutes: 120
     env:
       # Kept for parity with macos-release-check.yml and for any git the tool itself runs outside the sandbox. It does not
       # reach the sandboxed command: runTestCommand's testEnv passes on only PATH, HOME, USER and LANG.

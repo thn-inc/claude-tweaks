@@ -265,7 +265,7 @@ test('AC1.1: the job runs the tool on macos-latest', () => {
   assert.match(text, /runs-on: macos-latest/);
   assert.match(text, /node tools\/engine-test-step-ci\.js --log "\$RUNNER_TEMP\/engine-test-step\.log"/);
   assert.match(text, /node-version: 22/);
-  assert.match(text, /timeout-minutes: 60/);
+  assert.match(text, /timeout-minutes: 120/);
 });
 
 test('AC4.1: it runs on every pull request', () => {
