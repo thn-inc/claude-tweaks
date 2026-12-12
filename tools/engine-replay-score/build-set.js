@@ -22,9 +22,13 @@ function protectedAt(p) {
   });
 }
 
+// The scored set is read from disk once, on first use.
+let scoredSet = null;
+const scoredOnce = () => (scoredSet = scoredSet || new Set(scoredFiles(CHECKOUT)));
+
 // The first failing row in the order screen, protected, scored, files in the order given; null when none fails.
 function pathRowsOf({ files, card }) {
-  const scored = new Set(scoredFiles(CHECKOUT));
+  const scored = scoredOnce();
   const screens = (card && card.screens) || [];
   for (const row of ['screen', 'protected', 'scored']) {
     for (const f of files) {
@@ -36,4 +40,4 @@ function pathRowsOf({ files, card }) {
 
 const testsTouched = (files) => files.filter((f) => f.startsWith('tests/') && f.endsWith('.test.js'));
 
-module.exports = { pathRowsOf, protectedAt, testsTouched, ROW_WORDS, CHECKOUT };
+module.exports = { pathRowsOf, protectedAt, testsTouched, ROW_WORDS };

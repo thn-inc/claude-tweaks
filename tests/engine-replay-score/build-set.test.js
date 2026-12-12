@@ -16,6 +16,12 @@ test('pathRowsOf: screen, protected at any depth, scored, else null', () => {
   assert.deepEqual(one('docs/workers/hooks.md'), { row: 'scored', path: 'docs/workers/hooks.md' });
 });
 
+test('pathRowsOf: row order wins over file order', () => {
+  const card = { screens: ['app/screens/**', 'x/.git/**'] };
+  assert.deepEqual(pathRowsOf({ files: ['x/.git/c'], card }), { row: 'screen', path: 'x/.git/c' });
+  assert.deepEqual(pathRowsOf({ files: ['a/.git', 'app/screens/b.js'], card }), { row: 'screen', path: 'app/screens/b.js' });
+});
+
 test('testsTouched keeps tests/**/*.test.js only', () => {
   assert.deepEqual(testsTouched(['tests/a.test.js', 'tests/helpers/x.js', 'src/a.test.js']), ['tests/a.test.js']);
 });
