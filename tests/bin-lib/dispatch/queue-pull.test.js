@@ -4403,6 +4403,17 @@ test('AC5.1/AC5.2: a marked record without auto:build gets no way in', () => {
   assert.deepEqual(groups, before, 'nothing is mutated');
 });
 
+test('AC5.1: a marked record without auto:build never reaches dispatch-groups.json', () => {
+  const body = withBody(9110) + '\n' + markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main') + '\n';
+  const queue = [ghRecord(9001, { body: withBody(9001), labels: SMALL_LABELS }), ghRecord(9110, { body, labels: ['ready', 'size:low'] })];
+  const scenario = withQueue(S1(), queue);
+  const base = fakeRun(scenario, { sessionDir: path.dirname(sessionPaths('qp-t3')['dispatch-groups.json']) });
+  const r = pull(scenario, { passes: [...PASSES.slice(0, 5), ...ENGINE_SMALL_PASS], run: (cmd, args, opts) => (args.includes('show') ? CARD_ON : base(cmd, args, opts)), before: (ctx) => { ctx.state.integrationBranch = 'main'; }, deps: { readEngineTakesSmall: () => true } });
+  assert.ok(groupNumbers(r).flat().includes(9001), 'control: the granted record is queued');
+  assert.ok(!groupNumbers(r).flat().includes(9110), 'the marker gives an ungranted record no way into the groups');
+  assert.ok(!r.json('dispatch-exclusions.json').some((e) => e.records.includes(9110)), 'nor into any exclusion entry');
+});
+
 test('engine-small: a marked small record in a two-record group is untouched', () => {
   const r = engineSmallPull({ groups: [[marked(9108, SMALL_LABELS), smallRec(9109, ['auto:build', 'ready', 'size:medium'])]] });
   assert.deepEqual(entriesOf(r, 'engine-small'), []);
