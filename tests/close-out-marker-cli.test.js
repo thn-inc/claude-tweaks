@@ -83,6 +83,39 @@ function conflictedArgv(...pairs) {
   return [...argv, ...pairs];
 }
 
+// ---- clear ----
+
+test('clear: a pending marker comes back with only its second line changed', () => {
+  const body = markerBody(pendingFields);
+  const deps = fakeDeps(P(comment('9', body)));
+  assert.equal(run(['clear', '--comments-file', 'c.json', '--reason', 'merged', '--out', 'm.md'], deps), 0);
+  assert.equal(err(deps), '');
+  const [[p, written]] = deps.calls.writes;
+  assert.equal(p, 'm.md');
+  const was = body.split('\n');
+  const now = written.split('\n');
+  assert.equal(now[1], 'close-out-update: cleared (merged)');
+  assert.deepEqual([now[0], ...now.slice(2)], [was[0], ...was.slice(2)]);
+  const json = oneJsonLine(deps);
+  assert.equal(json.written, 'm.md');
+  assert.equal(json.marker.status, 'cleared');
+});
+
+test('clear: a reason with a line break is exit 2 and writes nothing', () => {
+  const deps = fakeDeps(P(comment('9', markerBody(pendingFields))));
+  assert.equal(run(['clear', '--comments-file', 'c.json', '--reason', 'a\nb', '--out', 'm.md'], deps), 2);
+  assert.equal(deps.calls.writes.length, 0);
+});
+
+test('clear: no trusted marker or an unreadable one is exit 1; a missing flag is exit 2', () => {
+  for (const payload of [P(comment('1', 'hello')), P(comment('2', markerBody(pendingFields).replace('pending', 'pnding')))]) {
+    const deps = fakeDeps(payload);
+    assert.equal(run(['clear', '--comments-file', 'c.json', '--reason', 'merged', '--out', 'm.md'], deps), 1);
+    assert.equal(deps.calls.writes.length, 0);
+  }
+  assert.equal(run(['clear', '--comments-file', 'c.json', '--out', 'm.md'], fakeDeps(P())), 2);
+});
+
 // ---- read ----
 
 test('read: no marker comment is status none with null fields', () => {

@@ -33,7 +33,7 @@ resolution-commit: {full sha | pending}[, …]
 While this reads `pending`, close-out has pushed an update to this PR whose head had not passed a full-suite verify and CI when it was written; a close-out run from any checkout re-verifies the head before the merge question.
 ```
 
-Its three verbs read the Find step's payload `{comments-path}`; `write` and `resolve-pending` write the body to `{body-path}` (both paths from that procedure's Find), and `read` saves one only through `--body-out`; each is one plain command — exit 1: the payload, the paths file or the marker cannot be used, 2: a malformed call, 3: `--out` or `--body-out` unwritable.
+Its four verbs read the Find step's payload `{comments-path}`; `write`, `resolve-pending` and `clear` write the body to `{body-path}` (both paths from that procedure's Find), and `read` saves one only through `--body-out`; each is one plain command — exit 1: the payload, the paths file or the marker cannot be used, 2: a malformed call, 3: `--out` or `--body-out` unwritable.
 `{prior-body-path}` and `{paths-path}` resolve the way the Find step's paths do: add `PRIOR=close-out-update-prior-{n}.md PATHS=close-out-update-paths-{n}.txt` to its `session-tmp-resolve.js` call.
 
 ```bash
@@ -48,6 +48,10 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/close-out-marker.js" write --comments-file "{com
 node "${CLAUDE_PLUGIN_ROOT}/bin/close-out-marker.js" resolve-pending --comments-file "{comments-path}" --sha "{post-update sha}" --out "{body-path}"
 ```
 
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/bin/close-out-marker.js" clear --comments-file "{comments-path}" --reason "{reason}" --out "{body-path}"
+```
+
 `{conflicted-files}` real paths go in as `--conflicted-files-file "{paths-path}"`: a file written with the Write tool, one path per line, from the `git -C {wt} diff --name-only --diff-filter=U` output — never composed in the shell, since a path is attacker-nameable and `posts.$slug.tsx` expands inside a double-quoted argument.
 The literals `none` and `unknown` go through `--conflicted-files` instead, in place of the file flag (exactly one of the two).
 A path holding a comma or leading or trailing whitespace, or named exactly `none` or `unknown`, cannot be recorded by name: `write` exits 1 on the paths file, so pass `--conflicted-files unknown` for that update.
@@ -57,8 +61,8 @@ A marker covers every update since its last clear: `write` given a payload whose
 After each pending write, run Find again: a written marker it does not return (the writing account is not a trusted author) counts as a failed write.
 **Read** it with that procedure's Find fetch, then `read`: its `status` `pending` is a pending marker, and `cleared` or `none` (no trusted comment) is none;
 `unreadable` stops the candidate (`stopped: update failed — marker unreadable`), never none. `read` prints its `id` (the comment to update in place), `ids` (every trusted match, which that procedure's race check reads) and Find's `skipped` notes. A pending marker missing a field still routes to the resume, with that value `unknown`.
-The Read that precedes each pending write passes `--body-out "{prior-body-path}"`, saving the body that write replaces; a Clear's Read passes it too.
-**Clear** it — a no-op when Find returns none (a `{wt}` from before the marker existed); else the found comment's body, which a `read --body-out` run just before the clear saved (an earlier Read's file predates any pending write since), with its second line rewritten to `close-out-update: cleared ({reason})`, the rest kept — only after `close-out.md` step 5's `merged`, a decline at its step 4 gate,
+The Read that precedes each pending write passes `--body-out "{prior-body-path}"`, saving the body that write replaces.
+**Clear** it — a no-op when Find returns none (a `{wt}` from before the marker existed); else run `clear` on that Find's payload and post `{body-path}` as the body — only after `close-out.md` step 5's `merged`, a decline at its step 4 gate,
 or a landing call that landed nothing (below); every other stop leaves it pending, so the next run, from any checkout, re-verifies first.
 A failed Find or read stops the candidate (`stopped: update failed — marker unreadable`), and a failed pending write stops it before the landing call
 (`stopped: update failed — marker not written`), nothing pushed — never that procedure's issue fallback, since only the PR is ever read.
