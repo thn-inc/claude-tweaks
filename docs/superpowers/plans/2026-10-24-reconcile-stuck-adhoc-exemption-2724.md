@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+, `node:test`, no new dependencies.
 
-**Spec:** `.claude-tweaks/pipelines/2026-10-24T153132-spec-3997-2724/spec-2724/work/2724-spec.md`
+**Spec:** `.claude-tweaks/pipelines/archive/2026-10-24T153132-spec-3997-2724/spec-2724/work/2724-spec.md`
 
 Scope keywords: parseStuckPaths, structurallyStuckBody, trackStuckSkip, isAdHocStandaloneMint
 
