@@ -420,6 +420,6 @@ test('the given-back marker contract is documented (#7017)', () => {
   assert.ok(para.includes('Only `giveBack` writes it, and only where the setting line is on'), 'who writes it');
   assert.ok(para.includes('mark 6 and `engine status` read it whatever the setting line says'), 'who reads it');
   for (const key of ['reason', 'where', 'need', 'words', 'built', 'points', 'commented', 'closed', 'claimRunId']) assert.ok(para.includes('`' + key + '`'), 'ending field ' + key);
-  assert.ok(doc.includes('`given-back`') && para.includes('ending'), 'the ending reason');
-  assert.ok(doc.includes('`branchRemoved`'), 'branchRemoved');
+  assert.ok(para.includes('a checkpoint `ending` with `reason` `given-back`'), 'the ending reason');
+  assert.ok(para.includes('additive key `branchRemoved`'), 'branchRemoved');
 });
