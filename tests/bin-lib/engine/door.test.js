@@ -293,6 +293,16 @@ test('the card stage reads the card\'s screens and conventions, the key files an
   assert.deepStrictEqual(f.card.conventions.map((c) => c.read), ['docs/workers/skill-text.md', 'docs/workers/hooks.md']);
 });
 
+test('a schema-valid card with no conventions key reads and gives the normal verdict', () => {
+  const w = withIssue(world(), { body: '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n' });
+  const bare = CARD.replace(/^conventions:.*\n(?:[ \t-].*\n)*/m, '');
+  assert.ok(!/^conventions:/m.test(bare) && bare !== CARD, 'the fixture card lost its conventions block');
+  w.files.set('.claude-tweaks/project-card.yml', { text: bare, sha7: '3fa9c02' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  assert.deepStrictEqual([g.facts.card.conventions, g.facts.conventionChars, g.conventions], [[], 0, []]);
+  assert.deepStrictEqual(said(verdict(g.facts, RELEASE)), ['engine', 'small']);
+});
+
 test('a screen-path item: the reader reads no convention document, and the verdict is still screen-path', () => {
   const w = withIssue(world(), { body: '### Key Files\n\n- `plugin/skills/x/SKILL.md`\n' });
   w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('screens: []', 'screens:\n  - plugin/skills/**'), sha7: '3fa9c02' });

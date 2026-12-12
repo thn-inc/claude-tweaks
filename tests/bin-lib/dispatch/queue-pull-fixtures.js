@@ -578,7 +578,7 @@ function SFast() {
 
 // #6395: P1 with engine-takes-small on, origin/main holding a card that says `engine: on`, and #9013 (a singleton) labelled small:
 // the engine-small pass appends one entry and prints its line, on both sides.
-const ENGINE_CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\nconventions: []\n';
+const ENGINE_CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n';
 // #7013: the setting is read from origin's main (as the fence and the module both do), and the door reads #9013 through gh.
 const ENGINE_POLICY_ON = 'engine-takes-small: on\n';
 const GH_NOT_FOUND = { stdout: '', stderr: 'gh: Not Found (HTTP 404)\n', status: 1 };
