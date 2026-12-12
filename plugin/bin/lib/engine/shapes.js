@@ -791,6 +791,8 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
+  // a sent-back event's note (#7016) names the limit the engine's note came from
+  if (event.kind === 'sent-back' && 'note' in event && !(typeof event.note === 'string' && event.note !== '')) errors.push('note must be a non-empty string');
   errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {

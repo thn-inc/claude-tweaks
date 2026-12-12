@@ -572,6 +572,63 @@ test('a trip back keeps the edits and takes a new start tree and start card; the
   assert.ok(w.launches[1].input.includes('Item: acme/widgets#7'), 'the card of visit 1 is the next worker\'s card');
 });
 
+// #7016: a changed test's own sandbox refusal goes back to Build with the table's note, with no base comparison
+const PS_OUT = (at) => ['✔ fine (1ms)', ...(at ? [`  test at ${at}:3:1`] : []), '✖ uses ps (2ms)', '    Error: ps: operation not permitted', '  more'].join('\n') + '\n';
+const addTest = (file) => ({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, file), "// a test\n"); }, card: cardText('done') });
+const psNote = () => require(path.join(LIB, 'engine', 'limits')).refusalsOf(require(path.join(LIB, 'engine', 'limits')).loadLimits()).find((r) => r.name === 'ps').note;
+
+test('a changed test\'s sandbox refusal sends the item back with the engine\'s note', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.deepStrictEqual([sent[0].reason, sent[0].note], ['tests-failed', 'ps']);
+  assert.strictEqual(w.cp().roundTrips, 1);
+  assert.strictEqual(JSON.parse(readText(path.join(w.itemDir, 'material.json'))).note, psNote());
+  assert.strictEqual(w.baseRuns.length, 0);
+});
+
+test('a refusal named by an absolute path under the working copy still fires', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT(w.workDir + '/tests/a.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual([sent.length, sent[0].note], [1, 'ps']);
+});
+
+test('the same output in a file the item did not change trips as today', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/other.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+  assert.strictEqual(w.baseRuns.length, 1);
+});
+
+test('a block with no file trips as today', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT(null) } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+});
+
+test('after the trips are used the refusal ends in today\'s hold', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'), edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 2);
+});
+
 test('a hard kill during visit 2 after a convention trip resumes with the same material, the card and visit 1\'s edits', async (t) => {
   const w = world(t);
   w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'), card: cardText('done', { tag: ' VISIT-ONE' }) });

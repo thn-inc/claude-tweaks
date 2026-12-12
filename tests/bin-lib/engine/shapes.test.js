@@ -416,6 +416,13 @@ test('held and sent-back reasons are closed lists; a held event with no reason s
   );
 });
 
+test('a sent-back event may carry a note', () => {
+  const e = (note) => ({ ...copy(lineOf('sent-back')), note });
+  assert.strictEqual(validateEvent(e('ps')).ok, true);
+  assert.strictEqual(validateEvent(e('')).ok, false);
+  assert.strictEqual(validateEvent(e(3)).ok, false);
+});
+
 test('repo and item may be null; a null repo with an item fails', () => {
   const base = copy(lineOf('held'));
   assert.strictEqual(validateEvent({ ...base, item: null }).ok, true, 'a repository event');

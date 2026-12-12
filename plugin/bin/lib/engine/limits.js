@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, result } = require('./shapes');
+const { createFailureCollector } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
 const OPEN_WORD = 'other';
@@ -78,4 +79,25 @@ function refusalsOf(table) {
   return line && Array.isArray(line.refusals) ? line.refusals.map(({ name, pattern, note }) => ({ name, pattern, note })) : [];
 }
 
-module.exports = { LIMITS_PATH, parseNeeds, validateLimits, loadLimits, refusalsOf };
+// The sandbox refusal a test's own failing output shows (#7016): the first refusal of the table whose pattern is in a failure
+// block whose file is one the item changed (a block with no file never counts). `workDir` is the working copy the test ran in:
+// a file named by an absolute path under it is read as the path inside it. The note is the table's, never composed here.
+function sandboxRefusal({ output, changed, refusals, workDir }) {
+  if (typeof output !== 'string' || !Array.isArray(changed) || !Array.isArray(refusals)) return null;
+  const posix = (p) => p.replace(/\\/g, '/');
+  const root = typeof workDir === 'string' && workDir !== '' ? posix(workDir).replace(/\/+$/, '') + '/' : null;
+  const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) }); // a kept block counts its file name too: twice the output holds every block whole
+  collector.feed(output);
+  for (const block of collector.result().blocks) {
+    let file = posix(block.file);
+    if (file === '(file not named)') continue;
+    if (root && file.startsWith(root)) file = file.slice(root.length);
+    if (!changed.some((c) => posix(c) === file)) continue;
+    const lines = block.text.split('\n');
+    const hit = refusals.find((r) => lines.some((line) => line.includes(r.pattern)));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+module.exports = { LIMITS_PATH, parseNeeds, validateLimits, loadLimits, refusalsOf, sandboxRefusal };

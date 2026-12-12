@@ -63,6 +63,7 @@ const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
 const shapes = require('./shapes');
+const limitsMod = require('./limits');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
 const { isRestart, sweepLeftovers } = require('./resume');
@@ -118,7 +119,7 @@ function materialOf(s, cp) {
 // check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
 // belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
-async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
+async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
@@ -144,7 +145,7 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason, ...(note === undefined ? {} : { note }) });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
@@ -703,6 +704,18 @@ async function testPhase(s, cp) {
     const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
     // a checkpoint admitted before `base` was recorded has none to compare against: it takes the trip it took before #6572
     if (typeof cp.base !== 'string') return trip();
+    // a changed test that the sandbox itself refuses goes back with the table's note, before any base comparison (#7016);
+    // the check never makes a failure worse: a throw from the table or the changed files reads as no refusal
+    let refusal = null;
+    try {
+      refusal = limitsMod.sandboxRefusal({
+        output: r.output, refusals: limitsMod.refusalsOf(limitsMod.loadLimits()), workDir: testCtx.workDir,
+        changed: workspace.changedFiles({ exec: s.exec, github: s.github, workDir: testCtx.workDir, base: cp.base, tree }),
+      });
+    } catch { refusal = null; }
+    if (refusal) {
+      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, note: refusal.note }), added: [], note: refusal.name });
+    }
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
     let c;

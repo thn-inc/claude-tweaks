@@ -81,3 +81,20 @@ test('limits.js spells no copy of the list', () => {
     assert.ok(!source.includes("'" + word + "'") && !source.includes('"' + word + '"'), word);
   }
 });
+
+const PS_LINE = 'Error: ps: operation not permitted';
+const specBlock = (at) => ['✔ other (1ms)', ...(at ? ['  test at ' + at + ':3:1'] : []), '✖ uses ps (2ms)', '    ' + PS_LINE, '  more'].join('\n') + '\n';
+const tapBlock = (loc) => ['not ok 1 - uses ps', '  ---', "  location: '" + loc + ":3:1'", "  error: '" + PS_LINE + "'", '  ...'].join('\n') + '\n';
+
+test('sandboxRefusal fires only for a changed test file\'s block', () => {
+  const refusals = limits.refusalsOf(limits.loadLimits());
+  const ps = refusals.find((r) => r.name === 'ps');
+  const run = (output, changed, workDir) => limits.sandboxRefusal({ output, changed, refusals, workDir });
+  assert.deepStrictEqual(run(specBlock('tests/a.test.js'), ['tests/a.test.js']), ps);
+  assert.strictEqual(run(specBlock('tests/a.test.js'), ['tests/b.test.js']), null);
+  assert.strictEqual(run(specBlock(null), ['tests/a.test.js']), null);
+  assert.deepStrictEqual(run(specBlock('/work/tests/a.test.js'), ['tests/a.test.js'], '/work'), ps);
+  assert.deepStrictEqual(run(tapBlock('tests/a.test.js'), ['tests/a.test.js']), ps);
+  assert.strictEqual(run(specBlock('tests/a.test.js').replace('ps: operation', 'PS: Operation'), ['tests/a.test.js']), null);
+  assert.strictEqual(run('', ['tests/a.test.js']), null);
+});
