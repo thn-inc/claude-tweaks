@@ -229,7 +229,7 @@ const VERSIONS = { event: 2, checkpoint: 1, handoffCard: 1, findings: 1, weights
 
 const EVENT_KINDS = Object.freeze([
   'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted',
+  'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
 ]);
 const EVENT_REQUIRED = Object.freeze(['v', 'key', 'at', 'repo', 'item', 'order', 'account', 'kind']);
 const EVENT_KIND_REQUIRED = Object.freeze({
@@ -249,6 +249,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
   line: Object.freeze(['orderBy', 'line', 'waiting', 'setAside', 'larger']),
   measured: Object.freeze(['reading', 'final', 'merged']),
   counted: Object.freeze(['markedAt', 'settingsComment', 'merged', 'questions']),
+  cleared: Object.freeze(['reason', 'cause', 'base']),
 });
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
@@ -257,7 +258,12 @@ const REFUSED_REASONS = Object.freeze([
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 // A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
-const WAIT_CAUSES = Object.freeze(['credential']);
+const WAIT_CAUSES = Object.freeze(['credential', 'base-failed']);
+// A failing base (#6998): a `waiting` event with cause `base-failed` says what changed and how the base fails; a
+// `cleared` event ends it. The count is `failingTests` because `failing` is already the deputy's list.
+const BASE_CHANGED = Object.freeze(['main', 'machine', 'cannot-tell']);
+const BASE_FAILURES = Object.freeze(['tests', 'install']);
+const BASE_FAILED_FIELDS = Object.freeze(['changed', 'failure', 'base', 'lastPassed', 'failingTests']);
 const WAIT_AGENT = Object.freeze(['ok', 'hub-unreachable', 'no-hub-token', 'refused', 'no-entry', 'silent']);
 const PAUSE_BY = Object.freeze(['maintainer', 'engine']);
 const PAUSE_REASONS = Object.freeze(['silence', 'restart']);
@@ -306,7 +312,8 @@ const EVENT_VOCABULARY = Object.freeze({
   refused: { reason: REFUSED_REASONS },
   held: { reason: HELD_REASONS },
   'sent-back': { reason: SENT_BACK_REASONS },
-  waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT },
+  waiting: { reason: WAITING_REASONS, cause: WAIT_CAUSES, agent: WAIT_AGENT, changed: BASE_CHANGED, failure: BASE_FAILURES },
+  cleared: { reason: ['setup'], cause: ['base-failed'] },
   paused: { by: PAUSE_BY, reason: PAUSE_REASONS },
   resumed: { by: PAUSE_BY },
   decided: { setting: SETTING_NAMES, by: DECIDED_BY },
@@ -340,6 +347,8 @@ const FIELD_TYPES = Object.freeze({
     // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
+    // the failing base's own fields (#6998)
+    changed: ['string'], failure: ['string'], base: ['string'], lastPassed: ['null', 'string'], failingTests: ['integer'],
     // the deputy's own fields (#6815); `note` above is reused
     hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // #6956: what the maintainer did with a deputy draft, and how the item then went
@@ -647,6 +656,43 @@ function aboutErrors(about) {
   return errors;
 }
 
+const COMMIT_RE = /^[0-9a-f]{40}$/;
+// The failing-base shape (#6998): a `waiting` event with cause `base-failed` and the `cleared` event that ends it.
+function baseFailedErrors(event) {
+  const errors = [];
+  const isBaseFailed = event.kind === 'waiting' && event.cause === 'base-failed';
+  if (event.kind === 'waiting' && !isBaseFailed) {
+    for (const field of BASE_FAILED_FIELDS) {
+      if (field in event) errors.push(`${field} is allowed only beside cause base-failed`);
+    }
+  }
+  if (isBaseFailed) {
+    for (const field of BASE_FAILED_FIELDS) {
+      if (!(field in event)) errors.push(`base-failed waiting event requires ${field}`);
+    }
+    if (typeof event.reason === 'string' && event.reason !== 'setup') errors.push('base-failed waiting event requires reason setup');
+    if ('agent' in event) errors.push('agent is allowed only beside cause credential');
+  }
+  if (isBaseFailed || event.kind === 'cleared') {
+    if (event.repo === null || ('item' in event && event.item !== null)) {
+      errors.push(`${isBaseFailed ? 'base-failed waiting' : 'cleared'} event requires a non-null repo and a null item`);
+    }
+    if (typeof event.base === 'string' && !COMMIT_RE.test(event.base)) errors.push('base must be 40 lowercase hex characters');
+  }
+  if (isBaseFailed) {
+    if (typeof event.lastPassed === 'string' && !COMMIT_RE.test(event.lastPassed)) errors.push('lastPassed must be 40 lowercase hex characters');
+    if (isInt(event.failingTests) && event.failingTests < 0) errors.push('failingTests must not be negative');
+    if (event.failure === 'install' && isInt(event.failingTests) && event.failingTests > 0) errors.push('failure install requires failingTests 0');
+    if (event.failure === 'tests' && isInt(event.failingTests) && event.failingTests === 0) errors.push('failure tests requires failingTests of at least 1');
+    // Skips the lastPassed/changed cross-check when changed is missing or invalid: that field's own error reports it.
+    if (BASE_CHANGED.includes(event.changed) && (event.lastPassed === null || typeof event.lastPassed === 'string')) {
+      if ((event.lastPassed === null) !== (event.changed === 'cannot-tell')) errors.push('lastPassed must be null exactly when changed is cannot-tell');
+    }
+    if (typeof event.lastPassed === 'string' && event.lastPassed === event.base) errors.push('lastPassed must differ from base');
+  }
+  return errors;
+}
+
 function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (!isObject(event)) return result(['event must be an object']);
   const errors = [];
@@ -734,6 +780,7 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
+  errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
@@ -1226,7 +1273,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

@@ -22,7 +22,7 @@ A shape that other repositories copy (the engine's event, checkpoint, findings, 
 | Pin | A change may | A change may not |
 |---|---|---|
 | Required lists (`assertListsOnlyShrink`) | drop a required field | add a required field: a release-1 file lacks it |
-| `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field | change a known field's types, or drop a shape |
+| `FIELD_TYPES` (`assertTypesUnchanged`) | add a new field, under a name the shape's map does not already hold: the event map is one map for every kind, so a name another kind uses with a different type cannot be reused (#6998 renamed its `failing` count to `failingTests`, beside the deputy's `failing` list) | change a known field's types, or drop a shape |
 | Closed value sets (`assertValueSetsKept`) | add a value | drop a value a release-1 file may hold |
 | Event kinds (`assertKindsKept`) | add a kind | drop a kind a release-1 file may hold |
 
