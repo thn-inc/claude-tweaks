@@ -36,7 +36,7 @@ const GUARDED = [
   'plugin/agents/**',
 ];
 
-// The concrete paths factory v7 slice 4 guards. Whichever of this part and a built-beside part merges second adds that
+// The concrete paths factory v7 slice 4 (#6997) guards; this list came with #7011. Whichever of this part and a built-beside part merges second adds that
 // part's path here; a path outside every glob of the two lists is added to both lists and to GUARDED in the same change,
 // so this test fails until both lists hold it.
 const ORDER_GUARDED = [
@@ -181,6 +181,7 @@ test('every path this order guards is on both lists: narrowing plugin/engine/** 
   const copy = readSensitive(readText(POLICY).replace('plugin/engine/**', 'plugin/engine/briefs/**'));
   const narrow = card.guarded.map((g) => (g === 'plugin/engine/**' ? 'plugin/engine/briefs/**' : g));
   const msgs = offLists(filesUnder('plugin/engine'), narrow, copy.mergeSensitivePaths);
+  // process.json is the engine's process data and sits outside briefs/, so the narrowed globs must miss it.
   assert.ok(msgs.some((m) => m.startsWith('plugin/engine/process.json is on neither list')), msgs.join('\n'));
 });
 
