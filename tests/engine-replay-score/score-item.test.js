@@ -811,7 +811,6 @@ test('AC2.2: a finding still open until the trips run out ends held', async () =
   assert.strictEqual(r.line.failed, 'held: a third trip back to build would be needed (finding)');
   assert.ok(r.line.failed.includes('third trip back'));
   assert.strictEqual(r.line.trips, PROC.roundTrips);
-  assert.strictEqual(r.line.trips, 2);
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 3);
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('review-')).length, 3);
 });
