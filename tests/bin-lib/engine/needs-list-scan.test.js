@@ -17,27 +17,27 @@ const REPO = path.join(__dirname, '..', '..', '..');
 const BIN_DIR = path.join(REPO, 'plugin', 'bin');
 const SHAPES = path.join(BIN_DIR, 'lib', 'engine', 'shapes.js');
 
-// Every array literal in code whose string literals include both 'network' and 'rename'.
+// Every array literal in code whose own string literals include both 'network' and 'rename'.
+// One pass with a stack of open arrays: string contents are skipped, so a '[' inside a string
+// never opens one; a ';' drops every open array (an unclosed one is never reported); only the
+// innermost array holding the words is reported, so a nested copy counts once.
 function findNeedsCopies(code) {
   const out = [];
-  for (let start = 0; start < code.length; start++) {
-    if (code[start] !== '[') continue;
-    const strings = [];
-    let depth = 0;
-    for (let i = start; i < code.length; i++) {
-      const c = code[i];
-      if (c === '\'' || c === '"' || c === '`') {
-        let j = i + 1;
-        while (j < code.length && code[j] !== c) j += code[j] === '\\' ? 2 : 1;
-        strings.push(code.slice(i + 1, j));
-        i = j;
-      } else if (c === '[') depth++;
-      else if (c === ']' && --depth === 0) break;
-    }
-    if (strings.includes('network') && strings.includes('rename')) {
-      const line = code.slice(0, start).split('\n').length;
-      out.push({ line, text: code.slice(start, start + 80).split('\n')[0] });
-    }
+  let stack = [];
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (c === '\'' || c === '"' || c === '`') {
+      let j = i + 1;
+      while (j < code.length && code[j] !== c) j += code[j] === '\\' ? 2 : 1;
+      if (stack.length) stack[stack.length - 1].strings.push(code.slice(i + 1, j));
+      i = j;
+    } else if (c === '[') stack.push({ at: i, strings: [] });
+    else if (c === ']' && stack.length) {
+      const fr = stack.pop();
+      if (fr.strings.includes('network') && fr.strings.includes('rename')) {
+        out.push({ line: code.slice(0, fr.at).split('\n').length, text: code.slice(fr.at, fr.at + 80).split('\n')[0] });
+      }
+    } else if (c === ';') stack = [];
   }
   return out;
 }
@@ -88,4 +88,13 @@ test('the scan finds a planted copy', () => {
 
 test('the scan ignores a comment and an array with only one of the words', () => {
   assert.deepStrictEqual(copiesIn("// ['network', 'rename']\nconst M = ['writeFile', 'rename'];"), []);
+});
+
+test('an unbalanced [ in a string does not pull in an unrelated array', () => {
+  assert.deepStrictEqual(findNeedsCopies("const a = '[';\nconst b = ['network'];\nconst c = ['rename'];"), []);
+  assert.deepStrictEqual(findNeedsCopies("const a = '[', b = ['network'], c = ['rename'];"), []);
+});
+
+test('a copy nested in an outer array is reported once', () => {
+  assert.equal(findNeedsCopies("const X = [['github', 'network', 'rename']];").length, 1);
 });
