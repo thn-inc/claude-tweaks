@@ -6,7 +6,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { readText, crlfCheckoutRead } = require('./helpers/read-skill');
+const { toPosix } = require('../plugin/bin/lib/shared-primitives');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => readText(path.join(ROOT, rel));
@@ -127,4 +129,44 @@ test('claim-mcp: the paragraph search still finds its break under CRLF line endi
   assert.strictEqual(raw.indexOf('\n\n'), -1, 'a raw CRLF read has no LF paragraph break');
   assert.strictEqual(text, readText(FILE));
   assert.match(paragraphStarting(text, '**Read back the `bot:in-progress` add (MCP, #3131).**'), /mergeLabelNames/);
+});
+
+// #7010 — the claim blob carries the release of the code that wrote it; the two
+// MCP-path `node -e` claimPayload calls take it from pluginRelease().
+const PLUGIN_RELEASE = "release:require('${CLAUDE_PLUGIN_ROOT}/bin/lib/plugin-version.js').pluginRelease()";
+
+function checkClaimReleaseDocs(md) {
+  const calls = [];
+  let at = md.indexOf('c.claimPayload({');
+  while (at !== -1) {
+    const fenceEnd = md.indexOf('\n```', at);
+    calls.push(md.slice(at, fenceEnd === -1 ? md.length : fenceEnd));
+    at = md.indexOf('c.claimPayload({', at + 1);
+  }
+  assert.strictEqual(calls.length, 2, 'issue-claims.md builds claimPayload with node -e exactly twice');
+  calls.forEach((c, i) => assert.ok(c.includes(PLUGIN_RELEASE), `node -e claimPayload call #${i + 1} passes release from pluginRelease()`));
+  const marker = md.split('\n').find((l) => l.startsWith('<!-- agent-claim: {'));
+  assert.ok(marker, 'marker example line exists');
+  assert.ok(marker.includes('"release":"..."'), 'marker example carries the release key');
+  assert.match(md, /without (a )?`release` counts as older/);
+  assert.match(md, /advisory and diagnostic\s+only/);
+}
+
+test('AC11.1: every node -e claimPayload call in issue-claims.md passes release from pluginRelease()', () => {
+  checkClaimReleaseDocs(ISSUE_CLAIMS);
+  const second = ISSUE_CLAIMS.lastIndexOf(PLUGIN_RELEASE);
+  const broken = ISSUE_CLAIMS.slice(0, second) + ISSUE_CLAIMS.slice(second + PLUGIN_RELEASE.length);
+  assert.throws(() => checkClaimReleaseDocs(broken), /from pluginRelease\(\)/);
+});
+
+test('AC11.1: the first node -e snippet runs and stamps the running plugin release into the blob', () => {
+  const start = ISSUE_CLAIMS.indexOf('node -e "const c=require(');
+  const end = ISSUE_CLAIMS.indexOf('" -- "$ISSUE"', start);
+  assert.ok(start !== -1 && end !== -1, 'the payload snippet must exist');
+  const pluginDir = toPosix(path.join(ROOT, 'plugin')); // spliced into JS source: backslashes would be escapes
+  const code = ISSUE_CLAIMS.slice(start + 'node -e "'.length, end).split('${CLAUDE_PLUGIN_ROOT}').join(pluginDir);
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', code, '--', '1', 'r'], { encoding: 'utf8' }));
+  const { version } = JSON.parse(read('plugin/.claude-plugin/plugin.json'));
+  assert.strictEqual(typeof out.fileContent, 'string', 'snippet prints claimPayload output with fileContent');
+  assert.strictEqual(JSON.parse(out.fileContent).release, version);
 });

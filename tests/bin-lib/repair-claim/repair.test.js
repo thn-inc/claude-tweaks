@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { repairClaim } = require('../../../plugin/bin/lib/repair-claim/repair');
+const { pluginRelease } = require('../../../plugin/bin/lib/plugin-version');
 
 const NOW = Date.parse('2026-08-16T12:00:00Z');
 const isGet = (a) => a[0] === 'api' && a[1] === 'repos/acme/w/contents/claims/issue-999.json?ref=claims-registry';
@@ -138,6 +139,26 @@ test('repaired, reclaim mode: unreadable blob overwritten with claimPayload-shap
   assert.equal(written.sessionId, 'sess-1');
   assert.ok(written.claimedAt, 'carries a claimedAt timestamp');
   assert.equal(typeof written.ttlHours, 'number');
+});
+
+const writtenBy = (f) => JSON.parse(Buffer.from(fieldOf(f.calls.find(isPut), 'content'), 'base64').toString('utf8'));
+
+test('AC6.1: a reclaim of a claim that held release 6.100.0 writes the reclaimer\'s release', () => {
+  const content = '{"runId":"old","release":"6.100.0"';
+  const f = fakeRunner({ content, sha: 'abc123' });
+  const r = repairClaim({ ...base, mode: 'reclaim', reason: 'r', release: '6.201.0', runner: f.runner });
+  assert.equal(r.outcome, 'repaired');
+  assert.equal(writtenBy(f).release, '6.201.0');
+  const g = fakeRunner({ content, sha: 'abc123' });
+  repairClaim({ ...base, mode: 'reclaim', reason: 'r', release: null, runner: g.runner });
+  assert.equal('release' in writtenBy(g), false);
+});
+
+test('AC10.3: a reclaim by repair.js holds the release', () => {
+  const f = fakeRunner({ content: 'not json {{{', sha: 'abc123' });
+  repairClaim({ ...base, mode: 'reclaim', reason: 'r', runner: f.runner });
+  assert.equal(writtenBy(f).release, pluginRelease());
+  assert.match(writtenBy(f).release, /^\d+\.\d+\.\d+$/);
 });
 
 test('CAS rejection: exactly one write attempt, never retried blind', () => {

@@ -1,6 +1,8 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert');
+const path = require('node:path');
+const { readText } = require('../../helpers/read-skill');
 const {
   DEFAULT_TTL_HOURS,
   CLAIMS_BRANCH,
@@ -9,6 +11,8 @@ const {
   releasePayload,
   isStale,
   classifyClaimBlob,
+  claimRelease,
+  isOlderRelease,
 } = require('../../../plugin/bin/lib/issues/claims');
 
 const T0 = 1720000000000; // fixed epoch ms for deterministic tests
@@ -222,4 +226,83 @@ test('classifyClaimBlob: never throws on garbage input', () => {
   assert.doesNotThrow(() => classifyClaimBlob('', T0));
   assert.doesNotThrow(() => classifyClaimBlob(42, T0));
   assert.doesNotThrow(() => classifyClaimBlob({}, T0));
+});
+
+const BASE_KEYS = ['runId', 'sessionId', 'claimedAt', 'ttlHours', 'host'];
+const mk = (extra = {}) => claimPayload({ issueNumber: 1, runId: 'r', sessionId: 's', host: 'h', now: T0, ...extra });
+
+test('AC1.1: claimPayload writes release into the blob and the comment marker', () => {
+  const p = mk({ release: '6.201.0' });
+  assert.strictEqual(JSON.parse(p.fileContent).release, '6.201.0');
+  assert.ok(p.commentBody.includes('"release":"6.201.0"'));
+  assert.deepStrictEqual(Object.keys(JSON.parse(mk({ release: '6.201.0', machine: 'm' }).fileContent)), [...BASE_KEYS, 'machine', 'release']);
+});
+
+test('AC2.1: with no release or release unknown the blob keys are today\'s', () => {
+  for (const extra of [{}, { release: undefined }, { release: 'unknown' }]) {
+    assert.deepStrictEqual(Object.keys(JSON.parse(mk(extra).fileContent)), BASE_KEYS);
+  }
+});
+
+test('AC3.1: a release that is not X.Y.Z is left out and nothing throws', () => {
+  for (const release of ['6.2', '6.201.0-rc.1', ' 6.201.0', null, 6, {}]) {
+    assert.deepStrictEqual(Object.keys(JSON.parse(mk({ release }).fileContent)), BASE_KEYS);
+  }
+});
+
+test('AC12.1: the blob keys are today\'s plus release only', () => {
+  assert.deepStrictEqual(Object.keys(JSON.parse(mk({ release: '6.201.0' }).fileContent)), [...BASE_KEYS, 'release']);
+});
+
+test('AC7.1: classifyClaimBlob gives the same state with and without release', () => {
+  const plain = JSON.parse(mk().fileContent);
+  const withRel = { ...plain, release: '6.201.0' };
+  const tomb = { released: true, runId: 'r', reason: 'done', releasedAt: new Date(T0).toISOString() };
+  const pairs = [
+    [plain, withRel, T0],
+    [plain, withRel, T0 + 73 * 3600 * 1000],
+    [tomb, { ...tomb, release: '6.201.0' }, T0],
+  ];
+  for (const [a, b, now] of pairs) {
+    assert.deepStrictEqual(classifyClaimBlob(JSON.stringify(a), now), classifyClaimBlob(JSON.stringify(b), now));
+  }
+});
+
+test('AC8.1: claimRelease reads a blob\'s release', () => {
+  assert.strictEqual(claimRelease(mk({ release: '6.201.0' }).fileContent), '6.201.0');
+  const none = [mk().fileContent, '{not json', JSON.stringify({ ...JSON.parse(mk().fileContent), release: '6.2' }),
+    JSON.stringify({ ...JSON.parse(mk().fileContent), release: ' 6.201.0' }),
+    JSON.stringify({ released: true, runId: 'r', release: '6.201.0' }), '[]', '5', null, undefined];
+  for (const c of none) assert.strictEqual(claimRelease(c), null);
+});
+
+test('AC9.1: isOlderRelease is true for null and lower releases', () => {
+  assert.strictEqual(isOlderRelease(null, '6.201.0'), true);
+  assert.strictEqual(isOlderRelease('6.199.0', '6.201.0'), true);
+  assert.strictEqual(isOlderRelease('6.2', '6.201.0'), true);
+});
+
+test('AC9.2: isOlderRelease is false for equal and later releases', () => {
+  assert.strictEqual(isOlderRelease('6.201.0', '6.201.0'), false);
+  assert.strictEqual(isOlderRelease('6.202.0', '6.201.0'), false);
+});
+
+test('AC9.3: isOlderRelease throws on an own release that is not X.Y.Z', () => {
+  for (const own of ['unknown', null, '6.2']) assert.throws(() => isOlderRelease('6.199.0', own), /own release is not X\.Y\.Z/);
+});
+
+test('AC5.1: no lock decision reads release', () => {
+  const engineSrc = readText(path.join(__dirname, '../../../plugin/bin/lib/engine/claim.js')).split('\n');
+  const start = engineSrc.findIndex((l) => l.startsWith('const isMine = '));
+  assert.ok(start >= 0, 'isMine found');
+  const end = engineSrc.findIndex((l, i) => i > start && l === '};');
+  const isMineText = engineSrc.slice(start, end + 1).join('\n');
+  assert.ok(isMineText.includes('isOwnRunId'), 'extraction is non-vacuous');
+  const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''); // a comment is not a read
+  const check = (text) => {
+    const stripped = code(text);
+    assert.ok(!/\brelease\b/.test(stripped) && !/claimRelease/.test(stripped), 'reads release');
+  };
+  for (const text of [classifyClaimBlob.toString(), isStale.toString(), isMineText]) check(text);
+  assert.throws(() => check(isMineText.replace('isOwnRunId(', 'blob.release && isOwnRunId(')));
 });
