@@ -199,18 +199,18 @@ test('a process.json that does not parse throws naming the file', () => {
 test('a step with no name at a route\'s station throws instead of hiding an edit', () => {
   const root = fixtureRoot();
   editProcess(root, (p) => { p.stations.build.push({ by: 'worker' }); });
-  assert.throws(() => state(root, 'small'), { message: 'plugin/engine/process.json: station build has a step with no name or a repeated name undefined' });
+  assert.throws(() => state(root, 'small'), { message: 'plugin/engine/process.json: station build has a step with no name' });
 });
 
 test('a step name repeated at a route\'s station throws instead of hiding an edit', () => {
   const root = fixtureRoot();
   editProcess(root, (p) => { p.stations.build.push({ step: 'implement', by: 'worker', turns: 1 }); });
-  assert.throws(() => state(root, 'small'), { message: 'plugin/engine/process.json: station build has a step with no name or a repeated name implement' });
+  assert.throws(() => state(root, 'small'), { message: 'plugin/engine/process.json: station build repeats the step name implement' });
   // The same name under a tag for another route is not a collision for this route.
   const other = fixtureRoot();
   editProcess(other, (p) => { p.stations.build.push({ step: 'implement', by: 'worker', routes: ['medium'] }); });
   assert.doesNotThrow(() => state(other, 'small'));
-  assert.throws(() => state(other, 'medium'), /repeated name implement/);
+  assert.throws(() => state(other, 'medium'), /repeats the step name implement/);
 });
 
 test('AC1.2: a run on unchanged files adds a run and replaces none', () => {

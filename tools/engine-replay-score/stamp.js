@@ -58,14 +58,6 @@ function isFile(p) {
   }
 }
 
-// The whole-file list of the v 1 stamp. Kept for tools/engine-replay-score.js until it writes per route.
-function scoredFiles(root) {
-  const out = [];
-  if (fs.existsSync(path.join(root, PROCESS_PATH))) out.push(PROCESS_PATH);
-  for (const d of SCORED_DIRS) walk(root, d, out);
-  return out.sort();
-}
-
 function stampHash(root, names) {
   const h = crypto.createHash('sha256');
   for (const name of names) {
@@ -75,15 +67,6 @@ function stampHash(root, names) {
     h.update(`${name}\0${Buffer.byteLength(text, 'utf8')}\0${text}`);
   }
   return h.digest('hex');
-}
-
-// The v 1 writer. Kept for tools/engine-replay-score.js until it writes per route.
-function writeStamp(root, { items, date, state = null }) {
-  const scored = state ? state.names : scoredFiles(root);
-  const stamp = { note: NOTE, hash: state ? state.hash : stampHash(root, scored), scored, items, date };
-  fs.mkdirSync(path.dirname(path.join(root, STAMP_PATH)), { recursive: true });
-  fs.writeFileSync(path.join(root, STAMP_PATH), `${JSON.stringify(stamp, null, 2)}\n`);
-  return stamp;
 }
 
 // JSON with the keys sorted at every depth and no whitespace; an undefined value is left out, as JSON.stringify does.
@@ -107,10 +90,9 @@ function processPart(proc, route) {
       if (!isObj(step)) continue;
       if (Array.isArray(step.routes) && !step.routes.includes(route)) continue;
       // A step with no name, or a name repeated at its station, would let one step's key hide another's edit.
+      if (typeof step.step !== 'string' || step.step === '') throw new Error(`${PROCESS_PATH}: station ${s} has a step with no name`);
       const key = `${s}.${step.step}`;
-      if (typeof step.step !== 'string' || step.step === '' || Object.hasOwn(steps, key)) {
-        throw new Error(`${PROCESS_PATH}: station ${s} has a step with no name or a repeated name ${step.step}`);
-      }
+      if (Object.hasOwn(steps, key)) throw new Error(`${PROCESS_PATH}: station ${s} repeats the step name ${step.step}`);
       steps[key] = step;
     }
   }
@@ -316,6 +298,6 @@ function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
 }
 
 module.exports = {
-  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, canonical, routeState, scoredFiles, stampHash, writeStamp, checkStamp,
+  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, canonical, routeState, stampHash, checkStamp,
   readStampFile, writeStampFile, recordRun, attemptRefusal,
 };
