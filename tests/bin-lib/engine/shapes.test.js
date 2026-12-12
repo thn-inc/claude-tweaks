@@ -113,6 +113,15 @@ test('a failing-base waiting event refuses cross-field contradictions', () => {
 test('with lastPassed set and changed missing, only the missing-field error shows', () => {
   assert.deepStrictEqual(validateEvent(without(baseFailed(), 'changed')).errors, ['base-failed waiting event requires changed']);
 });
+test('a failing-base waiting event needs reason setup and takes no agent; the cross-field rule keeps its presence guard', () => {
+  const tokens = validateEvent(baseFailed({ reason: 'tokens' }));
+  assert.strictEqual(tokens.ok, false);
+  assert.ok(tokens.errors.includes('base-failed waiting event requires reason setup'));
+  const agent = validateEvent(baseFailed({ agent: 'ok' }));
+  assert.strictEqual(agent.ok, false);
+  assert.ok(agent.errors.includes('agent is allowed only beside cause credential'));
+  assert.deepStrictEqual(validateEvent(without(baseFailed({ changed: 'cannot-tell', lastPassed: null }), 'lastPassed')).errors, ['base-failed waiting event requires lastPassed']);
+});
 test('a cleared event ends a failing base', () => {
   assert.deepStrictEqual(validateEvent(cleared()), { ok: true, errors: [] });
   assert.strictEqual(okOfEvent(cleared({ text: 'main passes' })), true);

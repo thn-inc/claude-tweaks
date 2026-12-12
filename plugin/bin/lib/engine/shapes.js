@@ -338,7 +338,6 @@ const FIELD_TYPES = Object.freeze({
     step: ['string'], try: ['integer'], due: ['string'], outcome: ['string'], ms: ['integer'],
     to: ['string'], reason: ['string'], text: ['string'], decision: ['string'], by: ['string'],
     process: ['string'], route: ['string'], stations: ['array'], card: ['string'], models: ['object'],
-    changed: ['string'], failure: ['string'], base: ['string'], lastPassed: ['null', 'string'], failingTests: ['integer'],
     mode: ['string'], worker: ['object'], readings: ['object'], cause: ['string'], agent: ['string'],
     answer: ['integer'], answeredAt: ['string'], behind: ['string'], mainMoved: ['boolean'],
     setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
@@ -348,6 +347,8 @@ const FIELD_TYPES = Object.freeze({
     // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
     wouldBe: ['array'], moved: ['integer'], note: ['string'], capped: ['boolean'], unread: ['array'],
+    // the failing base's own fields (#6998)
+    changed: ['string'], failure: ['string'], base: ['string'], lastPassed: ['null', 'string'], failingTests: ['integer'],
     // the deputy's own fields (#6815); `note` above is reused
     hold: ['string'], why: ['string'], quoted: ['integer'], points: ['number'], failing: ['array'], deputy: ['object'],
     // #6956: what the maintainer did with a deputy draft, and how the item then went
@@ -669,6 +670,8 @@ function baseFailedErrors(event) {
     for (const field of BASE_FAILED_FIELDS) {
       if (!(field in event)) errors.push(`base-failed waiting event requires ${field}`);
     }
+    if (typeof event.reason === 'string' && event.reason !== 'setup') errors.push('base-failed waiting event requires reason setup');
+    if ('agent' in event) errors.push('agent is allowed only beside cause credential');
   }
   if (bf || event.kind === 'cleared') {
     if (event.repo === null || ('item' in event && event.item !== null)) {
