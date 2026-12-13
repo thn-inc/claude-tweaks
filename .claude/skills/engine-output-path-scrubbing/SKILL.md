@@ -91,6 +91,8 @@ The scrub, `redactOrWithhold` and `modelWords` steps are one helper, `holds.publ
 all call it. A new comment that carries a model's words calls it too and does not chain the three by hand: #7017's review
 found `wordsOf` was the third hand-written copy of the chain and folded all three into `publicWords`.
 
+A model's words whose reader needs the issue they name keep a bare `#N` and nothing else (#7019's Left-for-you words name the issue an edit is on, and the maintainer needs it). `holds.modelWordsKeepingRefs` runs `neutralize(text, { keepBareRefs: true })` and then the same `escapeMarkup` as `modelText`, so an `owner/repo#N`, an issue URL, a closing keyword and an `@` are still made inert; the bare `#N` still links, which is the point. Do not strip references with a filter of your own. The order stays the usual one (`editWords` in `plugin/bin/lib/engine/accept.js`): `s.scrub`, `redactOrWithhold`, `modelWordsKeepingRefs`, then `holds.cutWords`. A terminal reader of such recorded words (`engine status`) undoes only the engine's own escapes through `holds.forTerminal`, never a decode of its own. Pins: `tests/bin-lib/engine/holds.test.js` ("#7019 modelWordsKeepingRefs ..."), `tests/bin-lib/driver/run.test.js` ("#7019 neutralize keepBareRefs ...").
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### A maintainer tool that runs engine steps scrubs at its own edge
