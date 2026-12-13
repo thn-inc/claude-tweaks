@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { readText } = require('../../helpers/read-skill');
@@ -650,6 +651,65 @@ test('engine period with no answer reaches the period status: exit 0 and the per
   const a = cli(w, { installedVersion: () => '9.9.9' });
   assert.strictEqual(await engine.run(['period'], a.deps), 0, text(a.out));
   assert.deepStrictEqual(a.out.slice(0, 3), ['period: no loop item yet\n', 'the old merge check has not run\n', 'phase: 0\n']);
+});
+
+// #7003: engine sandbox. A verb row, its usage among every verb's, a bad flag, and the real deps shape through run().
+test('engine sandbox: a VERBS row whose usage starts with usage: engine sandbox', () => {
+  assert.ok(Object.hasOwn(engine.VERBS, 'sandbox'));
+  assert.strictEqual(typeof engine.VERBS.sandbox.run, 'function');
+  assert.ok(engine.VERBS.sandbox.usage.startsWith('usage: engine sandbox'), engine.VERBS.sandbox.usage);
+});
+
+test('AC22.1: the usage printed when no known verb is given lists the engine sandbox line', async (t) => {
+  const line = 'usage: engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]\n';
+  assert.ok(ALL_USAGE.includes(line), ALL_USAGE.join(''));
+  const a = cli(world(t));
+  assert.strictEqual(await engine.run(['bogus'], a.deps), 2);
+  assert.ok(a.out.includes(line), text(a.out));
+  const r = spawnSync(process.execPath, [ENGINE_JS, 'bogus'], { encoding: 'utf8', env: { ...process.env, CT_TEST_SUITE_SLOT_HELD: '1' }, timeout: 20000, killSignal: 'SIGKILL' });
+  assert.strictEqual(r.status, 2);
+  assert.ok(r.stdout.split('\n').map((l) => `${l}\n`).includes(line), r.stdout);
+});
+
+test('engine sandbox --bogus prints the sandbox usage and exits 2', async (t) => {
+  const w = world(t);
+  for (const args of [['--bogus'], ['--last-green'], ['--last-green', 'soon']]) {
+    const a = cli(w);
+    assert.strictEqual(await engine.run(['sandbox', ...args], a.deps), 2, args.join(' '));
+    assert.deepStrictEqual(a.out, [`${engine.VERBS.sandbox.usage}\n`], args.join(' '));
+  }
+});
+
+test("engine sandbox through run() with engine.js's real deps shape (runners undefined, onSignal) reaches the real runner defaults and registers one signal handler", async (t) => {
+  const { run: gitRun } = require(path.join(LIB, 'engine-exec', 'exec'));
+  const worker = require(path.join(LIB, 'engine', 'worker'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-sbx-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const source = path.join(dir, 'src');
+  fs.mkdirSync(path.join(source, '.claude-tweaks'), { recursive: true });
+  fs.writeFileSync(path.join(source, '.claude-tweaks', 'project-card.yml'), [
+    'card: 1', 'engine: on', 'merge-grants-from: 2026-12-05', 'tests:', '  affected: npm test', '  baseline: npm test -- --full', '  full: ci',
+    'ci:', '  workflow: test.yml', '  job: test', '  starts-on: pull-request', 'guarded:', '  - .claude-tweaks/policy.yml', 'screens: []', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(source, '.claude-tweaks', 'policy.yml'), 'merge-sensitive-paths: .claude-tweaks/policy.yml\n');
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed']]) {
+    const r = gitRun('git', args, { cwd: source, env });
+    assert.strictEqual(r.code, 0, r.stderr);
+  }
+  // the runner the verb must reach when engine.js hands it undefined: worker.js's export, read when the verb runs
+  const real = worker.runTestCommand;
+  const reached = [];
+  worker.runTestCommand = async (opts) => { reached.push(opts.command); return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null }; };
+  t.after(() => { worker.runTestCommand = real; });
+  const w = world(t);
+  const a = cli(w, { cwd: () => source, env, exec: gitRun, platform: 'darwin', runTestCommand: undefined, runInstallCommand: undefined, openPackages: undefined });
+  assert.strictEqual(await engine.run(['sandbox'], a.deps), 0, text(a.out));
+  assert.deepStrictEqual(reached, ['npm test -- --full']);
+  assert.ok(a.out[0].startsWith('engine sandbox (macOS) · engine '), text(a.out));
+  assert.ok(a.out[0].endsWith(' - passed\n'), text(a.out));
+  assert.strictEqual(typeof a.state.handler, 'function', 'one signal handler registered');
+  assert.strictEqual(a.state.offCalled, true, 'and removed when the run ends');
 });
 
 test('realDeps carries every seam run uses, and the verbs are a table', () => {

@@ -1,6 +1,6 @@
 # Engine setup steps
 
-The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces. "The first day" at the end puts the steps in order.
+The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. The one exception is the medium baseline, which the maintainer measures and commits as `plugin/engine/baseline-medium.json` ("The medium baseline", below). Names are placeholders in braces. "The first day" at the end puts the steps in order.
 
 ## The engine's GitHub identity
 
@@ -153,15 +153,25 @@ A run's worktree is the one its `run-state.json` names, or for an archived run t
 
 A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
 
+### The medium baseline
+
+The medium route's bar needs the same measure for `size:medium` records: the median points per merged `size:medium` record of the session lane, counted by the same rule as above. Run it before the first switch-on, from the checkout that will carry the file:
+
+```
+node tools/engine-baseline.js --size medium
+```
+
+It takes the same `--archive`, `--config-dir` (once per account's config folder) and `--engine-dir` options and reads `weights.json` from the engine's folder, but it writes `plugin/engine/baseline-medium.json` into the checkout it runs from, and the maintainer commits that file. It exits 1 when no merged `size:medium` record qualifies. Only record and PR numbers, dates and points are kept in it, no session ids, transcript paths or token counts. A thin result (under ten records) is still committed; its `thin` field says so. If `weights.json` is rewritten before the switch-on, measure again, because the file records the weights' date and the engine's report, from the release that prints the medium route's bar, reads it only while that matches.
+
 ## Scoring the briefs on the replay set
 
-Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every repository. It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:
+Before the engine's first item, score its briefs, process data and short convention documents on past items whose outcome is known (#6390). Score them again after any change to one of them: the scoring stamp test fails until you do. Keep the replay set outside every other repository (the builder refuses one inside any checkout of this one). It is one folder per item, named by the issue number and holding `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the state the item was built from) and `merged.diff` (the diff the item merged as). The replay set is its own git repository in your own workspace; the 17 small items and the 12 medium items live in it, and every change to it is committed there. An item folder may hold a `size` file (`medium`); a folder without one is a small item. `node tools/engine-replay-set.js {replay set}` builds the medium items by the rule fixed on 2026-12-11 (its `--before` and `--count` defaults), never rewrites a folder, and writes `rule.json`; a different rule in an existing `rule.json` is refused, so a rule change means a fresh replay set, and a rerun that no longer chooses a folder already in the set stops with nothing written. Read its list before the first score. Each item is built, tested and reviewed by the engine's own steps in a throwaway clone at its base, and nothing is pushed. It runs only on a platform the engine's sandbox was proved on (`docs/engine-setup-measurements.md`). Run:
 
 ```
-node tools/engine-replay-score.js {replay set} [--route {name}] [--items small|medium]
+node tools/engine-replay-score.js {replay set} [--route {name}] [--items small|medium] [--wider]
 ```
 
-`--route` names a route in the process data (it defaults to the small route) and `--items` picks the items by size. An item's size is the word `small` or `medium` in an optional `size` file in its folder; with no file it is small. `--items` defaults to the route's own size, any other route needs an explicit `--items`, and another word exits 2. An item whose size is not known (a folder name that is no issue number, or a `size` file that holds another word, `size holds neither small nor medium`, or cannot be read) is in no selection: it prints its not-run line, is not counted in the selected total, and still blocks the stamp and makes the run exit 1. Each item prints one JSON line, and each now passes or fails: the rule, with the trips back to Build, is in the journey below. After the last line the score block prints on stderr. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness judges each item's route by a fixed rule but gives no verdict on whether the change is good, so a cheaper brief that finds less shows up only in that comparison. When every item ran, a run of `--route small --items small` (the default) writes `plugin/engine/scored.json`; any other run prints `no stamp written: one stamp for each route is not in this release` and writes none. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
+`--route` names a route in the process data (it defaults to the small route) and `--items` picks the items by size. `--wider` hands every Build the admitted plan's wider setting, so the builder's input carries `plugin/engine/briefs/needs.md` (the Needs lines, #7016) after the brief, as the engine does for a record that takes the wider route; without it the brief is as it was. It may be given once. An item's size is the word `small` or `medium` in an optional `size` file in its folder; with no file it is small. `--items` defaults to the route's own size, any other route needs an explicit `--items`, and another word exits 2. An item whose size is not known (a folder name that is no issue number, or a `size` file that holds another word, `size holds neither small nor medium`, or cannot be read) is in no selection: it prints its not-run line, is not counted in the selected total, and still blocks the stamp and makes the run exit 1. Each item prints one JSON line, and each now passes or fails: the rule, with the trips back to Build, is in the journey below. After the last line the score block prints on stderr. Compare the lines against the previous run's lines, which you also keep outside the repository. The harness judges each item's route by a fixed rule but gives no verdict on whether the change is good, so a cheaper brief that finds less shows up only in that comparison. When every item ran, a run of `--route small --items small` (the default) writes `plugin/engine/scored.json`; any other run prints `no stamp written: one stamp for each route is not in this release` and writes none. `--wider` changes what the builder is handed and nothing about the stamp: the default run writes it with or without the flag. A change to a brief that reaches the small route, such as the Needs fragment, is scored in both forms, the default run and then the run with `--wider` last, so the committed stamp comes from a run that handed builders `needs.md`. Commit it with the change it scored. A run where any item could not run writes no stamp and exits 1, naming each such item and its reason. The scoring line's keys and every reason an item cannot run are in `docs/journeys/score-the-briefs-on-the-replay-set-6390.md`.
 
 ## Switching the loop on
 
@@ -200,9 +210,34 @@ The proof has an install leg, which runs the same `runInstallCommand` the Test s
 - `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
 - `--affected {command}`: the same, with this command in place of the card's.
 
-CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`), so a change that breaks the Test step goes red at its own pull request.
+CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`, a thin wrapper that runs `engine sandbox`; see "The sandbox check" below), so a change that breaks the Test step goes red at its own pull request.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
+
+## The sandbox check
+
+`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout, at its root or in any folder under it. It needs no engine folder, no hub and no GitHub call, and it is the same run `tools/engine-test-step-ci.js` makes in CI.
+
+It clones the checkout standalone at its HEAD (uncommitted edits are not tested) into a temporary folder whose path is as long as an engine item's, reads the project card from that clone, and runs the card's `tests.baseline` through the Test step. `--command` runs that command in its place. A missing or invalid card exits 2 even with `--command`. `--log` writes the test command's output, then every printed line, to the file. `--last-green` names the engine release of the check's last green run, so the release line can say whether the release changed.
+
+It prints:
+
+- The verdict line: `engine sandbox (macOS) · engine {release} - passed` or `- failed`.
+- The release line: the default branch has no earlier green run, the last green run used this release, or it used another release, which "may be the cause".
+- When the command passed but its output reports failing tests, a line saying so. That run fails.
+- When tests failed and the output is `node --test` output (TAP or spec), the failing tests, at most ten to a list, each with its file, name and first failure line. When the card's `tests.affected` takes files, each failing file is run once more outside the sandbox, and the tests fall into three lists: those that pass in the ordinary test job and fail under the sandbox ("pass in the ordinary test job" means the file passes when run alone outside the sandbox on the same machine), those that fail outside it too, and those that could not be run again. Any other output, and `node --test` output that names no failing test, gets its last twenty lines. A test whose rerun failed shows why after its failure line, as `(rerun failed: …)`.
+- When a test fails, a hint on writing tests without what the sandbox refuses, and where a suite that cannot be is listed.
+- The guard check: the settings file, `.claude-tweaks/policy.yml`, and every list the card's test commands name after `--exclude-from` must be in the checkout, in `merge-sensitive-paths` and on the card's guarded list. A miss prints a line and fails the run even when every test passed.
+
+Text printed shows the temporary folder as `<clone>`, the checkout as `<checkout>` and the home as `~`. The temporary folder is removed when the run ends.
+
+Exit codes:
+
+- It exits 0 when the tests passed and the guard check held.
+- It exits 1 when a test failed, a signal interrupted the run, or the guard check missed.
+- It exits 2 for a usage error, a card that is missing or invalid, a platform other than macOS, or a setup fault: the clone, the install or the test command could not run, the sandbox could not start, or the `--log` file or temporary folder could not be written after a pass.
+
+`tools/engine-test-step-ci.js [--command <cmd>] [--log <file>]` prints one line of its own, `engine-test-step: running engine sandbox in {working copy}`, then the command's output unchanged, and exits with the command's exit code.
 
 ## A repository's dependencies
 
