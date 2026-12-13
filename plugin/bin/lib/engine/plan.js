@@ -19,6 +19,8 @@ const { resolveWithin } = require('../path-guard');
 const PLAN_STEP = `${STEPS.PLAN_WRITE.station}.${STEPS.PLAN_WRITE.step}`; // 'plan.write'
 const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
+// The code of planInput's refusal of a material kind over its limit: the one throw a caller makes a setup wait (any other is a fault)
+const PLAN_MATERIAL_OVER = 'PLAN_MATERIAL_OVER';
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
 // A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is
@@ -61,14 +63,15 @@ const planStep = (proc) => {
 };
 
 // The planner's visit: -> { text, parts: [{ kind, chars, name? }], sha256 }. `issue` is the body, `keyFiles` is keyFileTexts'
-// output, `conventions` is admit.json's [{ read, text }]. A convention over its limit refuses the visit; the issue and the key
+// output, `conventions` is admit.json's [{ read, text }]. A convention over its limit refuses the visit (an error with code
+// PLAN_MATERIAL_OVER); the issue and the key
 // files are not refused here, the visit's size says whether they fit.
 function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions }) {
   const step = planStep(proc);
   const verdict = checkLimits({ convention: conventions }, step.material);
   if (!verdict.ok) {
     const o = verdict.over[0];
-    throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
+    throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: PLAN_MATERIAL_OVER });
   }
   const head = fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks }).trimEnd();
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
@@ -162,4 +165,4 @@ function planEnd(r) {
   return { entry: { outcome: 'ended', reason: r.reason, card: 'invalid' } };
 }
 
-module.exports = { runPlan, planEnd, PLAN_STEP, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, parsePlan, scrubPlan, writePlan, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, parsePlan, scrubPlan, writePlan, readPlan };

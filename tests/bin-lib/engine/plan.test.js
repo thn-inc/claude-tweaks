@@ -61,8 +61,14 @@ test('AC2: planInput leaves out the convention part and section when there is no
   assert.ok(!r.text.includes('## Conventions'));
   assert.throws(
     () => plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [], conventions: [{ read: 'c.md', text: 'x'.repeat(16001) }] }),
-    { message: 'convention is 16001 characters; the limit is 16000' },
+    { message: 'convention is 16001 characters; the limit is 16000', code: plan.PLAN_MATERIAL_OVER },
   );
+});
+
+test('planStep returns the plan.write worker step and names it when the process has none', () => {
+  assert.strictEqual(plan.planStep(proc).brief, 'plan');
+  const noPlan = { ...proc, stations: { ...proc.stations, plan: proc.stations.plan.filter((s) => s.step !== 'write') } };
+  assert.throws(() => plan.planStep(noPlan), { message: 'the process has no plan.write worker step' });
 });
 
 test('keyFileTexts returns a held file and null for every path it does not hold', (t) => {

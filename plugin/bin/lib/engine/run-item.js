@@ -97,7 +97,6 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 
 const { CLAIM, WORKSPACE, PLAN_WRITE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
-const planStep = (proc) => shapes.workerSteps(proc).get(keyOf(PLAN_WRITE));
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
@@ -273,7 +272,7 @@ async function workspacePhase(s, cp) {
 // starts nothing: the checkpoint alone records it (planState too-large, with the input's hash and size), and the Plan check
 // gives it back. A changed process version is left to Build, which takes it up as it starts.
 async function planPhase(s, cp) {
-  const step = planStep(s.proc);
+  const step = planMod.planStep(s.proc);
   const atWrite = cp.last.station === PLAN_WRITE.station && cp.last.step === PLAN_WRITE.step;
   const ends = atWrite ? cp.ends : [];
   const verdict = tries.afterEnds({ ends, silences: cp.restarts.silences || 0, tries: step.tries });
@@ -284,7 +283,7 @@ async function planPhase(s, cp) {
       found: [`plan · write used its ${step.tries} tries, each ending with no valid plan or a dead process`],
     });
   }
-  const admitted = checkpoint.readAdmit(s.itemDir);
+  const admitted = admittedForPlan(s);
   ensureCopy(s, cp); // the key files are read from the working copy
   const issue = admitted.issue.body;
   const doneWhen = planMod.doneWhenLines(issue);
@@ -294,7 +293,11 @@ async function planPhase(s, cp) {
   let input;
   try {
     input = planMod.planInput({ proc: s.proc, brief, issue, doneWhen, keyFiles, conventions });
-  } catch (err) { return waitSetup(s, messageOf(err), PLAN_WRITE); } // a convention over its limit; unscrubbed, as waitFor scrubs
+  } catch (err) {
+    // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
+    if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
+    throw err;
+  }
   const { fits, size } = planMod.sizePlanVisit({ proc: s.proc, parts: input.parts });
   if (!fits) {
     put(s, { last: { ...PLAN_WRITE, try: 0 }, planState: 'too-large', planInput: input.sha256, planSize: size });
@@ -318,9 +321,16 @@ async function planPhase(s, cp) {
   return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: PLAN_WRITE, ends, account: pick && pick.account });
 }
 
+// The item's admit.json for the plan station: one that is not there is a damaged checkpoint, as a bad one is (readObject).
+function admittedForPlan(s) {
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (admitted === null) throw checkpoint.named('CHECKPOINT_INVALID', 'admit.json is missing');
+  return admitted;
+}
+
 // The plan a `written` checkpoint names, read before the step after it: one missing or not a valid plan is a damaged checkpoint.
 function writtenPlan(s) {
-  const admitted = checkpoint.readAdmit(s.itemDir);
+  const admitted = admittedForPlan(s);
   const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length, planLimit: s.proc.limits.medium.plan });
   if (plan === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
   return plan;
@@ -563,7 +573,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   const review = where === READ;
   const plan = where === PLAN_WRITE;
   const word = stepColumn(where);
-  const allTries = review ? readStep(s.proc).tries : plan ? planStep(s.proc).tries : s.step.tries;
+  const allTries = review ? readStep(s.proc).tries : plan ? planMod.planStep(s.proc).tries : s.step.tries;
   const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
   const ended = r.outcome === 'ended' || r.outcome === 'ceiling';

@@ -152,6 +152,29 @@ test('a convention over its limit is a setup wait at plan · write, no try and n
   assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
 });
 
+test('any other throw while the visit is built is a fault line, not a setup wait', async (t) => {
+  const w = await mediumAt(t);
+  t.mock.method(planMod, 'planInput', () => { throw new TypeError('a bug in the input'); });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error']);
+  assert.ok(r.text.includes('a bug in the input'), r.text);
+  assert.strictEqual(w.launches.length, 0);
+  assert.ok(!w.events().some((e) => e.kind === 'waiting'));
+  assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
+});
+
+test('a missing admit.json at the plan station is a damaged checkpoint, and changes nothing', async (t) => {
+  const w = await mediumAt(t);
+  fs.rmSync(path.join(w.itemDir, 'admit.json'));
+  const before = w.events().length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'checkpoint-damaged']);
+  assert.ok(r.text.includes('admit.json is missing'), r.text);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(w.events().length, before);
+  assert.deepStrictEqual(w.cp().last, { station: 'schedule', step: 'workspace', try: 1 });
+});
+
 for (const state of ['ceiling', 'too-large']) {
   test(`AC10: a checkpoint at plan · write with planState ${state} starts no worker when run again`, async (t) => {
     const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: state === 'ceiling' ? 1 : 0 }, planState: state } });
