@@ -102,3 +102,10 @@ test("the dependencies section says how a repository sets tests.install and what
 test('the identity section says nothing under the app\'s login is an answer or a grant', () => {
   assert.ok(section(readText(DOC), "## The engine's GitHub identity").includes('never an answer or a grant'));
 });
+
+test('#7006: the baseline section has the medium baseline step', () => {
+  const body = section(readText(DOC), '## The baseline');
+  for (const w of ['### The medium baseline', 'node tools/engine-baseline.js --size medium', 'plugin/engine/baseline-medium.json', '--config-dir', 'before the first switch-on']) {
+    assert.ok(body.includes(w), `the baseline section lacks ${w}`);
+  }
+});
