@@ -23,7 +23,7 @@ files:
 - **Should feel:** like the verdict is already named. The tool's one line (`engine-test-step: running engine sandbox in {working copy}`, printed once the clone exists and before the run) is followed by the command's verdict line, `engine sandbox (macOS) · engine {release} - failed`, and the release line; the test output itself is in the log artifact.
 - **Should understand:**
   - The verdict line names the engine release the check ran; the release line under it compares that release with the default branch's last green run.
-  - Exit 1 is a test verdict: the command failed, was interrupted, or passed while its totals line reported failures. Exit 2 is a setup fault: no sandbox, a launch error, a clone that failed, a card that is missing or invalid, or an unwritable log or temp tree after a pass. Its reason is the `engine sandbox: …` line.
+  - Exit 1 is a test verdict: the command failed, was interrupted, passed while its totals line reported failures, or a guard-check line names a path missing from `merge-sensitive-paths` or the card's guarded list. Exit 2 is a setup fault: no sandbox, a launch error, a clone that failed, a card that is missing or invalid, or an unwritable log or temp tree after a pass. Its reason is the `engine sandbox: …` line.
   - The loopback and setuid-`ps` suites the card excludes are not run here; `test.yml` runs them.
 - **Red flags:** a failed verdict with nothing under it naming why (read the log artifact); the working copy in the tool's line is not under `/tmp` (the temp root fell back to `os.tmpdir()`, so the item folder is longer than the engine's 71); a log that ends at the `running` line (the step was cancelled or timed out before the command ended, and nothing else is printed until it ends).
 
