@@ -615,6 +615,14 @@ async function runLoop(args, deps, engine) {
     // One cycle of the failing repositories: the waits brought in line with bases.json (the block printed for each new one), then
     // each failing repository on the list not in `skip` tests main again when it is due, whatever the take gate says (a base run is
     // not a visit) -> the signal's name that stopped a retry | null.
+    // Whether retryFailing would run the base or the judgment this cycle (its own test: main's head moved, an hour passed, or a judgment is due again)
+    const baseRunDue = (github, repo) => {
+      const failing = baseState.failingOf(dir, repo, { say: baseSayLine });
+      if (!failing) return false;
+      const tried = Date.parse(failing.triedAt);
+      if (failing.rejudge === true || !Number.isFinite(tried) || deps.now() - tried >= baseState.BASE_RETRY_MS) return true;
+      try { return pulls.branchHead(github, repo, github.defaultBranch(repo)) !== failing.mainHead; } catch { return true; } // an unreadable head: retryFailing says so and decides
+    };
     const retryBases = async (list, skip) => {
       if (list.repos) baseState.sweepCopies(dir, list.repos);
       const printBlock = (repo) => {
@@ -628,6 +636,7 @@ async function runLoop(args, deps, engine) {
         let own;
         try {
           own = deps.createGithub({ host: HUB, slug: repo, dir }); // the router has no working copy: the base run needs the repository's own client
+          if (!baseRunDue(own, repo)) continue; // an idle cycle reads no card
           const r = check.readCard({ github: own, slug: repo });
           if (r.refusal) { baseSayOnce(`${dir}:${repo}:base-card:${r.refusal}`, `${r.refusal}; the failing base is not tested again until it reads`); continue; }
           card = r.card;
