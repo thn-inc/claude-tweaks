@@ -24,7 +24,7 @@ const SHA_RE = /^[0-9a-f]{7,40}$/;
 // Built from CHANGED_VALUES so the reader and the writer cannot drift apart.
 // The values contain no regex metacharacters ('-' is literal outside a class).
 const MARKER_RE = new RegExp(
-  '^<!-- engine-base-failed [A-Za-z0-9_.-]+ [0-9a-f]{7,40} (' + CHANGED_VALUES.join('|') + ') -->$'
+  '^<!-- engine-base-failed ([A-Za-z0-9_.-]+) ([0-9a-f]{7,40}) (' + CHANGED_VALUES.join('|') + ') -->$'
 );
 
 function markerLine(repoName, sha, changed) {
@@ -40,9 +40,18 @@ function markerLine(repoName, sha, changed) {
   return '<!-- engine-base-failed ' + repoName + ' ' + sha.slice(0, 7) + ' ' + changed + ' -->';
 }
 
+// The marker's three fields from one line, or null for anything MARKER_RE
+// refuses. The line is trimmed, so a CRLF ending is tolerated as in
+// hasBaseFailedMarker.
+function parseBaseFailedMarker(line) {
+  if (typeof line !== 'string') return null;
+  const m = MARKER_RE.exec(line.trim());
+  return m ? { repoName: m[1], sha: m[2], changed: m[3] } : null;
+}
+
 function hasBaseFailedMarker(body) {
   if (typeof body !== 'string') return false;
   return body.replace(/\r\n/g, '\n').split('\n').some((line) => MARKER_RE.test(line.trim()));
 }
 
-module.exports = { CHANGED_VALUES, markerLine, hasBaseFailedMarker };
+module.exports = { CHANGED_VALUES, markerLine, hasBaseFailedMarker, parseBaseFailedMarker };
