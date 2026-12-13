@@ -832,5 +832,5 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, keptRuns, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, fetchBase, holdsBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams, keepEndedWork,
-  detachAt, setBaseRef, secondParent,
+  detachAt, setBaseRef, secondParent, REMOTE_TIMEOUT_MS,
 };

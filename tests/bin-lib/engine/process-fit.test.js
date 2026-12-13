@@ -6,7 +6,7 @@ const path = require('node:path');
 const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
-  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR,
+  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR, BRIEF_FRAGMENTS,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -140,6 +140,24 @@ test('pinned brief sizes are never smaller than a written brief', () => {
       assert.ok(Number.isInteger(pinned) && pinned > 0, brief);
     }
   }
+  for (const fragments of Object.values(BRIEF_FRAGMENTS)) {
+    for (const f of fragments) {
+      assert.ok(proc.fit.briefs[f] >= tokensFor(readText(path.join(BRIEFS_DIR, f + '.md')).length, proc.fit.charsPerToken), f);
+    }
+  }
+});
+
+test('checkFit counts the fragment for the builder step', () => {
+  const raised = copy(loadProcess());
+  raised.fit.briefs.needs += 50000;
+  const entries = checkFit(raised);
+  assert.strictEqual(entries.find((e) => e.step === 'build.implement').ok, false);
+  const base = checkFit(loadProcess());
+  assert.strictEqual(entries.find((e) => e.step === 'review.read').sum, base.find((e) => e.step === 'review.read').sum);
+  assert.strictEqual(checkFit(loadProcess(), { measuredBriefs: { needs: 50000 } }).find((e) => e.step === 'build.implement').ok, false);
+  const missing = copy(loadProcess());
+  delete missing.fit.briefs.needs;
+  assert.throws(() => checkFit(missing), /needs/);
 });
 
 test('the pinned-brief check goes red on a brief larger than its pin', () => {

@@ -201,3 +201,10 @@ test("v6's matcher reads the card's globs", () => {
   for (const p of yes) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), true, p);
   for (const p of no) assert.equal(isSensitivePath(p, out.mergeSensitivePaths), false, p);
 });
+
+test('a worker\'s change to the sandbox-refused list stops at Merge as a guarded file', () => {
+  const { noGuarded, guardedGlobs } = require('../../../plugin/bin/lib/engine/facts.js');
+  const verdict = noGuarded({ files: [{ path: 'tests/sandbox-refused-suites.txt' }], guarded: guardedGlobs(card) });
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.detail, /tests\/sandbox-refused-suites\.txt/);
+});

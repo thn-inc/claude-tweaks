@@ -7,7 +7,7 @@ const { readText } = require('../../helpers/read-skill');
 const {
   sniffFamily, extractFailingRegion, parseCounts, summaryLine,
   MAX_REGION_LINES, GENERIC_TAIL_LINES, stripAnsi, extractFailingFiles, countUnmatchedFailures, unattributedFailureCount, fileLevelFailures, specEntryCount,
-  failingTestsByFile, cancelledCount, testTree, tapLines, summaryDialect, timeoutEvidence,
+  failingTestsByFile, failingTestDetails, cancelledCount, testTree, tapLines, summaryDialect, timeoutEvidence,
 } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'verify', 'extract.js'));
 
 const TAP_FIXTURE = [
@@ -1147,4 +1147,210 @@ test('timeoutEvidence ignores a marker outside the failing region (#5150)', () =
 test('timeoutEvidence on a family without a failing region reads the whole text (#5150)', () => {
   assert.strictEqual(timeoutEvidence('boom\ntest timed out after 5s', 'generic'), 'inconclusive-marker');
   assert.strictEqual(timeoutEvidence('boom', 'generic'), null);
+});
+
+// failingTestDetails (#7003): real Node 26 spec and --test-reporter=tap logs of
+// one zz.test.js (a plain throw, a failing subtest under a passing-sibling
+// parent, an empty-message throw, a failing todo), paths under a fixture cwd.
+const DETAILS_CWD = path.join(path.sep, 'work', 'repo');
+const DETAILS_FILE = path.join(DETAILS_CWD, 'tests', 'zz.test.js');
+const DETAILS_EXPECTED = [
+  { file: 'tests/zz.test.js', name: 'a live pid reads as live', line: 'ps: operation not permitted' },
+  { file: 'tests/zz.test.js', name: 'inner fails', line: 'Expected values to be strictly equal:' },
+];
+const detailsSpec = (blocks, extra = []) => [
+  '✖ a live pid reads as live (0.423333ms)',
+  '▶ outer',
+  '  ✖ inner fails (0.429833ms)',
+  '  ✔ inner ok (0.067625ms)',
+  '✖ outer (0.713583ms)',
+  'ℹ tests 5',
+  'ℹ fail 3',
+  'ℹ duration_ms 87.564458',
+  '',
+  '✖ failing tests:',
+  '',
+  ...blocks,
+  ...extra,
+].join('\n');
+const SPEC_LIVE_PID = [
+  `test at ${DETAILS_FILE}:2:1`,
+  '✖ a live pid reads as live (0.423333ms)',
+  '  Error: ps: operation not permitted',
+  `      at TestContext.<anonymous> (${DETAILS_FILE}:2:44)`,
+  '      at Test.runInAsyncScope (node:async_hooks:226:14)',
+  '',
+];
+const SPEC_INNER = [
+  `test at ${DETAILS_FILE}:3:33`,
+  '✖ inner fails (0.429833ms)',
+  '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:',
+  '  ',
+  '  1 !== 2',
+  '  ',
+  `      at TestContext.<anonymous> (${DETAILS_FILE}:3:64)`,
+  '      at Test.runInAsyncScope (node:async_hooks:226:14) {',
+  '    generatedMessage: true,',
+  "    code: 'ERR_ASSERTION'",
+  '  }',
+  '',
+];
+const SPEC_NOMSG = [
+  `test at ${DETAILS_FILE}:4:1`,
+  '✖ nomsg (0.045ms)',
+  '  Error',
+  `      at TestContext.<anonymous> (${DETAILS_FILE}:4:27)`,
+  '      at Test.runInAsyncScope (node:async_hooks:226:14)',
+  '',
+];
+const SPEC_TODO = [
+  `test at ${DETAILS_FILE}:5:1`,
+  '⚠ todo fails (0.038ms) # TODO',
+  '  Error: todo boom',
+  `      at TestContext.<anonymous> (${DETAILS_FILE}:5:42)`,
+];
+const detailsTapPoint = (n, name, key, error, extra = []) => [
+  `not ok ${n} - ${name}`,
+  '  ---',
+  '  duration_ms: 0.409417',
+  "  type: 'test'",
+  `  location: '${DETAILS_FILE}:2:1'`,
+  `  failureType: '${key}'`,
+  ...error,
+  "  code: 'ERR_TEST_FAILURE'",
+  ...extra,
+  '  ...',
+];
+const TAP_LIVE_PID = detailsTapPoint(1, 'a live pid reads as live', 'testCodeFailure', ["  error: 'ps: operation not permitted'"], [
+  '  stack: |-',
+  `    TestContext.<anonymous> (${DETAILS_FILE}:2:44)`,
+]);
+const TAP_INNER = [
+  '    not ok 1 - inner fails',
+  '      ---',
+  "      type: 'test'",
+  `      location: '${DETAILS_FILE}:3:33'`,
+  "      failureType: 'testCodeFailure'",
+  '      error: |-',
+  '        Expected values to be strictly equal:',
+  '        ',
+  '        1 !== 2',
+  '        ',
+  "      code: 'ERR_ASSERTION'",
+  '      ...',
+];
+const TAP_OUTER = detailsTapPoint(2, 'outer', 'subtestsFailed', ["  error: '1 subtest failed'"]);
+const detailsTap = (...blocks) => ['TAP version 13', ...blocks.flat(), '1..4', '# tests 5', '# fail 3'].join('\n');
+const detailsCrlf = (s) => s.replace(/\n/g, '\r\n');
+
+test('failingTestDetails: spec lists each failing test with its first line', () => {
+  const log = detailsSpec([...SPEC_LIVE_PID, ...SPEC_INNER]);
+  assert.deepStrictEqual(failingTestDetails(log, 'spec', { cwd: DETAILS_CWD }), DETAILS_EXPECTED);
+});
+
+test('failingTestDetails: TAP twin gives the same entries and leaves out the subtestsFailed parent', () => {
+  const log = detailsTap(TAP_LIVE_PID, TAP_INNER, TAP_OUTER);
+  const got = failingTestDetails(log, 'tap', { cwd: DETAILS_CWD });
+  assert.deepStrictEqual(got, DETAILS_EXPECTED);
+  assert.ok(!got.some((d) => d.name === 'outer'));
+});
+
+test('failingTestDetails: a failure with no message line has line null (spec and TAP)', () => {
+  const spec = failingTestDetails(detailsSpec(SPEC_NOMSG), 'spec', { cwd: DETAILS_CWD });
+  assert.deepStrictEqual(spec, [{ file: 'tests/zz.test.js', name: 'nomsg', line: null }]);
+  const tap = failingTestDetails(detailsTap(detailsTapPoint(3, 'nomsg', 'testCodeFailure', ["  error: ''"])), 'tap', { cwd: DETAILS_CWD });
+  assert.deepStrictEqual(tap, [{ file: 'tests/zz.test.js', name: 'nomsg', line: null }]);
+});
+
+test('failingTestDetails: a TODO failure is not listed', () => {
+  assert.deepStrictEqual(failingTestDetails(detailsSpec([...SPEC_LIVE_PID, ...SPEC_TODO]), 'spec', { cwd: DETAILS_CWD }), [DETAILS_EXPECTED[0]]);
+  const todo = detailsTapPoint(4, 'todo fails # TODO', 'testCodeFailure', ["  error: 'todo boom'"]);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(TAP_LIVE_PID, todo), 'tap', { cwd: DETAILS_CWD }), [DETAILS_EXPECTED[0]]);
+});
+
+test('failingTestDetails: an error: value quoting a not ok line invents no test', () => {
+  const quoting = detailsTapPoint(8, 'wrapper', 'testCodeFailure', [
+    '  error: |-',
+    '    not ok 9 - fake',
+    '      ---',
+    "      failureType: 'subtestsFailed'",
+    '      ...',
+  ]);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(quoting), 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'wrapper', line: 'not ok 9 - fake' }]);
+});
+
+test('failingTestDetails: CRLF output gives the same entries', () => {
+  const spec = detailsCrlf(detailsSpec([...SPEC_LIVE_PID, ...SPEC_INNER]));
+  assert.deepStrictEqual(failingTestDetails(spec, 'spec', { cwd: DETAILS_CWD }), DETAILS_EXPECTED);
+  const tap = detailsCrlf(detailsTap(TAP_LIVE_PID, TAP_INNER, TAP_OUTER));
+  assert.deepStrictEqual(failingTestDetails(tap, 'tap', { cwd: DETAILS_CWD }), DETAILS_EXPECTED);
+});
+
+test('failingTestDetails: a spec parent whose child fails is not listed (Node prints only the child)', () => {
+  const child = [
+    `test at ${DETAILS_FILE}:2:30`,
+    '✖ child fails (0.699042ms)',
+    '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:',
+    '  ',
+    '  1 !== 2',
+    '',
+  ];
+  const log = ['▶ suite parent', '  ✖ child fails (0.699042ms)', '✖ suite parent (1.1745ms)', 'ℹ tests 1', 'ℹ fail 1', '', '✖ failing tests:', '', ...child].join('\n');
+  assert.deepStrictEqual(failingTestDetails(log, 'spec', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'child fails', line: 'Expected values to be strictly equal:' }]);
+});
+
+test('failingTestDetails: a TAP name is read untrimmed, trailing space included', () => {
+  const spaced = detailsTapPoint(1, 'spaced name ', 'testCodeFailure', ["  error: 'boom'"]);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(spaced), 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'spaced name ', line: 'boom' }]);
+});
+
+test('failingTestDetails: a TAP name ending in \\r keeps it as its last byte, and a name holding U+2028 does not throw', () => {
+  const cr = detailsTapPoint(1, 'cr name\r', 'testCodeFailure', ["  error: 'boom'"]);
+  const log = detailsTap(cr).replace(/\n/g, '\r\n');
+  assert.deepStrictEqual(failingTestDetails(log, 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'cr name\r', line: 'boom' }]);
+  const sep = detailsTapPoint(2, 'sep\u2028name', 'testCodeFailure', ["  error: 'boom'"]);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'sep\u2028name', line: 'boom' }]);
+});
+
+test('failingTestDetails: a TAP error value holding U+2028 or U+2029 yields its first line, never a throw', () => {
+  for (const ch of ['\u2028', '\u2029']) {
+    const p = detailsTapPoint(1, 'sep error', 'testCodeFailure', [`  error: 'first${ch}second'`]);
+    assert.deepStrictEqual(failingTestDetails(detailsTap(p), 'tap', { cwd: DETAILS_CWD }),
+      [{ file: 'tests/zz.test.js', name: 'sep error', line: 'first' }]);
+  }
+});
+
+test('failingTestsByFile: a normal TAP log names every failing point per file; ownOnly leaves out the subtestsFailed parent', () => {
+  const log = detailsTap(TAP_LIVE_PID, TAP_INNER, TAP_OUTER);
+  assert.deepStrictEqual([...failingTestsByFile(log, 'tap', { cwd: DETAILS_CWD })],
+    [['tests/zz.test.js', ['a live pid reads as live', 'inner fails', 'outer']]]);
+  assert.deepStrictEqual([...failingTestsByFile(log, 'tap', { cwd: DETAILS_CWD, ownOnly: true })],
+    [['tests/zz.test.js', ['a live pid reads as live', 'inner fails']]]);
+});
+
+test('failingTestsByFile: a TAP name holding U+2028 or U+2029 is listed with the separator kept, never a throw', () => {
+  for (const ch of ['\u2028', '\u2029']) {
+    const sep = detailsTapPoint(2, `sep${ch}name`, 'testCodeFailure', ["  error: 'boom'"]);
+    assert.deepStrictEqual([...failingTestsByFile(detailsTap(TAP_LIVE_PID, sep), 'tap', { cwd: DETAILS_CWD })],
+      [['tests/zz.test.js', ['a live pid reads as live', `sep${ch}name`]]]);
+  }
+});
+
+test('failingTestDetails: a thrown lower-case string keeps its prefix, an Error class loses it', () => {
+  const lower = [
+    `test at ${DETAILS_FILE}:2:1`, '✖ thrown string (0.1ms)', '  timeout: waited', `      at x (${DETAILS_FILE}:2:1)`, '',
+  ];
+  const got = failingTestDetails(detailsSpec([...lower, ...SPEC_LIVE_PID]), 'spec', { cwd: DETAILS_CWD });
+  assert.deepStrictEqual(got.map((d) => d.line), ['timeout: waited', 'ps: operation not permitted']);
+});
+
+test('failingTestDetails: vitest summary output returns []', () => {
+  const vitest = [' FAIL  tests/a.test.js > suite > works', 'AssertionError: nope', ' Test Files  1 failed (1)', '      Tests  1 failed (1)'].join('\n');
+  assert.strictEqual(sniffFamily(vitest), 'summary');
+  assert.deepStrictEqual(failingTestDetails(vitest, 'summary', { cwd: DETAILS_CWD }), []);
 });

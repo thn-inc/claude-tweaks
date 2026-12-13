@@ -209,7 +209,7 @@ test('AC4.1: a scoreItem that throws is reported and the next item still runs', 
   assert.ok(!stamped(s.root));
 });
 
-const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]';
 
 test('usage: no argument is exit 2, --help is exit 0, a flag or a second argument is exit 2', async () => {
   const s = setup();
@@ -383,6 +383,29 @@ test('AC13.1: every stdout line parses and starts with {"item":', async () => {
   await run([replaySet([1, 2], { sizes: { 2: 'large' } })], s.deps);
   assert.ok(s.out.length > 0);
   for (const l of s.out) { JSON.parse(l); assert.ok(l.startsWith('{"item":')); }
+});
+
+test('usage names --wider, and --wider reaches scoreItem as wider: true, once only (#7016)', async () => {
+  const s = setup();
+  assert.equal(await run(['--help'], s.deps), 0);
+  assert.ok(s.out[0].includes('[--wider]'));
+  const seen = [];
+  const t = setup({ scoreItem: async (a) => { seen.push(a.wider); return { line: lineOf(a.item.name) }; } });
+  assert.equal(await run([replaySet([1]), '--wider'], t.deps), 0);
+  assert.equal(await run([replaySet([1])], t.deps), 0);
+  assert.deepEqual(seen, [true, false]);
+  assert.ok(stamped(t.root), 'the default route and items write the stamp with --wider too');
+  const u = setup();
+  assert.equal(await run([replaySet([1]), '--wider', '--wider'], u.deps), 2);
+  assert.deepEqual(u.err, [USAGE]);
+});
+
+test('a warning from scoreItem reaches stderr through the path scrubber (#7016)', async () => {
+  const s = setup();
+  const set = replaySet([1]);
+  s.deps.scoreItem = async ({ item, deps }) => { deps.warn(`item ${item.name}: skipped under ${set}`); return { line: lineOf(item.name) }; };
+  assert.equal(await run([set], s.deps), 0);
+  assert.ok(s.err.some((l) => l.startsWith('item 1: skipped under <replay set>')), s.err.join('|'));
 });
 
 test('usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line', async () => {

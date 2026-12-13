@@ -20,6 +20,7 @@ const build = require('../../plugin/bin/lib/engine/build');
 const testStep = require('../../plugin/bin/lib/engine/test-step');
 const review = require('../../plugin/bin/lib/engine/review');
 const baseTest = require('../../plugin/bin/lib/engine/base-test');
+const limits = require('../../plugin/bin/lib/engine/limits');
 const findings = require('../../plugin/bin/lib/engine/findings');
 const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
@@ -240,7 +241,9 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
     if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
     if (trips >= proc.roundTrips) return out({ built: visit.built, tree: chk, held: thirdTrip('convention-not-read') });
     trips += 1;
-    material = { ...material, convention: got.docs };
+    // the engine's one-trip `limit-note` is read by the visit it was set for only: checkpoint.carriedMaterial drops it, as
+    // run-item's conventionTrip does
+    material = { ...checkpoint.carriedMaterial(material), convention: got.docs };
     start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
   }
 }
@@ -283,7 +286,7 @@ function silencesInARow(ends) {
   return k;
 }
 
-async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null, scrub = (t) => String(t) }) {
+async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null, wider = false, scrub = (t) => String(t) }) {
   const n = item.name;
   const number = Number(n);
   const itemDir = path.join(scratch, 'items', `replay-${n}`);
@@ -337,7 +340,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const ctx = {
     proc, itemDir, workDir, settingsDir: path.join(scratch, 'settings'), outDir: itemDir, number, title: item.title,
     account: 'replay', model: models.implement.model, effort: models.implement.effort, github, projectCard,
-    launchWorker: deps.launchWorker, now: deps.now,
+    launchWorker: deps.launchWorker, now: deps.now, wider: wider === true, // run-item passes `wider: admitted.wider === true`
   };
   // 4-7. Build and its checks, a local commit of the tree it left, the affected tests on it, and Review of the diff, visit
   // by visit, with the trips back in the engine's order and on its one counter: run-item's testPhase sends failing tests
@@ -379,7 +382,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const tripBack = (reason, more) => {
       if (trips < proc.roundTrips) {
         trips += 1;
-        handed = { ...handed, ...more };
+        // the one-trip `limit-note` is carried by no trip but the one that sets it: checkpoint.carriedMaterial drops it, as
+        // run-item's materialOf does
+        handed = { ...checkpoint.carriedMaterial(handed), ...more };
         start = { tree: tree.tree, card: checkpoint.readCard(itemDir) };
         return true;
       }
@@ -404,7 +409,21 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const passed = tested.outcome === 'passed';
     if (testsFirstTime === null) testsFirstTime = passed;
     testsLastTime = passed;
+    // run-item's testPhase, a failed Test with a base: the sandbox-refusal check comes before any base comparison. A changed
+    // test file whose own failure block shows a refusal of the table's (limits.sandboxRefusal) goes back to Build at once,
+    // `tests-failed` on the one counter, with the table's note beside the failing output; a throw reads as no refusal.
+    let refusal = null;
     if (!passed && !held) {
+      try {
+        refusal = limits.sandboxRefusal({ output: tested.output, refusals: limits.refusalsOf(limits.loadLimits()), workDir, changed });
+      } catch (err) {
+        // as the engine says it (run-item's testPhase), on the run's stderr: a skipped check is never silent
+        refusal = null;
+        deps.warn(`item ${n}: the sandbox-refusal check was skipped: ${firstLine(err)}`);
+      }
+      if (refusal && tripBack('tests-failed', { 'failing-output': tested.output, 'limit-note': refusal.note })) continue;
+    }
+    if (!passed && !held && !refusal) {
       // testPhase's base comparison, by the engine's own compareWithBase. The harness has no branch to put the copy back
       // from, so the copy's commit is the base (ensureCopy finds HEAD where the base run left it and only the tree is put
       // back), and HEAD goes back to the local commit after.
@@ -477,16 +496,18 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
 }
 
 // -> { line } | { notRun }. Never throws.
-async function scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', deps = {}, signal, weights = null }) {
+async function scoreItem({ item, root, scratch, proc, card, models, scrub, route = 'small', deps = {}, signal, weights = null, wider = false }) {
   const seams = {
     launchWorker: deps.launchWorker || worker.launchWorker,
     runTestCommand: deps.runTestCommand || worker.runTestCommand,
     runInstallCommand: deps.runInstallCommand || worker.runInstallCommand,
     openPackages: deps.openPackages || worker.openPackages,
     now: deps.now || (() => new Date()),
+    // a caller that passes no warn still sees a skipped check, on stderr and scrubbed
+    warn: deps.warn || ((line) => process.stderr.write(`${scrub(line)}\n`)),
   };
   try {
-    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, scrub });
+    const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, wider, scrub });
     return { line: scrubDeep(line, scrub) };
   } catch (err) {
     const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;
