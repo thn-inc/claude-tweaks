@@ -1434,14 +1434,18 @@ function plantSessionClaim(w, { issue = 9, hoursAgo = 31, release = '6.0.0' } = 
 const twoWaiting = (t) => givenWorld(t, [[5302, [gbBody(5302)]], [5303, [gbBody(5303)]]]);
 
 test('AC1.1 (status): engine status prints the pull block after the not-with-the-engine block', (t) => {
-  const w = twoWaiting(t);
-  const claimedAt = plantSessionClaim(w);
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/ui/**'), sha7: '3fa9c02' });
+  w.issues.set(5303, goodIssue({ number: 5303, labels: ['ready', 'size:low', 'auto:build'], body: 'A screen.\n\n### Key Files\n\n- `src/ui/page.js`\n' }));
+  plantSessionClaim(w);
   const r = ask(w);
-  const items = status.doorRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() })[0].items;
-  const last = { issue: 9, claimedAt, release: '6.0.0' };
   const i = r.lines.indexOf(`not with the engine · ${SLUG}`);
-  assert.deepStrictEqual(r.lines.slice(r.lines.indexOf('', i) + 1), pullWaitModule.blockLines({ repo: SLUG, items, last, engineRelease: VERSION, now: now(w) }));
-  assert.ok(pullBlockOf(r.lines, SLUG).some((l) => l.includes('from plugin 6.0.0') && l.includes('31 h') && l.includes(`older than this engine's ${VERSION}`)), pullBlockOf(r.lines, SLUG).join('\n'));
+  assert.deepStrictEqual(r.lines.slice(r.lines.indexOf('', i) + 1), [
+    `waits for the session lane's next pull · ${SLUG}`,
+    '  2 items · the oldest: #5303, a screen path, 0 min ago',
+    `  the session lane last claimed an item here 31 h ago: #9, from plugin 6.0.0, older than this engine's ${VERSION}`,
+    "  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.",
+  ]);
   assert.strictEqual(r.code, 0);
 });
 
@@ -1501,6 +1505,16 @@ test('AC7.1 (status): an item\'s age is its latest of the ready put-on, the gran
   w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-20T08:00:00Z', number: 5302 });
   const items = status.doorRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() })[0].items;
   assert.strictEqual(items[0].since, '2026-12-20T08:00:00.000Z');
+});
+
+test('AC7.1 (status): an item the door leaves for another reason is dated by its grant, not by a given-back comment on it', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  w.issues.get(5302).body += `\n\n${MARKER}`; // the door's reason is the failing base, whatever comment stands
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-11-20T08:00:00Z', number: 5302 });
+  const items = status.doorRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() })[0].items;
+  assert.strictEqual(items[0].reason, 'failing-base');
+  assert.strictEqual(items[0].givenBack, undefined); // marks 1 to 5 decide before the comments are read (door.js:348), so the door never pairs another reason with a comment
+  assert.strictEqual(items[0].since, '2026-12-01T09:00:00.000Z'); // the grant, not the newer given-back comment
 });
 
 // ---- #7026: what waits for a part before it ----
