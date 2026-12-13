@@ -25,6 +25,7 @@ const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
 const { STEPS, routeWorkerSteps, parseEventLines } = require('./shapes');
 const { CARD_PATH, POLICY_PATH, readMain, keyFilesOf, gatherDoor, verdict, DoorSetupError } = require('./door');
+const { isPart } = require('./order');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -183,6 +184,8 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
       projectCard: card,
       models,
       issue: { title: issue.title, body: issue.body },
+      // a part's builder is handed its order's body (#7026): only behind the setting line, where a part is let through
+      order: door.facts.setting.wider && isPart(issue) && issue.order ? issue.order : null,
       keyFiles: door.facts.keyFiles,
       conventions: door.conventions,
       mode: named ? 'named' : 'loop',

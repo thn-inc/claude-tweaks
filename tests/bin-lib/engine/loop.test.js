@@ -142,7 +142,7 @@ const at = (hhmm) => `2026-12-01T${hhmm}:00Z`;
 
 // A fake GitHub as in check.test.js: `fileAtMain` from a map of cards (an Error is thrown), `api` answering the open-issues
 // query (filtered by the query's labels) and the `timelineItems` query from in-memory issues and label events per repository.
-function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {} }) {
+function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {}, policies = {}, bodies = {}, merged = {}, failIssue = [] }) {
   const calls = [];
   const permissionCalls = [];
   const timelineCalls = [];
@@ -159,13 +159,34 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
     engineMatcher: () => (login) => login === 'engine-bot',
     fileAtMain: (slug, p) => {
       calls.push(['fileAtMain', slug, p]);
+      if (p === '.claude-tweaks/policy.yml' && policies[slug] instanceof Error) throw policies[slug];
+      if (p === '.claude-tweaks/policy.yml') return policies[slug] === undefined ? null : { text: policies[slug], sha7: 'bbbbbbb' };
       assert.strictEqual(p, CARD_PATH);
       const c = cards[slug];
       if (c instanceof Error) throw c;
       return c === undefined ? null : { text: c, sha7: 'aaaaaaa' };
     },
+    // what the door reads of one issue (#7026): the issue itself, its claim (none), its events and the merged state of a blocking issue
+    issue: (slug, n) => {
+      calls.push(['issue', slug, n]);
+      const i = (issues[slug] || []).find((x) => x.number === n);
+      if (failIssue.includes(n)) throw new GithubError(`issue ${slug}#${n}`, 'HTTP 502');
+      return { number: n, title: `Thing ${n}`, body: bodies[`${slug}#${n}`] || '', state: 'OPEN', labels: i.labels, parent: i.parent, subIssues: i.subIssues, blockedBy: { nodes: [], totalCount: 0 } };
+    },
     api: (args, call) => {
       calls.push(args);
+      const claimRead = /^repos\/([^/]+\/[^/]+)\/contents\/claims\/issue-(\d+)\.json/.exec(String(args[0]));
+      if (claimRead) return { stdout: null, failure: null, status: 404 };
+      const evRead = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/events$/.exec(String(args[0]));
+      if (evRead) {
+        const rows = rowsFor(evRead[1], Number(evRead[2]));
+        return { stdout: rows.map((e, k) => JSON.stringify({ id: k + 1, event: e.event === 'unlabeled' ? 'unlabeled' : 'labeled', label: { name: e.name }, actor: { login: e.by || 'maintainer', type: e.actorType || 'User' }, created_at: e.at })).join('\n'), failure: null, status: null };
+      }
+      if (args.some((a) => String(a).includes('closedByPullRequestsReferences'))) {
+        const f = Object.fromEntries(args.filter((a) => /^(owner|name|number)=/.test(String(a))).map((a) => String(a).split(/=(.*)/s).slice(0, 2)));
+        const done = merged[`${f.owner}/${f.name}#${f.number}`] === true;
+        return { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state: done ? 'CLOSED' : 'OPEN', stateReason: done ? 'COMPLETED' : null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } }), failure: null, status: null };
+      }
       const perm = /collaborators\/([^/]+)\/permission$/.exec(String(args[0]));
       if (perm) {
         const login = decodeURIComponent(perm[1]);
@@ -298,6 +319,120 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
   });
   const { items } = loop.listCandidates({ github, dir });
   assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: at('00:00') }]);
+});
+
+// ---- engine-takes-wider (#7026): the parts of an order, decided by the door ----
+const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const WHO = () => ({ host: 'machine-a', machine: 'machine-id-a', now: () => new Date('2026-12-02T10:00:00Z') });
+const PART = (n, extra = {}) => iss(n, SHAPED, { parent: 40, ...extra });
+const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [] }) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue });
+  return { A, dir, f, list: (extra = {}) => loop.listCandidates({ github: f.github, dir, doorWho: WHO, ...extra }) };
+};
+const BLOCKED = 'Blocked by #5\n';
+
+test('with engine-takes-wider on, a small part whose blocking part is merged is a candidate', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], bodies: { 'acme/widgets#6': BLOCKED, 'acme/widgets#7': 'No blocker.\n' }, merged: { 'acme/widgets#5': true } });
+  const r = w.list();
+  assert.deepStrictEqual(r.items, [{ repo: w.A, number: 6, merge: false, grantedAt: at('00:00') }, { repo: w.A, number: 7, merge: false, grantedAt: at('00:00') }]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [6, 7]);
+});
+
+test('with engine-takes-wider on, a part carrying a merge grant is in the merge lane with its grant time, as a single issue is', (t) => {
+  const w = wideWorld(t, {
+    issues: [iss(2, [...SHAPED, 'auto:merge']), PART(6, { labels: [...SHAPED, 'auto:merge'] })],
+    history: { 2: [{ at: at('08:00'), name: 'auto:merge' }], 6: [{ at: at('09:00'), name: 'auto:merge' }] },
+  });
+  assert.deepStrictEqual(keys(w.list().items), [`${w.A}#2 merge ${at('08:00')}`, `${w.A}#6 merge ${at('09:00')}`]);
+});
+
+test('with engine-takes-wider on, a small part whose blocking part is not merged is not a candidate', (t) => {
+  const w = wideWorld(t, { issues: [PART(6)], bodies: { 'acme/widgets#6': BLOCKED }, merged: {} });
+  const r = w.list();
+  assert.deepStrictEqual(r.items, []);
+  const { facts } = r.lines.get(w.A);
+  assert.deepStrictEqual([facts.candidates, facts.waiting, facts.setAside, facts.unread], [[], [], [], []], 'a part that waits is in no list');
+});
+
+test('with engine-takes-wider on, a waiting part that also carries set-aside is in no list', (t) => {
+  const w = wideWorld(t, {
+    issues: [PART(6, { labels: [...SHAPED, 'set-aside'] })], bodies: { 'acme/widgets#6': BLOCKED },
+    history: { 6: [{ at: at('09:00'), name: 'set-aside' }] },
+  });
+  const { items, lines } = w.list();
+  assert.deepStrictEqual(items, []);
+  const { facts } = lines.get(w.A);
+  assert.deepStrictEqual([facts.candidates, facts.waiting, facts.setAside], [[], [], []], 'the wait is read before set-aside, so the part is in neither');
+  // the same part with its blocking part merged is the session's (set aside): in no list either
+  const merged = wideWorld(t, {
+    issues: [PART(6, { labels: [...SHAPED, 'set-aside'] })], bodies: { 'acme/widgets#6': BLOCKED }, merged: { 'acme/widgets#5': true },
+    history: { 6: [{ at: at('09:00'), name: 'set-aside' }] },
+  }).list();
+  assert.deepStrictEqual([merged.items, merged.lines.get('acme/widgets').facts.setAside], [[], []]);
+});
+
+test('with engine-takes-wider absent or off, a part is not listed and no door read is made for it', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\n', 'engine-takes-wider: on\n', 'engine-takes-small: on\nengine-takes-wider: off\n']) {
+    const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), PART(6)] });
+    assert.deepStrictEqual(keys(w.list().items), [`${w.A}#1 ${at('00:00')}`], String(policy));
+    assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'the door read no issue');
+  }
+  // no part in the repository: the policy file is not read at all
+  const none = wideWorld(t, { issues: [iss(1, SHAPED)] });
+  none.list();
+  assert.ok(!none.f.calls.some((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml'));
+});
+
+test('with engine-takes-wider on, a pass deciding two parts reads the policy file once', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7), PART(8)] });
+  assert.strictEqual(w.list().items.length, 3);
+  assert.strictEqual(w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml').length, 1);
+});
+
+test('an order parent is never a candidate, with the line on', (t) => {
+  const w = wideWorld(t, { issues: [iss(40, SHAPED, { subIssues: 2 }), PART(6, { subIssues: 1 }), PART(7)] });
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [7]);
+});
+
+test('with engine-takes-wider on, a part that is not small or not granted is not a candidate; a single issue is still listed as before', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), PART(6, { labels: ['ready', 'size:medium', 'auto:build'] }), PART(7, { labels: ['ready', 'size:low'] })] });
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [1]);
+});
+
+test('with engine-takes-wider on, a part whose door read fails is unread and the pass goes on', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], failIssue: [6] });
+  const r = w.list();
+  assert.deepStrictEqual(r.items.map((i) => i.number), [7]);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6; it is not taken this pass`);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
+});
+
+test('with engine-takes-wider on, a part held by this engine whose door read fails is unread and quiet', (t) => {
+  const w = wideWorld(t, { issues: [PART(6, { labels: [...SHAPED, 'bot:in-progress'] })], failIssue: [6] });
+  const r = w.list({ checkpointOf: (item) => (item === `${w.A}#6` ? { item, last: null } : null) });
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
+  assert.strictEqual(r.unread.has(w.A), false, 'the pass does not say it is not taking an item it holds');
+});
+
+test('a policy file that cannot be read puts every part in unread: the parts do not vanish as if the line were absent', (t) => {
+  const w = wideWorld(t, { policy: new GithubError('.claude-tweaks/policy.yml at acme/widgets', 'HTTP 502'), issues: [iss(1, SHAPED), PART(6), PART(7)] });
+  const r = w.list();
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6, 7]);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6, #7; they are not taken this pass`);
+  assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'no part is read');
+});
+
+test('with engine-takes-wider on, two parts blocked on the same issue read its merged state and the card once a pass; the next pass reads them again', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], bodies: { 'acme/widgets#6': BLOCKED, 'acme/widgets#7': BLOCKED }, merged: { 'acme/widgets#5': true } });
+  const mergedReads = () => w.f.calls.filter((c) => c.some((a) => String(a).includes('closedByPullRequestsReferences'))).length;
+  const cardReads = () => w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === CARD_PATH).length;
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [6, 7]);
+  assert.deepStrictEqual([mergedReads(), cardReads()], [1, 2], 'one merged-state read; the card once for the list and once for both parts');
+  w.list();
+  assert.deepStrictEqual([mergedReads(), cardReads()], [2, 4], 'a new pass reads them again');
 });
 
 test('AC13.1: candidatesOf never lists an engine-settings issue that also carries auto:build, ready and small', (t) => {

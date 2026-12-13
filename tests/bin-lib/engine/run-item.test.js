@@ -690,6 +690,19 @@ test('a hard kill during visit 2 after a convention trip resumes with the same m
   assert.ok(readText(path.join(w.workDir, 'plugin', 'skills', 'x.md')).includes('v1'), 'visit 1\'s edits are kept');
 });
 
+test('a part\'s order is in the material of its first visit and survives a hard kill and resume (#7026)', async (t) => {
+  const w = world(t);
+  const WIDER = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  w.issues.set(7, goodIssue({ parent: 3, order: { number: 3, title: 'The order', body: 'ORDER-BODY-MARK' } }));
+  w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'), card: cardText('done') });
+  await new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); go(w, { ctx: { policy: WIDER } }); });
+  assert.match(w.launches[0].input, /### The order this part belongs to\n#3 The order\n\nORDER-BODY-MARK/);
+  secondEngine(w);
+  w.queue.push({ card: cardText('done') });
+  await go(w);
+  assert.ok(w.launches[1].input.includes('ORDER-BODY-MARK'), 'the resumed visit is handed the order from material.json');
+});
+
 function killMidBuildAfterQueue(w) {
   return new Promise((resolve) => { w.queue.push({ hang: true, onHang: resolve, card: null }); go(w); });
 }

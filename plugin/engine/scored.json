@@ -3,7 +3,7 @@
   "v": 2,
   "routes": {
     "small": {
-      "hash": "00e8e8ad8be15b0e8072299838dea75b9006d7f8e7712d93af332d9547df841d",
+      "hash": "2fba91e5d93fba1135c0a2ed035f55afbdd151b70234f7d4a32e56c93fc709ae",
       "scored": [
         "docs/workers/hooks.md",
         "docs/workers/skill-text.md",
@@ -18,7 +18,7 @@
         "plugin/engine/briefs/implement.md": "bba0c3df86bfc0ad34240f06c046b3d735b2b9ca40d7df6f225386ee3d2fe331",
         "plugin/engine/briefs/needs.md": "7d6bff9f13b7802808a517b953188083795fb4398d86e26c9f41af88c7d94303",
         "plugin/engine/briefs/review.md": "a7987ac9e0ae4ffe32b0a8207a7f6ada1f20700f44d9cf0d2922f04076a655ca",
-        "process.json#small": "9cb1ad76e62f0f6a3659f55e6b1587fbd59ed84fa4db267b430cd5224983bf7c"
+        "process.json#small": "1627c564c932c2db47c3b859c00c9cba3732af9d3cf043c5079b9362d7c5cc38"
       },
       "runs": [
         {
@@ -26,7 +26,7 @@
           "items": "small",
           "of": 17,
           "passes": 0,
-          "points": 0.5,
+          "points": 0.46,
           "median": 0.03,
           "merged": 0,
           "ceilings": 0,
