@@ -1685,6 +1685,19 @@ test('an open part that is not ready still shows the blocker it will meet', (t) 
   assert.ok(line.includes('#7008 small, not ready, waits for #7003'), line);
 });
 
+test('a blocker whose state cannot be read, on a ready part or a not-ready one, makes the code 1', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.\nBlocked by #99999999999', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  const r = orderOf(w);
+  assert.ok(r.lines[1].includes('#7008 small, not ready, waits for #99999999999 (state unreadable)'), r.lines[1]);
+  assert.strictEqual(r.code, 1);
+  const x = orderWorld(t);
+  x.issues.set(7004, sized(7004, 'low', 'Blocked by #99999999999', ['src/a.js']));
+  const ready = orderOf(x);
+  assert.ok(ready.lines.join('\n').includes('#7004 small, waits for #99999999999 (state unreadable)'), ready.lines.join('\n'));
+  assert.strictEqual(ready.code, 1);
+});
+
 test('a project card the door cannot use makes every part read as could not be read, and the code is 1', (t) => {
   const w = orderWorld(t);
   w.files.set(CARD, { text: 'not: [a card', sha7: '3fa9c02' });

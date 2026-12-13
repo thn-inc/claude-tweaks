@@ -102,7 +102,7 @@ function early(facts, release) {
   if (facts.blockedBy.length) {
     const refs = facts.blockedBy.map(oneLine).join(', ');
     return wider
-      ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${where} waits for ${refs}: a part before it is not merged` }
+      ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${where} waits for ${refs}: a blocking issue is not merged` }
       : { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${refs}` };
   }
   if (hasBaseFailedMarker(issue.body)) return session('failing-base', `${where} carries the engine's failing-base marker: it is the session lane's whatever its size`);

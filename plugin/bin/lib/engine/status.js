@@ -526,7 +526,9 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
         if (!labels.includes(LABELS.READY)) holds.push('not ready');
         else if (!facts.granted) holds.push('no grant');
         // not in line, the door reads no blocker: the one it will meet once it is ready is read here
-        const blocking = facts.blockedBy.length ? facts.blockedBy : facts.setting.wider && !labels.includes(LABELS.READY) ? waitsOn({ github: client, slug: part.repo, issue: got.issue }).map((w) => w.text) : [];
+        const held = facts.blockedBy.length ? got.waits : facts.setting.wider && !labels.includes(LABELS.READY) ? waitsOn({ github: client, slug: part.repo, issue: got.issue }) : [];
+        if (held.some((h) => h.unreadable)) code = 1; // a blocker whose state cannot be read is a state unknown, as the waits rows count it
+        const blocking = facts.blockedBy.length ? facts.blockedBy : held.map((h) => h.text);
         if (blocking.length) holds.push(`waits for ${refsText(blocking)}`);
         if (facts.keyFiles.some((f) => matchesAny(f, guardedGlobs(got.card)))) guarded.push(label);
       }

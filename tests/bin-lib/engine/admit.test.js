@@ -785,7 +785,7 @@ test('AC1.1 (admit): with the setting line on, a part whose blocker has a merged
 
 test('AC1.2 (admit): a blocker closed as not planned refuses the part with part-not-merged', () => {
   const r = run(partWorld({ issue: { state: 'CLOSED' }, reason: 'NOT_PLANNED' }), { policy: WIDER_POLICY });
-  assert.deepStrictEqual([r.ok, r.refused, r.event.reason, r.text], [false, 'part-not-merged', 'part-not-merged', 'acme/widgets#7 waits for #5: a part before it is not merged']);
+  assert.deepStrictEqual([r.ok, r.refused, r.event.reason, r.text], [false, 'part-not-merged', 'part-not-merged', 'acme/widgets#7 waits for #5: a blocking issue is not merged']);
 });
 
 test('AC5: with the setting line on, a part\'s plan carries its order; a single item, or a part without the line, has none', () => {

@@ -61,7 +61,7 @@ test('AC2.1: with the setting line on, a part with no blocking lines and size:lo
 test('AC2.2: an item that waits is taken by neither lane even when it also carries set-aside (row 4 before row 7)', () => {
   const v = verdict(base({ ...WIDER, setAside: true, blockedBy: ['#5'] }), RELEASE);
   assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5']]);
-  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5: a part before it is not merged');
+  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5: a blocking issue is not merged');
 });
 
 test('several marks at once: the first in the table order decides, and without the setting line main\'s order is kept', () => {

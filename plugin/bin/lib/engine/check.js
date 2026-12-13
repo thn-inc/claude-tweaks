@@ -130,8 +130,9 @@ function readSingles({ github, slug, dir, machine = os.hostname(), machineId, no
   const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
   const countedPart = (i) => wider && i.parent !== null && i.subIssues === 0 && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
   const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
+  const withParts = singles.some((i) => i.parent !== null); // parts are counted only behind the setting line
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
-  return { flat, limit, all, singles, isHeld };
+  return { flat, limit, all, singles, withParts, isHeld };
 }
 
 // Whether the door says a part of an order waits (a blocking part not merged); a read that fails is a wait here, so the part is not counted.
@@ -181,14 +182,14 @@ function compareAdmissions({ github, slug, dir, machine, machineId, now }) {
 function checkRepository({ github, slug, dir, machine, machineId, now }) {
   const { card, refusal } = readCard({ github, slug });
   if (card === undefined) return { lines: [refusal], code: 1 };
-  const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
+  const { flat, limit, all, singles, withParts, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
   const total = Math.max(all.total, all.issues.length) - all.issues.filter(isSettingsIssue).length; // the settings issue is no single issue, so it is no part of the count either
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [], unreadable: [] };
   const { rows: rowOfIssue, merges } = grantRows({ github, slug, list: singles, isHeld });
   for (const i of singles) rows[rowOfIssue.get(i.number)].push(i);
 
-  const lines = [`${slug}: ${singles.length} open single issues${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
+  const lines = [`${slug}: ${singles.length} open single issues${withParts ? ' and parts' : ''}${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
   if (card.engine === 'off') lines.push(`switched off in ${slug}: nothing new is taken`);
   for (const key of Object.keys(ROWS)) {
     lines.push(rowOf(rows[key].length, ROWS[key]));
