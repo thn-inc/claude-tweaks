@@ -210,13 +210,13 @@ The proof has an install leg, which runs the same `runInstallCommand` the Test s
 - `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
 - `--affected {command}`: the same, with this command in place of the card's.
 
-CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`, a thin wrapper that runs `engine sandbox`; see "The sandbox check" below), so a change that breaks the Test step goes red at its own pull request.
+CI's `engine sandbox (macOS)` job runs `engine sandbox` itself, the card's baseline command under the profile, on every pull request (see "The sandbox check" below), so a change that breaks the Test step goes red at its own pull request.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
 
 ## The sandbox check
 
-`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout, at its root or in any folder under it. It needs no engine folder, no hub and no GitHub call, and it is the same run `tools/engine-test-step-ci.js` makes in CI.
+`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout, at its root or in any folder under it. It needs no engine folder, no hub and no GitHub call, and it is the same run the `engine sandbox (macOS)` check makes in CI.
 
 It clones the checkout standalone at its HEAD (uncommitted edits are not tested) into a temporary folder whose path is as long as an engine item's, reads the project card from that clone, and runs the card's `tests.baseline` through the Test step. `--command` runs that command in its place. A missing or invalid card exits 2 even with `--command`. `--log` writes the test command's output, then every printed line, to the file. `--last-green` names the engine release of the check's last green run, so the release line can say whether the release changed.
 
@@ -237,7 +237,25 @@ Exit codes:
 - It exits 1 when a test failed, a signal interrupted the run, or the guard check missed.
 - It exits 2 for a usage error, a card that is missing or invalid, a platform other than macOS, or a setup fault: the clone, the install or the test command could not run, the sandbox could not start, or the `--log` file or temporary folder could not be written after a pass.
 
-`tools/engine-test-step-ci.js [--command <cmd>] [--log <file>]` prints one line of its own, `engine-test-step: running engine sandbox in {working copy}`, then the command's output unchanged, and exits with the command's exit code.
+## The engine sandbox check
+
+The check is the job `engine sandbox (macOS)` in `.github/workflows/engine-test-step.yml`. It runs on every pull request, on main after every merge, daily at 04:17 UTC and by hand. It runs `node plugin/bin/engine.js sandbox` from the pull request's own tree, passing `--log` and, when the lookup below finds one, `--last-green`, so a change to the sandbox, the card or the lists of skipped suites is checked by itself.
+
+The workflow only calls the command. It holds no test list and no sandbox rule, and `tests/engine-sandbox-workflow.test.js` enforces that.
+
+To fill `--last-green`, the job lists main's green runs, skips the ones a pull request made (a fork's pull request from a branch named main would otherwise match), and downloads the `engine-release` artifact of the newest. The artifact is uploaded only by a green run on main, so a red run on main uploads nothing and the next run compares against the last green release. A missing, expired or unreadable artifact, or a failed lookup, means the command runs without `--last-green`; the lookup never fails the job.
+
+The check is required in main's branch rules from the merge that adds it. Making it not required is the way back, and it is the maintainer's call.
+
+When it goes red after a runner or image change with no repository change, read its output first. Fix it by rewriting the test or by listing the suite under a known cause, never by widening the sandbox. A flaky test is fixed, never listed. Until it is fixed, whether to make the check not required is the maintainer's call.
+
+On main, a run in progress is never cancelled. A run still pending when a newer merge's run joins the group may be superseded by it, and that newer run tests a main that contains the older merge. A pull request's run in progress is cancelled by the next push to it.
+
+The name is pinned. Renaming the workflow, the job id or the job's display name `engine sandbox (macOS)` orphans the required check: it then waits forever for a run that never reports.
+
+### The first run
+
+The changed workflow first ran on 2026-12-13, on pull request #7088's head `27fb934` (run 49071181789, https://github.com/thn-inc/claude-tweaks/actions/runs/49071181789), on the runner image `macos-26-arm64` version 20261207.0551.1. It passed: `engine sandbox (macOS) · engine 6.196.0 - passed`, with no failing test, so nothing was rewritten or listed. The tests #6469 and #6933 named ran in it and passed on CI's machine; #6933's real-`ps` case is already listed as `tests/bin-lib/lane/watcher-real-ps.test.js`. The run took 61 min 24 s, so `timeout-minutes` is 125, twice that rounded up to the next 5 minutes.
 
 ## A repository's dependencies
 
