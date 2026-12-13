@@ -549,7 +549,7 @@ test('the blocked text is one printable line whatever the body holds', () => {
 // ---- the policy: read from main, like the project card ----
 
 const fromMain = (w, extra = {}) => run(w, { policy: undefined, ...extra });
-const modelsWith = (stance) => Object.fromEntries([...shapes.workerSteps(proc).values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
+const modelsWith = (stance) => Object.fromEntries([...shapes.routeWorkerSteps(proc, 'small').values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
 
 test('a policy on main with a non-default model stance changes the models written on the plan; an absent file is the defaults', () => {
   const w = world();
@@ -752,4 +752,8 @@ test('AC22.2: an item in its window is not one of the questions that wait for th
   seedItem(w, 105, { held: heldQ, tested: true });
   const r = run(w);
   assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'the fifth real question waits');
+});
+
+test('AC10.1: modelsFor names the small route\'s worker steps only', () => {
+  assert.deepStrictEqual(Object.keys(require(path.join(LIB, 'engine', 'admit')).modelsFor(proc, {})).sort(), ['implement', 'read']);
 });

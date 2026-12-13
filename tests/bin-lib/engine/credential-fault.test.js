@@ -84,7 +84,7 @@ const CASES = {
   'accept.ask': { arrange: (w) => to(w, 'accept'), expire: atGate('accept') },
 };
 
-const everyStep = (cases) => assert.deepStrictEqual(Object.keys(cases).sort(), [...shapes.knownSteps(shapes.loadProcess())].sort());
+const everyStep = (cases) => assert.deepStrictEqual(Object.keys(cases).sort(), [...shapes.routeSteps(shapes.loadProcess(), 'small').keys()].sort()); // the engine runs the small route; the medium route's own steps get cases when it runs them
 
 const counts = (w) => {
   const cp = fs.lstatSync(path.join(w.itemDir, 'checkpoint.json'), { throwIfNoEntry: false }) ? w.cp() : null; // none before the claim

@@ -263,7 +263,7 @@ const routeWorkerSteps = (proc, route) => new Map([...routeSteps(proc, route)].f
 // The steps the engine's code moves an item through, by the process data's own names (a test holds each one to it), as
 // the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
 const STEPS = Object.freeze(Object.fromEntries(Object.entries({
-  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
+  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', PLAN_WRITE: 'plan.write', PLAN_CHECK: 'plan.check', PLAN_SPLIT: 'plan.split', IMPLEMENT: 'build.implement', TASK: 'build.task', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
   OPEN: 'merge.open', CI: 'merge.ci', FACTS: 'merge.facts', LAND: 'merge.land', CLEAN_UP: 'merge.clean-up', ASK: 'accept.ask',
 }).map(([name, key]) => {
   const [station, step] = key.split('.');

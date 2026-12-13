@@ -81,6 +81,7 @@ test('names that sanitize to one chart id make the renderer throw, naming both',
 test('the shipped process data is valid and a second route labels the station arrows', () => {
   assert.strictEqual(validateProcess(loadProcess()).ok, true);
   const proc = JSON.parse(JSON.stringify(loadProcess()));
+  delete proc.routes.medium; // the shipped data has two routes; this test is about one, then a second
   assert.ok(!/-- small -->/.test(renderRouteChart(proc)), 'one route: no label');
   proc.routes.other = ['schedule', 'build'];
   assert.ok(/-- small, other -->/.test(renderRouteChart(proc)), 'two routes: labelled');

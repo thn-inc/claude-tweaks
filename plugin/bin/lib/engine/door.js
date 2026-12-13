@@ -21,7 +21,7 @@
 //    body-too-long is an early mark (skipped when `release` is null).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
-const { workerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
+const { routeWorkerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
 const { matchesAny, conventionsFor } = require('./paths');
 const { oneLine } = require('./files');
 const { hasBaseFailedMarker } = require('./base-failed-marker');
@@ -75,7 +75,7 @@ function lib() {
 
 // The materials limits of the process data's implement step: { issue, convention }.
 function limits(proc) {
-  const step = [...workerSteps(proc).values()].find((s) => s.material && Number.isInteger(s.material.issue) && Number.isInteger(s.material.convention));
+  const step = [...routeWorkerSteps(proc, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue) && Number.isInteger(s.material.convention));
   if (!step) throw new Error('the process data has no worker step with an issue and a convention material limit');
   return step.material;
 }

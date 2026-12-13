@@ -23,7 +23,7 @@ const { allowanceWait } = require('./allowance');
 const { noticeNotCounted } = require('./admin-labels');
 const { readCheckpoint, waitsForYou, atAccept } = require('./checkpoint');
 const { appendEvent } = require('./events');
-const { STEPS, workerSteps, parseEventLines } = require('./shapes');
+const { STEPS, routeWorkerSteps, parseEventLines } = require('./shapes');
 const { CARD_PATH, POLICY_PATH, readMain, keyFilesOf, gatherDoor, verdict, DoorSetupError } = require('./door');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
@@ -97,7 +97,7 @@ function readPolicy(github, slug, already) {
 
 function modelsFor(proc, policy) {
   const out = {};
-  for (const step of workerSteps(proc).values()) {
+  for (const step of routeWorkerSteps(proc, ROUTE).values()) {
     const r = resolve(step.tier, { policy: policy || {} });
     out[step.step] = r.effort ? `${r.model}/${r.effort}` : r.model;
   }

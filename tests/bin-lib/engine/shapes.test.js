@@ -959,7 +959,7 @@ test('STEPS: every step the engine names is one of the process data', () => {
   const S = require(path.join(LIB, 'engine', 'shapes'));
   const known = S.knownSteps(S.loadProcess());
   for (const [name, { station, step }] of Object.entries(S.STEPS)) assert.ok(known.has(`${station}.${step}`), name);
-  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'IMPLEMENT', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP', 'ASK']);
+  assert.deepStrictEqual(Object.keys(S.STEPS), ['ADMIT', 'CLAIM', 'WORKSPACE', 'PLAN_WRITE', 'PLAN_CHECK', 'PLAN_SPLIT', 'IMPLEMENT', 'TASK', 'COMMIT', 'AFFECTED', 'READ', 'OPEN', 'CI', 'FACTS', 'LAND', 'CLEAN_UP', 'ASK']);
 });
 
 test('AC5.1: validateGithubIdentity fails for source keychain and for a missing chosenAt', () => {
@@ -1578,7 +1578,7 @@ test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without abo
 // #7020: the medium route's task of a visit and the plan's task count
 const taskBase = { v: 2, key: 'k'.repeat(16), at: '2026-12-10T10:00:00.000Z', repo: 'o/r', item: 7010, order: null, account: 'a1' };
 const taskStarted = { ...taskBase, kind: 'started', station: 'build', step: 'task', try: 1, due: '2026-12-10T10:20:00Z' };
-const taskFinished = (step) => ({ ...taskBase, kind: 'finished', station: step === 'task' ? 'build' : 'plan', step, try: 1, outcome: 'passed' });
+const taskFinished = (step) => ({ ...taskBase, kind: 'finished', station: step === 'task' ? 'build' : 'plan', step, try: 1, outcome: 'passed', ...(step === 'check' ? {} : { worker: lineOf('finished', 'build', 'implement').worker }) }); // the shipped data's build.task, plan.write and plan.split are worker steps
 const taskSentBack = { ...taskBase, kind: 'sent-back', to: 'build', reason: 'tests-failed' };
 const taskHeld = { ...taskBase, kind: 'held', text: 't' };
 
