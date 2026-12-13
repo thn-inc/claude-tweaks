@@ -2,7 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Scope keywords: engine-takes-wider, pathReason, MARKS, set-aside, no-write-path, scored-file
+Scope keywords: no-write-path, keyFileSizes, fileSizeAtMain, removeBranch, SET_ASIDE_REPLY
+
+(Each keyword was checked with `grep -rliF` over `plugin/`, `tests/` and `docs/` on 2026-12-13: none occurs in any file but this plan, so every file they will find is one this plan creates or changes. The searches also covered `tools/`, `perf/` and `scripts/`. `scored-file` was left out because it matches the "scored-files table" comment in `tools/engine-replay-score/stamp.js`, which this plan does not change: the scoring tool writes the stamp, and this part only reads the stamp through `readStamps`. Broader words such as `set-aside`, `engine-takes-wider`, `MARKS` and `pathReason` were left out too: they already occur in hundreds of unrelated docs, or in `plugin/bin/lib/wrap-up/packet-links.js`, which this plan does not touch.)
 
 **Goal:** Where `engine-takes-wider: on`, the door reads an issue's marks in the storyboard's one order (`MARKS`), gives a `size:medium` item to the engine on route `medium` once the caller's release's medium stamp met its bar, leaves to the session lane the items whose key files name a path no worker may write or a scored file, or that are too large to plan, and takes an admin's `set-aside` on a held item as a stop that keeps `ready`.
 
@@ -124,7 +126,7 @@ test('#7015: REFUSED_REASONS gains large, no-write-path and scored-file, add-onl
 - [ ] **Step 2: Run it to see it fail**
 
 Run: `node --test tests/bin-lib/engine/shapes.test.js`
-Expected: FAIL (the last three are `'set-aside', 'failing-base', 'part-not-merged'`)
+Expected: FAIL after Step 1 (the last three are `'set-aside', 'failing-base', 'part-not-merged'`)
 
 - [ ] **Step 3: Implement.** Append the three reasons to `REFUSED_REASONS` in that order, and append `` `large`, `no-write-path`, `scored-file` `` to the "Refused reasons:" line of `docs/engine-files.md`. Rewrite the bullet at line 434 so these three (#7015, behind the line: a size the door finds too large, a path no worker may write, a scored file) are the newest and `part-not-merged` (#7026) the one before. Keep the rest of the bullet's text about an older report.
 
@@ -221,7 +223,7 @@ In `door-github.test.js`: `createDoorGithub({ gh }).fileSizeAtMain` returns `{ s
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/claim.test.js`
-Expected: FAIL (`fileSizeAtMain is not a function`)
+Expected: FAIL after Step 1 (`fileSizeAtMain is not a function`)
 
 - [ ] **Step 3: Implement `readSizeAtMain`** with `readFileAtMain`'s path check, read and `allow404`. `!j || Array.isArray(j) || j.type !== 'file'` throws `GithubError(what, 'is not a file')`; otherwise return `{ size: Number.isInteger(j.size) ? j.size : null }`. Wire `fileSizeAtMain` on each client exactly as `fileAtMain` is wired, and export `readSizeAtMain`.
 
@@ -265,7 +267,7 @@ test('MARKS: every mark has a CARRY row and every row a mark', () => {
   assert.deepStrictEqual(Object.keys(CARRY), door.MARKS.map((m) => m.name));
 });
 for (const line of ['off', 'on']) {
-  test(`MARKS (line ${line}): one issue carrying every mark gives each mark's verdict as the marks are removed one by one`, () => {
+  test(`AC5.3 MARKS (line ${line}): one issue carrying every mark gives each mark's verdict as the marks are removed one by one`, () => {
     const marks = door.MARKS.filter((m) => !m.line || m.line === line).map((m) => m.name);
     const on = new Set(marks);
     for (const name of marks) {
@@ -275,7 +277,7 @@ for (const line of ['off', 'on']) {
     assert.deepStrictEqual(verdict(factsWith(on, line), RELEASE), { verdict: 'engine', route: 'small' });
   });
 }
-test('with the line absent every fixture keeps the verdict the door gave before MARKS', () => {
+test('AC2.1: with the line absent every fixture keeps the verdict the door gave before MARKS', () => {
   for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict(facts, RELEASE)), want, id);
 });
 ```
@@ -284,7 +286,7 @@ test('with the line absent every fixture keeps the verdict the door gave before 
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/door.test.js`
-Expected: FAIL (`door.MARKS` is undefined)
+Expected: FAIL after Step 1 (`door.MARKS` is undefined)
 
 - [ ] **Step 3: Implement `MARKS`.**
   - Move each check of `early` and `late` into its entry, keeping its exact text.
@@ -335,7 +337,7 @@ In `queue-pull.test.js`, using the gh fake the #7013 engine-small tests already 
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/admit.test.js`
-Expected: FAIL (admit does not take `release`; the shipped limit lets the body through)
+Expected: FAIL after Step 1 (admit does not take `release`; the shipped limit lets the body through)
 
 - [ ] **Step 3: Implement.** Admit builds the release once and passes it to `gatherDoor` and to `verdict`; `doorReader` does the same. `gatherDoor` takes `release` as in Interfaces.
 
@@ -385,7 +387,7 @@ test('#7015: engineParts reads the door with doorWho().release', (t) => {
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/status.test.js`
-Expected: FAIL
+Expected: FAIL after Step 1
 
 - [ ] **Step 3: Implement** the three callers as in Interfaces, and change nothing else.
 
@@ -449,19 +451,20 @@ Builds on Task 4. Its fakes use `loadRelease` (Task 2) and the `fileSizeAtMain` 
   - `rel(stamps, p = proc) = { process: p, stamps, bar: BAR, protectedNames: PROTECTED_NAMES }`.
   - `MED(o)`: an issue labelled `ready size:medium auto:build`, line on, `keyFileSizes: [{ path: 'src/a.js', chars: 300 }]`, overridden by `o`; `withBody(f, body)` sets the body.
 ```js
-test('#7015 AC1: a medium item is the engine\'s on route medium only when the medium stamp met its bar', () => {
+test('#7015 AC1.1 AC1.2: a medium item is the engine\'s on route medium only when the medium stamp met its bar', () => {
   assert.deepStrictEqual(verdict(MED(), rel(MET)), { verdict: 'engine', route: 'medium' });
   for (const s of [UNDER, NONE, { ok: false, error: 'x' }]) assert.deepStrictEqual(said(verdict(MED(), rel(s))), ['session', 'not-small']);
   assert.deepStrictEqual(said(verdict(MED(), { process: proc })), ['session', 'not-small']);
 });
-test('#7015 AC3: verdict is pure — one facts object, two releases differing only in the stamp', () => {
+test('#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two releases differing only in the stamp', () => {
+  // AC3.3: the releases are exactly { process, stamps, bar, protectedNames }
   const f = MED(); const before = structuredClone(f);
   assert.deepStrictEqual(verdict(f, rel(MET)), { verdict: 'engine', route: 'medium' });
   assert.strictEqual(verdict(f, rel(UNDER)).reason, 'not-small');
   assert.deepStrictEqual(verdict(f, rel(MET)), verdict(f, rel(MET)));
   assert.deepStrictEqual(f, before);
 });
-test('#7015 AC4: one token over 60000 - F is large, one token under is the engine\'s', () => {
+test('#7015 AC4.1: one token over 60000 - F is large, one token under is the engine\'s', () => {
   // F = 900 (brief) + 1000 (conventionChars 3000) = 1900; the body 'abc' is 1 token
   const at = (keyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'src/a.js', chars: keyTokens * 3 }] }), 'abc');
   const over = at(58100);  // body + key file = 58101 = 60000 - F + 1
@@ -470,7 +473,7 @@ test('#7015 AC4: one token over 60000 - F is large, one token under is the engin
   assert.match(verdict(over, rel(MET)).text, /plan visit would be sent 60001 tokens .*; it may be sent 60000$/);
   assert.deepStrictEqual(verdict(under, rel(MET)), { verdict: 'engine', route: 'medium' });
 });
-test('#7015 AC6: one key file alone over half of a build visit is large; the numbers come from the fixture', () => {
+test('#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large; the numbers come from the fixture', () => {
   const p = structuredClone(proc);
   p.stations.plan.find((s) => s.step === 'write').context = 400000; // the plan visit does not decide here
   const one = (chars) => MED({ keyFileSizes: [{ path: 'big.js', chars }] });
@@ -483,18 +486,20 @@ test('#7015 AC6: one key file alone over half of a build visit is large; the num
 test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {
   // ['session','large'] both; the texts: "... is labelled size:high" and "... names big.js, a file GitHub gives no size for"
 });
-test('#7015 AC8: a medium item naming no key files is the engine\'s when its body fits the plan visit', () => {
+test('#7015 AC8.1: a medium item naming no key files is the engine\'s when its body fits the plan visit', () => {
   assert.deepStrictEqual(verdict(MED({ keyFiles: [], keyFileSizes: [] }), rel(MET)), { verdict: 'engine', route: 'medium' });
 });
-test('#7015 AC5: a screen path on a medium item is screen-path (mark 8 before mark 9)', () => {
+test('#7015 AC5.2: a screen path on a medium item is screen-path (mark 8 before mark 9)', () => {
   assert.deepStrictEqual(said(verdict(MED(SCREEN), rel(MET))), ['session', 'screen-path']);
 });
-test('#7015 AC2: with the line absent this task\'s fixtures keep today\'s verdicts', () => {
+test('#7015 AC2.1: with the line absent this task\'s fixtures keep today\'s verdicts', () => {
   const off = (f) => ({ ...f, setting: { small: true, wider: false } });
   for (const f of [MED(), MED({ keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), issue({ labels: ['ready', 'size:high', 'auto:build'] })])
     assert.deepStrictEqual(said(verdict(off(f), rel(MET))), ['session', 'not-small']);
 });
-test('#7015: gatherDoor reads key-file sizes at main for a medium item behind the line, and only then', () => {
+test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium item behind the line, and only then', () => {
+  // AC3.2: Object.keys(facts) are the main-derived facts only: repo, number, issue, claim, claimDetail, granted, setAside, blockedBy,
+  // card, keyFiles, keyFileSizes, conventionChars, setting, settingUnread (nothing from the release)
   // world: both setting lines on; issue size:medium; Key Files src/a.js (size 300), docs/x (a dir), gone.js (absent), ./y (bad path)
   // facts.keyFileSizes deep-equals [{src/a.js,300},{docs/x,0},{gone.js,0},{./y,0}]; no DoorSetupError is thrown
   // the same issue labelled size:low, or with the line absent: keyFileSizes null, and no size read is made
@@ -507,7 +512,7 @@ test('#7015: gatherDoor reads key-file sizes at main for a medium item behind th
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/door.test.js`
-Expected: FAIL (no `route: 'medium'`; `CARRY` has a row `MARKS` lacks)
+Expected: FAIL after Step 1 (no `route: 'medium'`; `CARRY` has a row `MARKS` lacks)
 
 - [ ] **Step 3: Implement** as in Interfaces. `cachedFiles` also caches `fileSizeAtMain`. The card stage's size read follows `readMain`'s rule: a GithubError with neither status nor failure is the path's form, and here it counts 0.
 
@@ -541,16 +546,16 @@ Builds on Task 7; uses Task 6's `doorWho().release`.
 ```js
 const MEDIUM_SINGLE = (n, extra = {}) => iss(n, ['ready', 'size:medium', 'auto:build'], extra);
 const metRelease = () => ({ ...loadRelease(), stamps: MET_STAMPS, bar: BAR }); // the MET and BAR fixtures of door.test.js, copied here
-test('#7015 AC10: behind the line with a met medium stamp, a granted size:medium single is a candidate; one the door leaves to the session lane is not', (t) => {
+test('#7015 AC10.1: behind the line with a met medium stamp, a granted size:medium single is a candidate; one the door leaves to the session lane is not', (t) => {
   const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n' }, sizes: { 'big.js': 180003 } });
   const r = w.list({ doorWho: () => ({ ...WHO(), release: metRelease() }) });
   assert.deepStrictEqual(r.items.map((i) => i.number), [1, 2]);
 });
-test('#7015 AC10: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
+test('#7015 AC10.2: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
   // policies null and 'engine-takes-small: on\n': items are [1]; no fileSizeAtMain call; #2 and #3 are not read
 });
 test('#7015: a held size:medium single whose set-aside an admin put on is in facts.setAside with taken, read with no door', (t) => { /* checkpointOf returns a checkpoint for #2 */ });
-test('#7015 AC9: every issue the door gives the engine is among candidatesOf\'s candidates', (t) => {
+test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'s candidates', (t) => {
   // a mixed repository: size:low; size:medium that fits; size:medium too large; size:high; unsized; set aside; ungranted; claimed; a part
   // for each issue, door.verdict(door.readDoorFacts(...), metRelease()); the issues with verdict 'engine' are a subset of the candidates
 });
@@ -559,7 +564,7 @@ test('#7015 AC9: every issue the door gives the engine is among candidatesOf\'s 
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/loop.test.js`
-Expected: FAIL (#2 is not listed)
+Expected: FAIL after Step 1 (#2 is not listed)
 
 - [ ] **Step 3: Implement** in `candidatesOf`: hand `single.filter((i) => i.labels.includes(MEDIUM) && (!claimed(i) || held(i)))` to `engineParts` as `singles`. `engineParts`'s early return changes from "no part" to "no part and no single". Update both functions' header comments (lines 147-160 and 207-214) to say medium singles are asked behind the line.
 
@@ -597,7 +602,7 @@ Builds on Task 7. Runs after Tasks 5, 6 and 8, once every caller carries `protec
 ```js
 const STAMPED = readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['plugin/engine/process.json', 'plugin/engine/briefs/implement.md'], files: {}, runs: [] } } }));
 const at = (paths, screens = []) => door.pathReason(paths, { card: { screens }, release: rel(STAMPED) });
-test('#7015 AC7: a protected path is no-write-path and a scored file is scored-file; near misses are no hit', () => {
+test('#7015 AC7.1 AC7.2: a protected path is no-write-path and a scored file is scored-file; near misses are no hit', () => {
   assert.deepStrictEqual(at(['.claude/skills/x/SKILL.md']), { path: '.claude/skills/x/SKILL.md', reason: 'no-write-path' });
   for (const p of ['sub/.git/config', '.vscode']) assert.strictEqual(at([p]).reason, 'no-write-path', p);
   assert.deepStrictEqual(at(['plugin/engine/briefs/implement.md']), { path: 'plugin/engine/briefs/implement.md', reason: 'scored-file' });
@@ -605,16 +610,16 @@ test('#7015 AC7: a protected path is no-write-path and a scored file is scored-f
   assert.deepStrictEqual(at(['plugin/engine/process.json', 'src/ui/x.js', '.git/HEAD'], ['src/ui/**']), { path: 'src/ui/x.js', reason: 'screen-path' });
   assert.throws(() => door.pathReason(['.git/x'], { card: { screens: [] }, release: { process: proc } }), TypeError);
 });
-test('#7015 AC7: behind the line the key files give no-write-path and scored-file; with the line absent the item is the engine\'s', () => {
+test('#7015 AC7.1 AC7.2: behind the line the key files give no-write-path and scored-file; with the line absent the item is the engine\'s', () => {
   const f = (k, wider = true) => base({ keyFiles: [k], setting: { small: true, wider } });
   assert.deepStrictEqual(said(verdict(f('.claude/skills/x/SKILL.md'), rel(STAMPED))), ['session', 'no-write-path']);
   assert.deepStrictEqual(said(verdict(f('plugin/engine/briefs/implement.md'), rel(STAMPED))), ['session', 'scored-file']);
   for (const k of ['.claude/skills/x/SKILL.md', 'plugin/engine/briefs/implement.md']) assert.deepStrictEqual(verdict(f(k, false), rel(STAMPED)), { verdict: 'engine', route: 'small' });
 });
-test('#7015 AC5: set-aside comes before a screen path (mark 7 before mark 8)', () => {
+test('#7015 AC5.1: set-aside comes before a screen path (mark 7 before mark 8)', () => {
   assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...SCREEN, setAside: true }), rel(STAMPED))), ['session', 'set-aside']);
 });
-test('#7015 AC7: a key file not on main counts 0 and is no hit', () => { /* gatherDoor world: a medium item whose Key Files name an absent gone.js: keyFileSizes [{gone.js,0}], verdict engine medium with rel(MET) */ });
+test('#7015 AC7.3: a key file not on main counts 0 and is no hit', () => { /* gatherDoor world: a medium item whose Key Files name an absent gone.js: keyFileSizes [{gone.js,0}], verdict engine medium with rel(MET) */ });
 test('every reason has its words, and every door reason is a refused reason', () => {
   assert.deepStrictEqual(Object.keys(REASON_WORDS).sort(), [...REASONS].sort());
   for (const r of REASONS) assert.ok(shapes.REFUSED_REASONS.includes(r), r);
@@ -632,13 +637,13 @@ test('#7015 AC15: the count line names the new reasons as the storyboard draws t
 ```
 Also:
 - In `status.test.js`: a `notTakenLines` row for a `scored-file` item reads `a scored file`.
-- In `loop.test.js`: behind the line with `metRelease()`, whose stamps' scored list holds `plugin/engine/process.json`, a `size:medium` single naming `plugin/engine/process.json` is not a candidate.
+- In `loop.test.js` (AC10.1): behind the line with `metRelease()`, whose stamps' scored list holds `plugin/engine/process.json`, a `size:medium` single naming `plugin/engine/process.json` is not a candidate.
 - In the `CARRY` line-on walk: an issue whose only mark is `paths`, carried as a protected key file, gets `['session', 'no-write-path']`.
 
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/door.test.js`
-Expected: FAIL (`door.pathReason is not a function`)
+Expected: FAIL after Step 1 (`door.pathReason is not a function`)
 
 - [ ] **Step 3: Implement** as in Interfaces.
 
@@ -685,7 +690,7 @@ Also: with a deputy draft, the three lines sit before the draft marker. Every ex
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/holds.test.js`
-Expected: FAIL
+Expected: FAIL after Step 1
 
 - [ ] **Step 3: Implement** as in Interfaces.
 
@@ -736,7 +741,7 @@ test('#7015 AC11: a set-aside stop keeps ready, deletes the branch, releases the
   // the end posted are one whose body === 'Carried out: set aside by you. The item keeps `ready`.' plus the card comment (#6955);
   // closing(w) is []; one stopped event; the item's folder is gone
 });
-test('#7015 AC12: a kill after each step of the set-aside stop, then a rerun, leaves one reply, one stopped event, the branch gone, the claim released and ready on', (t) => {
+test('#7015 AC12.1: a kill after each step of the set-aside stop, then a rerun, leaves one reply, one stopped event, the branch gone, the claim released and ready on', (t) => {
   // seed the checkpoint as each step leaves it: (1) ending with eventDue; (2) after the stopped move; (3) after the pull
   // request is closed; (4) commented: true; (5) branchRemoved: true; (6) the claim released, the folder left; rerun endFor, assert the totals
 });
@@ -747,7 +752,7 @@ test('#7015: the set-aside stop of an item never pushed completes: a branch abse
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/end.test.js`
-Expected: FAIL (`ready` is removed; the usual closing comment is posted)
+Expected: FAIL after Step 1 (`ready` is removed; the usual closing comment is posted)
 
 - [ ] **Step 3: Implement** `give-back.js` and the `end.js` changes in Interfaces. `endWithoutMerge` builds `{ github, slug, itemDir, ctx: { now } }` for `removeBranch` and keeps the checkpoint it returns. Name `give-back.js` in `docs/plugin-structure.md`.
 
@@ -783,10 +788,10 @@ test('#7015 AC11: an admin\'s set-aside on a held item is a stop that keeps read
   // kinds(w,'decided') is one, decision 'stop'; kinds(w,'stopped') is one; the pull request is closed; the branch is gone;
   // the claim is released; ready is still on; no comment holds 'engine-given-back'; the only reply is SET_ASIDE_REPLY
 });
-test('#7015 AC12: once the label is taken off, the next admission starts from main with a new checkpoint', async (t) => {
+test('#7015 AC12.2: once the label is taken off, the next admission starts from main with a new checkpoint', async (t) => {
   // an admin unlabels set-aside; run again: a second 'planned' event, and the new checkpoint's branch differs from the stopped one
 });
-test('#7015 AC13: a non-admin\'s set-aside on a held item changes nothing and is said once', async (t) => {
+test('#7015 AC13.1: a non-admin\'s set-aside on a held item changes nothing and is said once', async (t) => {
   // two passes: the item stays held; no decided or stopped event; exactly one "... who has no admin rights: not counted" line
 });
 test('#7015: an item admitted with the line absent ignores set-aside while held', async (t) => { /* admit.json wider false: held as before; no label read is made */ });
@@ -797,7 +802,7 @@ In `engine-setup-doc.test.js`: the setup doc says the label has no effect on a h
 - [ ] **Step 2: Run to see it fail**
 
 Run: `node --test tests/bin-lib/engine/answers.test.js`
-Expected: FAIL (the item stays held)
+Expected: FAIL after Step 1 (the item stays held)
 
 - [ ] **Step 3: Implement** `handAction` and `stopItem` as in Resolved gap 7. Rewrite the clause "once the engine holds the item the label has no effect" on line 58 to: "once the engine holds the item, the label has no effect where `engine-takes-wider` is absent; where it is on, an admin's `set-aside` on a held item is a stop that keeps `ready`: the engine closes the question and the pull request, removes the item's branch, releases its claim and replies once, and the session lane's queue takes the item at its next pull."
 
@@ -819,19 +824,19 @@ git commit -m "Take an admin's set-aside on a held item as a stop that keeps rea
 
 | Spec acceptance criterion | Task | Test |
 |---|---|---|
-| Medium stamp met: `engine/medium`; no medium entry, or under its bar: `not-small` | 7 | `#7015 AC1: a medium item is the engine's on route medium only when the medium stamp met its bar` |
-| With the line absent every fixture keeps its verdict | 4, 7, 9 | `with the line absent every fixture keeps the verdict the door gave before MARKS`; `#7015 AC2 ...`; the line-absent assertions of Task 9's AC7 test |
-| `verdict` is pure; two releases differing only in the stamp | 7 | `#7015 AC3: verdict is pure — one facts object, two releases differing only in the stamp` |
-| 60000 − F, one token over and one under | 7 | `#7015 AC4: one token over 60000 - F is large, one token under is the engine's` |
-| Order: set-aside before a screen path; a screen path before size; a blocker before failing-base | 9, 7, 4 | `#7015 AC5: set-aside comes before a screen path`; `#7015 AC5: a screen path on a medium item is screen-path`; the `MARKS (line on)` walk (blocked before failing-base) |
-| 180,003 and 179,997 bytes; the numbers come from the fixture | 7 | `#7015 AC6: one key file alone over half of a build visit is large` |
-| `.claude/skills/x/SKILL.md` gives no-write-path; `plugin/engine/briefs/implement.md` gives scored-file; a file not on main counts 0, no hit | 9, 7 | the `#7015 AC7` tests; `#7015: gatherDoor reads key-file sizes ...` |
-| A medium item with no Key Files is the engine's | 7 | `#7015 AC8` |
-| The candidates include every door engine verdict | 8 | `#7015 AC9` |
-| `candidatesOf` lists a medium single, not one the door leaves to the session lane; with the line absent, today's list | 8, 9 | `#7015 AC10` (two tests); Task 9's scored-file loop assertion |
+| Medium stamp met: `engine/medium`; no medium entry, or under its bar: `not-small` | 7 | `#7015 AC1.1 AC1.2: a medium item is the engine's on route medium only when the medium stamp met its bar` |
+| With the line absent every fixture keeps its verdict | 4, 7, 9 | `AC2.1: with the line absent every fixture keeps the verdict the door gave before MARKS`; `#7015 AC2.1 ...`; the line-absent assertions of Task 9's AC7 test |
+| `verdict` is pure; two releases differing only in the stamp | 7 | `#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two releases differing only in the stamp` |
+| 60000 − F, one token over and one under | 7 | `#7015 AC4.1: one token over 60000 - F is large, one token under is the engine's` |
+| Order: set-aside before a screen path; a screen path before size; a blocker before failing-base | 9, 7, 4 | `#7015 AC5.1: set-aside comes before a screen path`; `#7015 AC5.2: a screen path on a medium item is screen-path`; the `AC5.3 MARKS (line on)` walk (blocked before failing-base) |
+| 180,003 and 179,997 bytes; the numbers come from the fixture | 7 | `#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large` |
+| `.claude/skills/x/SKILL.md` gives no-write-path; `plugin/engine/briefs/implement.md` gives scored-file; a file not on main counts 0, no hit | 9, 7 | the `#7015 AC7.1 AC7.2` and `#7015 AC7.3` tests; `#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes ...` (also AC3.2) |
+| A medium item with no Key Files is the engine's | 7 | `#7015 AC8.1` |
+| The candidates include every door engine verdict | 8 | `#7015 AC9.1` |
+| `candidatesOf` lists a medium single, not one the door leaves to the session lane; with the line absent, today's list | 8, 9 | `#7015 AC10.1`, `#7015 AC10.2`; Task 9's scored-file loop assertion |
 | An admin's set-aside on a held item: question and pull request closed, branch deleted, claim released, `ready` kept, one `decided` `stop`, one `stopped`, no given-back comment, the reply text | 12, 11 | `#7015 AC11` (answers and end) |
-| A kill after each step, then a rerun; label off gives a fresh start from main | 11, 12 | `#7015 AC12` (end and answers) |
-| A non-admin's set-aside changes nothing and is said once | 12 | `#7015 AC13` |
+| A kill after each step, then a rerun; label off gives a fresh start from main | 11, 12 | `#7015 AC12.1` (end), `#7015 AC12.2` (answers) |
+| A non-admin's set-aside changes nothing and is said once | 12 | `#7015 AC13.1` |
 | The three hold lines with the line on; byte-identical without it | 10 | `#7015 AC14` (two tests) |
 | The wording of the status count line | 9 | `#7015 AC15: the count line names the new reasons as the storyboard draws them` |
 | Deliverable: `REFUSED_REASONS` and its doc line | 1 | `#7015: REFUSED_REASONS gains large, no-write-path and scored-file`; `engine-files-doc.test.js` |
