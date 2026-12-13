@@ -24,7 +24,7 @@ const held = async (t) => {
   return w;
 };
 const posted = (w) => w.comments.filter((c) => !c.body.includes('agent-claim')).length; // the claim at admission is the run's own, before the step
-const say = (w, id, body) => { const c = { number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body }; w.comments.push(c); return c; };
+const say = (w, body) => { const c = { number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body }; w.comments.push(c); return c; };
 
 test('AC5.1: a failing repository: an item at Build, Test and Merge starts no worker, no test run, no comment and no event', async (t) => {
   for (const phase of ['implement', 'test', 'merge']) {
@@ -54,6 +54,18 @@ test('AC5.1: a failing repository: an item at Build, Test and Merge starts no wo
   }
 });
 
+test('AC5: a step already running when the failing state starts runs to its end and its result is kept; the next step does not start', async (t) => {
+  const w = world(t, { untilMerge: false });
+  w.queue.push(edit('v1'));
+  let written = false;
+  // the state is written once Build's worker has run: the gate of the step after it is the first to read it
+  const r = await go(w, { deps: { beforeStep: () => { if (!written && w.launches.length === 1) { written = true; fail(w); } return null; } } });
+  assert.deepStrictEqual([r.end, r.reason, r.cause, r.text], ['waiting', 'setup', 'base-failed', TEXT]);
+  assert.strictEqual(w.launches.length, 1, 'Build ran to its end');
+  assert.notStrictEqual(checkpoint.phaseOf(w.cp()), 'implement', 'Build\'s result is kept: the item is past it');
+  assert.strictEqual(w.testRuns ? w.testRuns.length : 0, 0, 'the Test did not start');
+});
+
 test('AC5.2: an item of another repository goes on as before', async (t) => {
   const w = world(t);
   fail(w, 'acme/other');
@@ -71,7 +83,7 @@ test('AC6.1: an /answer stop on a held item is carried out with no worker; a hel
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
   assert.strictEqual(w.comments.length, comments);
-  say(w, 90, '/answer stop');
+  say(w, '/answer stop');
   const out = await go(w);
   assert.strictEqual(out.end, 'stopped');
   assert.strictEqual(w.launches.length, launches);
@@ -81,9 +93,9 @@ test('AC6.2 AC6.3: a change and a merge are left unread, with no reply; they are
   const w = await held(t);
   fail(w);
   const last = w.cp().lastAnswer || null;
-  say(w, 91, '/answer change read the top part');
-  say(w, 92, '/answer merge');
-  say(w, 93, 'not an answer');
+  say(w, '/answer change read the top part');
+  say(w, '/answer merge');
+  say(w, 'not an answer');
   w.comments.push({ number: 7, id: ++w.commentIds, login: 'stranger', type: 'User', body: '/answer run-again' });
   const comments = w.comments.length;
   const r = await go(w);
@@ -100,12 +112,13 @@ test('AC6.2 AC6.3: a change and a merge are left unread, with no reply; they are
 test('AC6.1 (Review Focus 2): a change then a stop: the stop is carried out and the change gets no reply', async (t) => {
   const w = await held(t);
   fail(w);
-  say(w, 91, '/answer change read the top part');
-  say(w, 92, '/answer stop');
+  const change = say(w, '/answer change read the top part');
+  const stop = say(w, '/answer stop');
   const out = await go(w);
   assert.strictEqual(out.end, 'stopped');
-  assert.ok(!w.comments.some((c) => c.id > 92 && c.body.includes('c91')), 'no reply keyed to the change');
-  assert.ok(!w.comments.some((c) => c.id > 92 && /superseded|replaced/i.test(c.body)), w.comments.map((c) => c.body.split('\n').pop()).join(' | '));
+  // a reply is keyed to the comment it answers by that comment's id (c{id})
+  assert.ok(!w.comments.some((c) => c.id > stop.id && c.body.includes(`c${change.id}`)), 'no reply keyed to the change');
+  assert.ok(!w.comments.some((c) => c.id > stop.id && /superseded|replaced/i.test(c.body)), w.comments.map((c) => c.body.split('\n').pop()).join(' | '));
 });
 
 test('AC6.1: at Accept an /answer accept is carried out with no worker; a change waits unread; no held event is written', async (t) => {
@@ -113,12 +126,12 @@ test('AC6.1: at Accept an /answer accept is carried out with no worker; a change
   fail(w);
   const launches = w.launches.length;
   const heldEvents = w.events().filter((e) => e.kind === 'held').length;
-  say(w, 200, '/answer change fix the thing');
+  say(w, '/answer change fix the thing');
   const comments = w.comments.length;
   const waiting = await go(w);
   assert.deepStrictEqual([waiting.end, waiting.reason], ['held', 'accept']);
   assert.strictEqual(w.comments.length, comments, 'no reply to the change');
-  const accept = say(w, 201, '/answer accept');
+  const accept = say(w, '/answer accept');
   const out = await go(w);
   assert.strictEqual(out.end, 'accepted');
   assert.strictEqual(w.launches.length, launches);
@@ -129,8 +142,8 @@ test('AC6.1: at Accept an /answer accept is carried out with no worker; a change
 test('AC6.1: stop-then-change on a held item: the newest answer is a change, so nothing is carried out and nothing is replied to; once a base passes the change is carried out as today', async (t) => {
   const w = await held(t);
   fail(w);
-  say(w, 0, '/answer stop');
-  say(w, 0, '/answer change read the top part');
+  say(w, '/answer stop');
+  say(w, '/answer change read the top part');
   const comments = w.comments.length;
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
@@ -144,8 +157,8 @@ test('AC6.1: stop-then-change on a held item: the newest answer is a change, so 
 test('AC6.1: accept-then-change at Accept: the newest answer is a change, so nothing is carried out; once a base passes the change is carried out as today', async (t) => {
   const { w } = await asked(t);
   fail(w);
-  say(w, 0, '/answer accept');
-  say(w, 0, '/answer change fix the thing');
+  say(w, '/answer accept');
+  say(w, '/answer change fix the thing');
   const comments = w.comments.length;
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
@@ -160,7 +173,7 @@ test('AC6.1: accept-then-change at Accept: the newest answer is a change, so not
 test('AC6.2: at Accept an /answer stop is no Accept word: left unread with no reply, as it is with no failing base', async (t) => {
   const { w } = await asked(t);
   fail(w);
-  say(w, 0, '/answer stop');
+  say(w, '/answer stop');
   const comments = w.comments.length;
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
@@ -174,8 +187,8 @@ test('AC6.2: at Accept with accept:approved on by an admin and accept:pending of
   w.permissions.boss = 'admin';
   w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== LABELS.ACCEPT_PENDING && l !== LABELS.ACCEPT_APPROVED), LABELS.ACCEPT_APPROVED];
   w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name: LABELS.ACCEPT_APPROVED }, actor: { login: 'boss', type: 'User' }, created_at: AFTER });
-  say(w, 0, '/answer accept');
-  say(w, 0, '/answer change fix the thing');
+  say(w, '/answer accept');
+  say(w, '/answer change fix the thing');
   const [labels, comments, writes] = [w.labels.length, w.comments.length, w.writes.length];
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);

@@ -808,3 +808,48 @@ test('a test command that cannot be run, with no stop, is unrunnable with its de
   assert.deepStrictEqual([r.outcome, r.failure, r.tests], ['unrunnable', null, []]);
   assert.ok(r.detail.includes('the test command could not be started: no sandbox here'), r.detail);
 });
+
+// ---- review (#7000) ----
+
+test('sweepCopies leaves a folder it cannot delete for the next cycle and throws nothing', (t) => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'bases', 'acme-gadgets', 'work'), { recursive: true });
+  t.mock.method(fs, 'rmSync', () => { throw Object.assign(new Error('resource busy'), { code: 'EBUSY' }); });
+  assert.doesNotThrow(() => bs.sweepCopies(dir, []));
+  t.mock.restoreAll();
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'bases')), ['acme-gadgets']);
+  bs.sweepCopies(dir, []);
+  assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'bases')), []);
+});
+
+test('a bases.json that is a link is refused, not followed: it reads as empty and is never written through', { skip: process.platform === 'win32' && 'symlinks need privileges on windows' }, () => {
+  const dir = tmp();
+  const target = path.join(tmp(), 'elsewhere.json');
+  const text = JSON.stringify({ v: 1, repos: { [REPO]: { lastPass: null, failing: failing() } } });
+  fs.writeFileSync(target, text);
+  fs.symlinkSync(target, path.join(dir, bs.BASES_FILE));
+  const said = [];
+  assert.strictEqual(bs.failingOf(dir, REPO, { say: (l) => said.push(l) }), null);
+  assert.ok(said.some((l) => l.includes('cannot be read')), said.join('\n'));
+  assert.strictEqual(bs.recordFailing(dir, REPO, failing()), false);
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), text);
+});
+
+test('a reader with no printer leaves the said-once line for a later caller that can print', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, bs.BASES_FILE), '{not json');
+  assert.deepStrictEqual(bs.readBases(dir), { v: 1, repos: {} });
+  const said = [];
+  bs.failingOf(dir, REPO, { say: (l) => said.push(l) });
+  assert.deepStrictEqual(said, [`${bs.BASES_FILE} does not parse: the engine treats it as empty and leaves it alone`]);
+});
+
+test('an unrunnable base keeps its detail unscrubbed: the item\'s wait and the printer scrub it for their own audience', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  w.ctx.scrub = () => '<scrubbed>';
+  w.ctx.runTestCommand = async () => { throw new Error('no sandbox in /Users/someone/engine'); };
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  assert.strictEqual(r.outcome, 'unrunnable');
+  assert.ok(r.detail.includes('no sandbox in /Users/someone/engine'), r.detail);
+});

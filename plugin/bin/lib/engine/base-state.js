@@ -1,7 +1,8 @@
 'use strict';
 // The repository base state (#7000): `bases.json` in the engine folder, one entry per repository with the last base that
 // passed on this machine (`lastPass`) and, while main fails here, the failing state (`failing`). This part is the file's
-// reads and writes, the machine facts, the verdict key and the `engine status` block; it runs no git and no test.
+// reads and writes, the machine facts (it runs `git version`), the verdict key and the `engine status` block, and the base runs:
+// the card's test command run on a base in the repository's own working copy, the verdict on what changed, the waits and the retries.
 // Nothing but this engine reads the file (an older release ignores it). A file that does not parse, or whose `v` is not 1,
 // reads as empty, is said once per process, and is never written over.
 const fs = require('node:fs');
@@ -22,7 +23,8 @@ const BASE_RETRY_MS = 3600000;
 
 const noSay = () => {};
 const said = new Set();
-const sayOnce = (say, key, text) => { if (said.has(key)) return; said.add(key); say(text); };
+// a reader with no printer leaves the key unmarked, so a later caller that can print still says the line
+const sayOnce = (say, key, text) => { if (say === noSay || said.has(key)) return; said.add(key); say(text); };
 
 const emptyState = () => ({ v: 1, repos: {} });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -32,11 +34,12 @@ const fileOf = (dir) => path.join(dir, BASES_FILE);
 function load(dir, say) {
   const file = fileOf(dir);
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
-    if (err && err.code === 'ENOENT') return { state: emptyState(), blocked: false };
+  // a link or a non-file is refused, not followed, as every other engine state file is
+  try { text = files.readText(file); } catch {
     sayOnce(say, file + ':unreadable', `${BASES_FILE} cannot be read: the engine treats it as empty and leaves it alone`);
     return { state: emptyState(), blocked: true };
   }
+  if (text === null) return { state: emptyState(), blocked: false };
   let parsed;
   try { parsed = JSON.parse(text); } catch { parsed = undefined; }
   if (parsed === undefined || !isObject(parsed)) {
@@ -197,12 +200,15 @@ const isoOf = (ctx) => files.isoOf(ctx.now());
 const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => sayOnce(say, key, text));
 
 // Runs the card's base command on `commit` in the repository's own working copy, outside every item's copy.
-// ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }.
+// ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }; the verdict and the retry
+// also read account, machineFacts (absent: the facts are read here) and sayOnce (absent: the process-wide once). Its two builders,
+// run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
 // -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt } (an interrupted one adds `reason`)
 async function runBaseAt(ctx, { repo, commit, card }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
-  const unrunnable = (detail) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(scrub(String(detail)), 300), endedAt: ctx.now() });
+  // the detail stays unscrubbed: the item's wait scrubs its event and its line itself, and a printed line goes through the caller's printer
+  const unrunnable = (detail) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(String(detail), 300), endedAt: ctx.now() });
   let copy;
   try {
     copy = workspace.baseCopyAt({ exec: ctx.exec, github: ctx.github, slug: repo, baseDir, baseRef: ctx.github.defaultBranch(repo), commit });
@@ -336,7 +342,8 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
     since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
   };
-  if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false };
+  // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
+  if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
   sayBlock(ctx, repo, syncOf(ctx, say), say);
   return { started: true };
 }
@@ -397,6 +404,7 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   if (r.outcome === 'passed') {
     recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
     const cleared = clearFailing(ctx.dir, repo, { say });
+    // false is also an entry a sibling already cleared: only a second read tells a refused write from that
     if (!cleared && load(ctx.dir, noSay).blocked) {
       onceOf(ctx, say)(`${ctx.dir}:${repo}:clear-refused`, `${repo}: main at ${sha7(commit)} passes, but ${BASES_FILE} may not be written: the failing state stays`);
       return 'blocked';
@@ -424,7 +432,9 @@ function sweepCopies(dir, repos) {
   let names;
   try { names = fs.readdirSync(root); } catch { return; }
   for (const name of names) {
-    if (!keep.has(name)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+    if (keep.has(name)) continue;
+    // a folder that cannot be deleted (a locked file) is left for the next cycle: never a fault of the loop
+    try { files.removeTree(path.join(root, name)); } catch { /* tried again next cycle */ }
   }
 }
 

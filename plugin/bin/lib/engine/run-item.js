@@ -744,6 +744,8 @@ async function testPhase(s, cp) {
     }
     const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
     const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
+    // the base state's printed lines (an unrunnable base's detail, the block) keep the engine folder and read the home as ~
+    const baseSay = (line) => s.say(s.sayScrub(line));
     let unrunnable = null;
     if (c.cached && c.verdict === 'red') {
       // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
@@ -772,7 +774,9 @@ async function testPhase(s, cp) {
     // no failing state exists for a base that cannot be run: the item's wait keeps the detail and points at nothing
     if (unrunnable !== null) return waitSetup(s, unrunnable, AFFECTED, { replace: true });
     // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
-    await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: s.say });
+    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: baseSay });
+    // bases.json may not be written: no failing state exists, so the wait says why rather than pointing at engine status
+    if (entered.blocked) return waitSetup(s, `the base ${String(cp.base).slice(0, 7)} fails on this machine, but ${baseState.BASES_FILE} may not be written: no failing state is kept for ${s.slug}`, AFFECTED, { replace: true });
     return waitsOnBase();
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });

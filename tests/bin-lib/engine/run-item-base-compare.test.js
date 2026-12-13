@@ -286,7 +286,7 @@ test('AC4: the working copy is back at the item\'s commit after a green, a red, 
   }
 });
 
-test('AC5: a second failure on the same base starts no base run', async (t) => {
+test('AC5: a second failure on the same base runs the base fresh once more, and the state keeps its first entry', async (t) => {
   const w = world(t);
   w.queue.push(edit('v1'));
   w.testQueue.push(failedOut('not ok 1\n'));
@@ -612,4 +612,16 @@ test('endedAt is the clock after the run; a cached verdict has endedAt null and 
   assert.strictEqual(again.endedAt, null);
   assert.deepStrictEqual(again.all, again.lines);
   assert.strictEqual(again.lines.length, 3, 'the cache keeps the first 3');
+});
+
+test('a failing base whose bases.json may not be written: the item\'s wait says so, not "see engine status"', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  fs.writeFileSync(path.join(w.dir, 'bases.json'), '{not json');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  assert.ok(r.text.includes('bases.json may not be written') && r.text !== WAITS_FOR(w), r.text);
+  assert.strictEqual(fs.readFileSync(path.join(w.dir, 'bases.json'), 'utf8'), '{not json');
 });

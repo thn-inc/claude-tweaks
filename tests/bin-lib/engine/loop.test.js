@@ -3847,18 +3847,20 @@ test('AC8.2: an item that waited on the failing base is not cooled down: the cyc
   const first = W.cliDeps(w);
   await engineCli.run(['once', '#7'], first.deps);
   assert.ok(w.cp().baseRed, textOf(first.out));
-  const trunk = trunkCommit(w, 't.txt', 'from main\n');
+  trunkCommit(w, 't.txt', 'from main\n');
+  let head = null;
   const c = loopCli(w, {
     onSleep: (_c, n) => {
-      if (n === 1) { assert.ok(w.cp().baseRed, 'the first cycle only waited'); trunkCommit(w, 'u.txt', 'again\n'); } // main moves: the next cycle tests it (base queue empty: it passes)
+      if (n === 1) { assert.ok(w.cp().baseRed, 'the first cycle only waited'); head = trunkCommit(w, 'u.txt', 'again\n'); } // main moves: the next cycle tests it (base queue empty: it passes)
       return n >= 4 ? 'stop' : null;
     },
   });
   w.baseQueue.push(failedOut('not ok 1 - x\n')); // the cycle that sees the first new head: still red
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(baseState.failingOf(w.dir, W.SLUG), null);
-  assert.strictEqual(w.cp().baseRed, null, textOf(c.out));
-  assert.ok(trunk);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.baseRed, cp.base], [null, head], textOf(c.out));
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${cp.commit}^2`), head, 'main was merged into the item');
 });
 
 test('an idle cycle over a failing repository reads no card; the cycle that tests main reads it once', async (t) => {
