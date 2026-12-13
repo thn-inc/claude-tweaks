@@ -20,11 +20,14 @@ Scope keywords: edit-left, editLeft, EDIT_LEFT, editsLeft, EDIT_LEFT_STEPS, engi
 4. The reply's marker key is `q{asked}-accept-edit-left`, not the bare `accept-edit-left`: a bare key would be swallowed by the marker of an earlier admission's edit-left reply on the same issue (engine-crash-and-signal-tests, "The same dedup swallows a post whose key a counter in the checkpoint numbers"); `asked` is seeded across admissions from `holds.highestAsk`. The marker still ends `accept-edit-left`.
 5. With an edit left, the accept's usual reply (`Accepted. #N is done.`, or the label's `… taken as /answer accept. #N is done.`) is not posted: AC7 says the engine "posts once" the `Carried out: /answer accept. One edit is left for you; …` reply and AC3 calls it "the reply", and "#N is done" would contradict "stays open". The stand-in's own comment is unchanged (AC7) and, since Deliverable 2 runs the four steps after an accept "by the maintainer or a stand-in", the edit-left reply follows it too.
 6. Merge already releases the claim at `merge · clean-up` (`merge.js`, `releaseClaim(... reason: 'merged' ...)`), so step (3) normally finds a tombstone and only takes `bot:in-progress` off; the step is kept as the spec orders it, and it is safe to repeat.
-7. Step (2) "reopened if the merge closed it": Accept never reads the issue itself (`accept.js`'s header: "GitHub is read through the labels and comments only, never `github.issue`"), and a `PATCH state=open` on an open issue changes nothing, so the step always calls `pulls.reopenIssue`.
-8. `editsLeft` is on the accept's `decided` event only when at least one edit was left (absent otherwise), like `openUntil`/`openTo`, so every existing accept event stays byte-identical; the report reads an absent field as 0.
+7. Step (2) "reopened if the merge closed it": Accept never reads the issue's state (`accept.js`'s header), so the step reads the issue's history (`pulls.issueEvents`, `pulls.lastClosed`) before it writes, per engine-crash-and-signal-tests' "Read the remote back at every step": it reopens only when the latest `closed` event was made by the engine's own login or carries the item's merge commit (`cp.mergeCommit`: a pull request merged by hand closes the issue under that person's login, with the merge commit on the event). An issue the maintainer closed by hand between passes is not reopened; the step is still recorded, and the release and the reply (text unchanged) still run.
+8. Every accept's `decided` event carries `editsLeft` as an integer, 0 included (Planning Decision 3); the validator allows integers of at least 0, and a `decided` event an older engine wrote has none (the field stays optional for readers). The live example's accept line (`plugin/engine/examples/events.jsonl`) gains `"editsLeft":0`; the frozen `tests/fixtures/engine/release-1/` copy is never edited.
 9. "`engine status` prints, per repository, the storyboard's section": the storyboard's heading carries no repository, so the section is printed directly after each repository's `not with the engine · {repo}` block.
 10. Adding the reason `edit-left` to the door also adds it to `shapes.REFUSED_REASONS` (admit turns a `waits` verdict into a `refused` event, which the report validates) and to `docs/engine-files.md`'s "Refused reasons" line; the spec's Key Files do not name these sites.
 11. No change to the design documents that name `edit-left` and "yours to do": `docs/superpowers/specs/2026-12-10-factory-v7-slice-4-the-full-route/storyboard.md`, `design.md` and `notes-round-4.md` (the order's design, which this part implements), and `docs/journeys/name-a-need-on-the-builders-card-7016.md` (its line 75 lists this part as outside #7016, which stays true). They are the scope-keyword hits outside the Files blocks.
+12. The Left-for-you words keep their issue references (Planning Decision 1): the model-text path (`holds.modelWords`, the driver's `neutralize`) removes every bare `#N`, so `#1426` would not print. The words go through a variant that keeps bare `#N` references and does everything else `neutralize` does (the `@` mentions made inert, the other reference forms, URLs and closing keywords removed, backticks and the comment opener escaped, one line), after `s.scrub` and `redactOrWithhold` as before: `neutralize(text, { keepBareRefs: true })` in `plugin/bin/lib/driver/events.js` (the default unchanged) and `holds.modelWordsKeepingRefs`.
+13. A window `change` or `take-out` after an edit-left accept takes the engine's own `edit-left` off and clears `editLeft` before it goes on (Planning Decision 2). A change does it once its claim and reopen stand (the issue is the engine's then, so no lane can take it in between). A take-out finds the issue open and unclaimed: `take-out.js`'s `merged` step takes `ready` off "while the issue is still closed: an open issue never carries `ready` with no claim, which a v6 queue pull could take", which cannot hold here, so the take-out takes `ready` off first, then `edit-left`, then clears `editLeft` and cuts the revert; its later `merged` step finds `ready` gone (a 404 is off). A refused change (no grant, another run's claim, a failed reopen) leaves the label and `editLeft` as they were.
+14. The accept carries out the edits the question showed, not a fresh read: the question's move writes them as the checkpoint key `askedEdits` (a list, empty when none or when the read failed), the stand-in path writes the same key before its comment is posted, and `carryVerdict` reads only `askedEdits`. A failed read at ask time shows no Left-for-you lines, records `[]` and fails the mark closed (the question says it needs reading, so the stand-in does not answer); the accept then carries out no edit-left step. A `change`'s trip back clears `askedEdits`, so the rebuilt item's question records its own.
 
 ## Global Constraints
 
@@ -34,7 +37,9 @@ From the spec:
 - Do not remove `ready` from the reopened issue: mark 2 would then decide before mark 3 and the door would no longer say "waits".
 - No new kind of question and no new answer word: the accept is today's.
 - Keeping the issue open is the engine's own act, whoever gave the accept, a stand-in included.
-- The words of the edits are never on an event; `editsLeft` is an integer.
+- The words of the edits are never on an event; `editsLeft` is an integer on every accept's `decided` event, 0 included.
+- Planning Decisions (spec): the Left-for-you words keep their issue references (`#N`) and otherwise pass the same scrub, redact and neutralizing as other model text (mentions still neutralized); a window `change` or `take-out` after an edit-left accept takes the engine's own `edit-left` off and clears `editLeft` before it goes on; every accept's `decided` event carries `editsLeft` as an integer, 0 included (the validator allows integers of at least 0).
+- The accept carries out the edits the question showed (`askedEdits`), never a fresh read.
 - The moment that counts is the admission: read `wider` from the admitted plan (`checkpoint.readAdmit(s.itemDir).wider`), never the setting line now.
 - Mark 3 is read whatever the setting says, and before any lane's verdict.
 - Shared files (`accept.js`, `door.js`, `status.js`, `docs/engine-files.md`, `shapes.js`'s `REFUSED_REASONS`, `door.js`'s `REASONS`): other parts of this order change them too. Bring the branch up to date with main before the merge and keep both parts' additions in the order of the marks table. Where a test or a document pins a count or a whole listing (the refused reasons, a status block, the reasons' words), take main's current value and add this part's own to it; a value written in this plan is the value before any sibling part merged.
@@ -114,6 +119,8 @@ node-test-output-evidence: no rule applies. Nothing in this part reads `node --t
 3. A builder's words that hold a path of this machine: the question, the checkpoint and `engine status` show `<engine folder>`, never the path (test in Task 4).
 4. An issue accepted by the stand-in whose folder is gone (after the 7-day window): no checkpoint and no "Left for you" line exist, so its row says `its words were not kept` rather than vanishing (test in Task 6).
 5. A label-events read that fails for one issue under `engine status`: the section says `(could not be read: …)`, the code is 1, and the next repository's section still prints (test in Task 6).
+6. An issue the maintainer closed by hand between the label step and the reopen step: it stays closed, and the release and the reply still run (test in Task 5).
+7. A window take-out after an edit-left accept: `ready` comes off before `edit-left`, so the open, unclaimed issue never carries `ready` without the door's wait (test in Task 5).
 
 ## File Structure
 
@@ -123,9 +130,12 @@ node-test-output-evidence: no rule applies. Nothing in this part reads `node --t
 | `plugin/bin/lib/engine/admin-labels.js` | Modify | `engineLabelState(events, label, isEngine)`: the engine's own label from its history |
 | `plugin/bin/lib/engine/door.js` | Modify | `facts.editLeft`, mark 3, reason `edit-left` |
 | `plugin/bin/lib/engine/shapes.js` | Modify | `REFUSED_REASONS` + `edit-left`; `FIELD_TYPES.event.editsLeft` and its rule |
-| `plugin/bin/lib/engine/checkpoint.js` | Modify | `EDIT_LEFT_STEPS`, `ADDITIVE.editLeft` |
+| `plugin/bin/lib/engine/checkpoint.js` | Modify | `EDIT_LEFT_STEPS`, `ADDITIVE.editLeft`, `ADDITIVE.askedEdits` |
 | `plugin/bin/lib/engine/answers.js` | Modify | `REPLY.editsLeft(n)` |
-| `plugin/bin/lib/engine/accept.js` | Modify | the Left-for-you lines, the four steps, `editsLeft` on `decided` |
+| `plugin/bin/lib/engine/accept.js` | Modify | the Left-for-you lines, `askedEdits` at ask time, the four steps, `editsLeft` on `decided`, the window answers dropping `edit-left` |
+| `plugin/bin/lib/driver/events.js` | Modify | `neutralize(text, { keepBareRefs })`: the variant that keeps bare `#N` |
+| `plugin/bin/lib/engine/holds.js` | Modify | `modelWordsKeepingRefs(text)` |
+| `plugin/engine/examples/events.jsonl` | Modify | the accept line gains `"editsLeft":0` |
 | `plugin/bin/lib/engine/status.js` | Modify | "yours to do" |
 | `docs/engine-files.md` | Modify | the reason, the label, `editsLeft`, `editLeft` |
 | `tests/bin-lib/engine/accept-fixture.js` | Modify | `toAccept`'s `card` option; `needsCard`, `toAcceptWithEdit` |
@@ -138,7 +148,7 @@ node-test-output-evidence: no rule applies. Nothing in this part reads `node --t
 |---|---|---|
 | AC1.1 | 4 | `AC1.1: ... the question carries the two lines after the Review line` |
 | AC2.1 | 4 | `AC2.1: ... today's question, byte for byte` |
-| AC3.1 | 4, 5 | `AC3.1: two different github edits ...`, `AC3.1: an accept with two edits recorded ...` |
+| AC3.1 | 4, 5 | `AC3.1: two different github edits ...`, `AC3.1: an accept whose recorded edits are two ...` |
 | AC4.1, AC4.2, AC4.3 | 5 | `AC4.1 ...`, `AC4.2 ...`, `AC4.3 ...` |
 | AC5.1, AC5.2 | 2 | `AC5.1 ...`, `AC5.2 ...` |
 | AC6.1, AC6.2 | 5 | `AC6.1 AC6.2 ...`, `AC7.1 AC6.1 ...` |
@@ -148,11 +158,14 @@ node-test-output-evidence: no rule applies. Nothing in this part reads `node --t
 | AC10.1, AC10.2 | 6 | `AC10.1 ...`, `AC10.2 ...` |
 | AC11.1 | 6 | `AC11.1 ...` |
 
+The spec's Planning Decisions, by test: 1 (words keep references) Task 4's `#7019 neutralize keepBareRefs ...`, `#7019 modelWordsKeepingRefs ...` and `the Left-for-you words keep their issue references ...`; 2 (window answers drop the label) Task 5's three `Planning Decision 2: ...` tests; 3 (editsLeft always present) Task 3's shapes test and Task 5's `Planning Decision 3: ...`; 4 (carry out what was asked) Task 4's `a failed read of the edits at ask time ...` and Task 5's two `Planning Decision 4: ...` tests and the AC7.2 `askedEdits` assertion; 6 (guarded reopen) Task 5's two `Planning Decision 6: ...` tests.
+
 ---
 
 ### Task 1: The label and the engine's own label reader
 
 **Role:** integration
+**Review risk:** high — whose label change counts (risk flag auth)
 
 **Files:**
 - Modify: `plugin/bin/lib/issues/record-vocabulary.js`
@@ -402,14 +415,17 @@ git commit -m "Read edit-left at the door — mark 3 waits before any lane, what
 - Modify: `plugin/bin/lib/engine/checkpoint.js`
 - Modify: `plugin/bin/lib/engine/shapes.js`
 - Modify: `docs/engine-files.md`
+- Modify: `plugin/engine/examples/events.jsonl`
 - Test: `tests/bin-lib/engine/answers.test.js`
 - Test: `tests/bin-lib/engine/checkpoint.test.js`
 - Test: `tests/bin-lib/engine/shapes.test.js`
 - Test: `tests/bin-lib/engine/engine-files-doc.test.js`
+- Test: `tests/bin-lib/engine/release-compat.test.js`
+- Test: `tests/bin-lib/engine/report.test.js`
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks.
-- Produces: `REPLY.editsLeft(n: integer >= 1) -> string` (answers.js); `checkpoint.EDIT_LEFT_STEPS = Object.freeze(['labelled', 'reopened', 'released', 'replied'])` and the additive key `editLeft: null | { edits: string[] (non-empty), step: null | one of EDIT_LEFT_STEPS }`; the event field `editsLeft: ['integer']` in `shapes.FIELD_TYPES.event`, allowed only on a `decided` event whose `decision` is `accept`, and at least 1.
+- Produces: `REPLY.editsLeft(n: integer >= 1) -> string` (answers.js); `checkpoint.EDIT_LEFT_STEPS = Object.freeze(['labelled', 'reopened', 'released', 'replied'])` and the additive key `editLeft: null | { edits: string[] (non-empty), step: null | one of EDIT_LEFT_STEPS }`; the additive key `askedEdits: null | string[]` (the edits the acceptance question showed, `[]` for none; Tasks 4 and 5 write it); the event field `editsLeft: ['integer']` in `shapes.FIELD_TYPES.event`, allowed only on a `decided` event whose `decision` is `accept`, at least 0 (every accept's event carries it from this release; an older event has none); the example accept line in `plugin/engine/examples/events.jsonl` carries `"editsLeft":0`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -438,15 +454,25 @@ test('#7019: editLeft round-trips with each step and with step null; a wrong sha
   assert.strictEqual(cp.readCheckpoint(i).editLeft, null);
   for (const bad of [{ edits: [], step: null }, { edits: ['x'], step: 'closed' }, { edits: [5], step: null }, { edits: ['x'] }, 'x']) refuses('editLeft', bad);
 });
+
+test('#7019: askedEdits round-trips as a list of strings, empty included, and null; anything else is refused with the key named', () => {
+  const { i } = item();
+  for (const askedEdits of [[], ['close #13 as done'], null]) {
+    cp.writeCheckpoint(i, cp.bump(EXAMPLE, { askedEdits }), NOW);
+    assert.deepStrictEqual(cp.readCheckpoint(i).askedEdits, askedEdits);
+  }
+  for (const bad of ['x', [5], {}]) refuses('askedEdits', bad);
+});
 ```
 
 Append to `tests/bin-lib/engine/shapes.test.js` (`copy`, `lineOf` and `validateEvent` are the file's own, as AC13.8 uses them):
 
 ```js
-test('#7019: a decided accept may carry editsLeft, an integer of at least 1; on any other event, or below 1, it is refused', () => {
+test('#7019: a decided accept may carry editsLeft, an integer of at least 0; on any other event, or below 0, it is refused; the example accept line carries 0', () => {
   const accept = { ...copy(lineOf('decided')), decision: 'accept' };
-  assert.strictEqual(validateEvent({ ...accept, editsLeft: 2 }).ok, true);
-  assert.deepStrictEqual(validateEvent({ ...accept, editsLeft: 0 }).errors, ['editsLeft must be an integer of at least 1']);
+  for (const n of [0, 2]) assert.strictEqual(validateEvent({ ...accept, editsLeft: n }).ok, true, String(n));
+  assert.strictEqual(lineOf('decided').editsLeft, 0, 'the shipped example shows the field');
+  assert.deepStrictEqual(validateEvent({ ...accept, editsLeft: -1 }).errors, ['editsLeft must be an integer of at least 0']);
   assert.strictEqual(validateEvent({ ...accept, editsLeft: '1' }).ok, false);
   assert.deepStrictEqual(validateEvent({ ...accept, decision: 'change', editsLeft: 1 }).errors, ['editsLeft is allowed only on a decided event with decision accept']);
 });
@@ -461,8 +487,9 @@ test('#7019: the doc names the label edit-left and its door verdict, the decided
   const kinds = section(text, 'Event kinds').join('\n');
   for (const s of ['`editsLeft` (#7019)', 'the engine puts its own label `edit-left` on the issue', 'reason `edit-left`, whatever the setting line says']) assert.ok(kinds.includes(s), s);
   const fields = section(text, 'Required fields').join('\n');
-  assert.ok(fields.includes('`branchVisit`, `editLeft`. `base` is'), 'editLeft in the additive keys');
   assert.ok(fields.includes('`editLeft` is `null` or `{edits, step}` (#7019)'), 'the editLeft sentence');
+  assert.ok(fields.includes('`branchVisit`, `editLeft`, `askedEdits`. `base` is'), 'askedEdits in the additive keys');
+  assert.ok(fields.includes('`askedEdits` is `null` or a list of strings (#7019)'), 'the askedEdits sentence');
   for (const step of CP.EDIT_LEFT_STEPS) assert.ok(fields.includes('`' + step + '`'), step);
   assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is added the same way'), 'the add-only note (Task 2)');
 });
@@ -471,7 +498,7 @@ test('#7019: the doc names the label edit-left and its door verdict, the decided
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/checkpoint.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js`
-Expected: FAIL — `answers.REPLY.editsLeft is not a function`; `cp.EDIT_LEFT_STEPS` is `undefined`; `editsLeft: 0` validates with no error; the doc has no `editsLeft` paragraph.
+Expected: FAIL — `answers.REPLY.editsLeft is not a function`; `cp.EDIT_LEFT_STEPS` is `undefined`; `askedEdits: 'x'` is not refused; `editsLeft: -1` validates with no error and the example's accept line has no `editsLeft`; the doc has no `editsLeft` paragraph.
 
 - [ ] **Step 3: Implement**
 
@@ -481,33 +508,35 @@ Expected: FAIL — `answers.REPLY.editsLeft is not a function`; `cp.EDIT_LEFT_ST
   editsLeft: (n) => `Carried out: /answer accept. ${n === 1 ? 'One edit is' : `${n} edits are`} left for you; this issue stays open until you close it.`,
 ```
 
-- `checkpoint.js`: `const EDIT_LEFT_STEPS = Object.freeze(['labelled', 'reopened', 'released', 'replied']);` beside `TAKE_OUT_STEPS`; `ADDITIVE.editLeft: [orNull((v) => isObject(v) && Array.isArray(v.edits) && v.edits.length >= 1 && v.edits.every(isStr) && (v.step === null || EDIT_LEFT_STEPS.includes(v.step))), 'null or {edits, step} with a non-empty list of string edits and a step of null, labelled, reopened, released or replied']`; name `editLeft` in the header's list of additive keys; export `EDIT_LEFT_STEPS`.
+- `checkpoint.js`: `const EDIT_LEFT_STEPS = Object.freeze(['labelled', 'reopened', 'released', 'replied']);` beside `TAKE_OUT_STEPS`; `ADDITIVE.editLeft: [orNull((v) => isObject(v) && Array.isArray(v.edits) && v.edits.length >= 1 && v.edits.every(isStr) && (v.step === null || EDIT_LEFT_STEPS.includes(v.step))), 'null or {edits, step} with a non-empty list of string edits and a step of null, labelled, reopened, released or replied']`; `ADDITIVE.askedEdits: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or a list of strings']`; name both keys in the header's list of additive keys; export `EDIT_LEFT_STEPS`.
 - `shapes.js`: `editsLeft: ['integer']` in `FIELD_TYPES.event` beside `openUntil`/`openTo` (a name the map does not hold yet); in the event checks, beside the `tasks` rule:
 
 ```js
   if ('editsLeft' in event) {
     if (!(event.kind === 'decided' && event.decision === 'accept')) errors.push('editsLeft is allowed only on a decided event with decision accept');
-    if (isInt(event.editsLeft) && event.editsLeft < 1) errors.push('editsLeft must be an integer of at least 1');
+    if (isInt(event.editsLeft) && event.editsLeft < 0) errors.push('editsLeft must be an integer of at least 0');
   }
 ```
 
 - `docs/engine-files.md`, section "Event kinds": after the paragraph that starts "A `decided` event with `decision` `accept` may also carry two optional fields", a new paragraph:
 
-> A `decided` event with `decision` `accept` may also carry `editsLeft` (#7019), an integer of at least 1: how many edits on GitHub were left for the maintainer, the distinct words of the item's card's `Needs: github ...; done-when: no` line where the item was admitted with the setting line `engine-takes-wider` on. It is absent when none was left, and the words are never on the event, so the report counts edits left without reading GitHub. After such an accept, by the maintainer or a stand-in, the engine puts its own label `edit-left` on the issue, opens the issue again (its pull request's `Closes #N.` closed it at the merge), releases its claim and replies once. The door reads the label only when its latest `labeled` event was made by the engine's login and no `unlabeled` event for it came later; its verdict is then `waits` with reason `edit-left`, whatever the setting line says, before any lane's verdict. The maintainer clears it by closing the issue or by taking the label off.
+> A `decided` event with `decision` `accept` carries `editsLeft` (#7019), an integer of at least 0: how many edits on GitHub were left for the maintainer, the distinct words of the item's card's `Needs: github ...; done-when: no` line as the acceptance question showed them, where the item was admitted with the setting line `engine-takes-wider` on; 0 when none was left. An accept an older engine wrote has no `editsLeft`, which a reader takes as not recorded. The words are never on the event, so the report counts edits left without reading GitHub. After such an accept, by the maintainer or a stand-in, the engine puts its own label `edit-left` on the issue, opens the issue again (its pull request's `Closes #N.` closed it at the merge), releases its claim and replies once; it opens the issue only when the latest `closed` event was the engine's own or carries the merge commit, so an issue the maintainer closed by hand stays closed. A window `change` or `take-out` takes `edit-left` off again before it goes on. The door reads the label only when its latest `labeled` event was made by the engine's login and no `unlabeled` event for it came later; its verdict is then `waits` with reason `edit-left`, whatever the setting line says, before any lane's verdict. The maintainer clears it by closing the issue or by taking the label off.
 
-- `docs/engine-files.md`, section "Required fields", the checkpoint paragraph: in its list of additive keys add `editLeft`, in backticks after a comma, directly after `branchVisit` (the list then ends with `branchVisit` and `editLeft` before the full stop; the test's needle shows the result), and end the paragraph (after "cleared by a hold.") with:
+- `docs/engine-files.md`, section "Required fields", the checkpoint paragraph: in its list of additive keys add `editLeft` and `askedEdits`, each in backticks after a comma, directly after `branchVisit` (the test's needle shows the result), and end the paragraph (after "cleared by a hold.") with:
 
-> `editLeft` is `null` or `{edits, step}` (#7019): the edits an accept left for the maintainer, `edits` the non-empty list of the worker's words as the question showed them, and `step` `null` or the last of `labelled`, `reopened`, `released`, `replied` done, each recorded before the next starts, so a repeat goes on from the step after it; the accept's move writes it with `step` `null`, and only an accept that left an edit writes it.
+> `editLeft` is `null` or `{edits, step}` (#7019): the edits an accept left for the maintainer, `edits` the non-empty list of the worker's words as the question showed them, and `step` `null` or the last of `labelled`, `reopened`, `released`, `replied` done, each recorded before the next starts, so a repeat goes on from the step after it; the accept's move writes it with `step` `null`, only an accept that left an edit writes it, and a window `change` or `take-out` clears it once it has taken `edit-left` off. `askedEdits` is `null` or a list of strings (#7019): the edits the acceptance question showed (the stand-in's comment, which asks none, records them the same way before it is posted), empty when none was left or the read failed; the accept carries out these and never reads the card again, and a `change`'s trip back clears it.
+
+- `plugin/engine/examples/events.jsonl`: the accept line (the one with `"kind":"decided"`, `"decision":"accept"`, `"by":"maintainer"`) gains `"editsLeft":0` after `"by":"maintainer"`; the line count is unchanged, and the frozen `tests/fixtures/engine/release-1/events.jsonl` is never edited (versioned-contract-release-fixture). The release note names the changed example. Take main's version of the line and add only the field.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/checkpoint.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js tests/bin-lib/engine/release-compat.test.js`
-Expected: PASS (release-compat allows a new `FIELD_TYPES.event` field).
+Run: `node --test tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/checkpoint.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/report.test.js tests/bin-lib/engine/accept.test.js`
+Expected: PASS (release-compat allows a new `FIELD_TYPES.event` field and still validates the frozen files; report.test.js and accept.test.js read the shipped example events, whose line count is unchanged).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/engine/answers.js plugin/bin/lib/engine/checkpoint.js plugin/bin/lib/engine/shapes.js docs/engine-files.md tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/checkpoint.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js
+git add plugin/bin/lib/engine/answers.js plugin/bin/lib/engine/checkpoint.js plugin/bin/lib/engine/shapes.js docs/engine-files.md plugin/engine/examples/events.jsonl tests/bin-lib/engine/answers.test.js tests/bin-lib/engine/checkpoint.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/engine-files-doc.test.js
 git commit -m "Add the edit-left reply, checkpoint key and decided field — add-only, documented in engine-files.md"
 ```
 
@@ -515,23 +544,32 @@ git commit -m "Add the edit-left reply, checkpoint key and decided field — add
 ### Task 4: The Left-for-you lines in the acceptance question
 
 **Role:** integration
+**Review risk:** high — which edits are eligible to be left for the maintainer, and what of the builder's words reaches the issue
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/accept.js`
+- Modify: `plugin/bin/lib/driver/events.js`
+- Modify: `plugin/bin/lib/engine/holds.js`
 - Modify: `tests/bin-lib/engine/accept-fixture.js`
+- Test: `tests/bin-lib/driver/run.test.js`
+- Test: `tests/bin-lib/engine/holds.test.js`
 - Create: `tests/bin-lib/engine/accept-edit-left.test.js`
 - Test: `tests/bin-lib/engine/accept.test.js`
 
 **Interfaces:**
-- Consumes: `LABELS.EDIT_LEFT` (Task 1); `shapes.cardNeed(text) -> { need, words, doneWhen } | null` and `shapes.NEED_GITHUB` (#7016, already on main).
+- Consumes: `LABELS.EDIT_LEFT` (Task 1); the `askedEdits` checkpoint key (Task 3); `shapes.cardNeed(text) -> { need, words, doneWhen } | null` and `shapes.NEED_GITHUB` (#7016, already on main).
+- Produces, in the driver and the holds module:
+  - `neutralize(text, { keepBareRefs = false } = {})` in `plugin/bin/lib/driver/events.js`: with `keepBareRefs` true, the `BARE_REF` replacements (in the first pass and in `removeReferencesToFixedPoint`, which takes the same option) are skipped and everything else is as today: the closing keyword before a reference, `URL_REF`, `GH_REF`, `QUALIFIED_REF` and `PATH_REF` removed, backticks made `'`, `@` followed by `​`, the comment opener escaped, one line. The default call is byte-identical to today's (a `.map(neutralize)` caller, `driver/steps.js`, passes an index there, and a number destructures to the default). The file's header names the option.
+  - `holds.modelWordsKeepingRefs(text) -> string | null`: `modelWords` with `neutralize(String(text), { keepBareRefs: true })` (the same `] (` and `<` escapes after it); exported beside `modelWords`, with a comment saying why the Left-for-you words keep `#N` (Planning Decision 1: the maintainer needs the issue the edit is on).
 - Produces, all exported from accept.js:
   - `LEFT_FOR_YOU = 'Left for you, which no worker may do: '` and `EDIT_ON_GITHUB = ' (an edit on GitHub).'`
   - `collectEdits(cardTexts: Array<string | null>) -> string[]` — pure: every card's parsed need whose `need === shapes.NEED_GITHUB` and `doneWhen === false`, its `words`, identical words collapsed, first seen first. A comment at it names the contract: the parsed shape `{ need, words, doneWhen }` of "Limits table and the Needs line" (#7016); the plan's tasks (`{ word, words, doneWhen: [] }`) join the list once "Planner visit and its plan" writes them, not before.
   - `leftForYouLines(edits: string[]) -> string[]` — `[]` for none; else one `LEFT_FOR_YOU + words + EDIT_ON_GITHUB` line per edit, then once the explanation line, the test's `EXPLAIN` below, character for character (the label name through `LABELS.EDIT_LEFT`).
   - `leftForYouOf(body: string) -> string[]` — the words of every line of `body` (split on `\r?\n`) that starts with `LEFT_FOR_YOU` and ends with `EDIT_ON_GITHUB`; Task 6 reads it.
-  - `editsLeftOf(s) -> string[]` — `[]` unless `checkpoint.readAdmit(s.itemDir)` has `wider === true`; else `collectEdits([checkpoint.readCard(s.itemDir)])`, each passed through `modelLine(s, words)` (scrub, redact, neutralize, cut at 200), `'an edit whose words cannot be shown'` when that leaves nothing. A failed read throws (its callers decide).
+  - `editsLeftOf(s) -> string[]` — `[]` unless `checkpoint.readAdmit(s.itemDir)` has `wider === true`; else `collectEdits([checkpoint.readCard(s.itemDir)])`, each passed through `editWords(s, words)`, a new private helper beside `modelLine`: `holds.modelWordsKeepingRefs(redactOrWithhold(s.scrub(words)).text)`, then `files.collapse(…, 200)` (scrub, redact, the reference-keeping neutralize, cut at 200), `'an edit whose words cannot be shown'` when that leaves nothing. A failed read throws (its callers decide).
   - `gather(s, cp, ask)` returns `edits` beside its other facts (read through its `readOr(..., [], 'edits')`: a failed read fails the mark closed, as every other read there does); `questionText({ ..., edits = [] })` prints `leftForYouLines(edits)` directly after the line that starts `Review:` (factLines always emits one). `factLines` and `standInComment` are unchanged: the stand-in's comment carries no such line.
-- In accept-fixture.js: `toAccept(t, { card })` — the last Build worker leaves `card` (default `cardText('done')`), so the real Build copies it to `handoff-card.txt`; exported `EDIT_WORDS = 'mark the digest entry #1426 as done by this item'`, `needsCard(words, doneWhen = 'no')` and `toAcceptWithEdit(t, { words = EDIT_WORDS, wider = true } = {})`.
+  - `askAccept`'s question move adds `askedEdits: facts.edits` to its patch (so a failed read records `[]`); Task 5's `carryVerdict` reads only that record.
+- In accept-fixture.js: `toAccept(t, { card })` — the last Build worker leaves `card` (default `cardText('done')`), so the real Build copies it to `handoff-card.txt`; exported `EDIT_WORDS = 'mark the digest entry #1426 as done by this item'`, `needsCard(words, doneWhen = 'no')` and `toAcceptWithEdit(t, { words = EDIT_WORDS, wider = true } = {})`, which also records the merge's `closed` event on the issue (by `engine-bot`, carrying the merge commit), as GitHub does; engine-world writes that event only under `realReads`, and Task 5's reopen step reads it.
 
 - [ ] **Step 1: Write the fixture helpers and the failing tests**
 
@@ -549,8 +587,39 @@ async function toAcceptWithEdit(t, { words = EDIT_WORDS, wider = true } = {}) {
   const got = await toAccept(t, { card: needsCard(words), prelude });
   assert.strictEqual(checkpoint.readAdmit(got.w.itemDir).wider, wider, 'the admission recorded the setting line');
   assert.match(checkpoint.readCard(got.w.itemDir), /^Needs: github /m, 'Build kept the card with its Needs line');
+  // the merge's closed event, as GitHub records it: by the engine, carrying the merge commit (engine-world writes it only under realReads)
+  got.w.events_.push({ id: ++got.w.eventIds, event: 'closed', actor: { login: 'engine-bot', type: 'Bot' }, created_at: new Date(got.w.now).toISOString(), commit_id: got.mergeCommit, number: 7 });
   return got;
 }
+```
+
+Append to `tests/bin-lib/driver/run.test.js` (it already requires `neutralize` and pins its default):
+
+```js
+test('#7019 neutralize keepBareRefs: a bare #N stays; every other reference, the closing keyword and the @ are treated as by default', () => {
+  const text = 'Fixes #12 and closes owner/repo#3, see https://github.com/a/b/issues/4 and GH-5\n@alice';
+  const kept = neutralize(text, { keepBareRefs: true });
+  assert.ok(kept.includes('#12'), kept);
+  for (const gone of ['owner/repo#3', 'github.com/a/b/issues/4', 'GH-5', 'Fixes']) assert.ok(!kept.includes(gone), `${gone}: ${kept}`);
+  assert.ok(kept.includes('@​alice') && !kept.includes('@alice'), kept);
+  assert.ok(!kept.includes('\n'));
+  assert.strictEqual(neutralize(text, {}), neutralize(text), 'no option is the default');
+  assert.ok(!neutralize(text).includes('#12'), 'the default still removes a bare #N');
+});
+```
+
+Append to `tests/bin-lib/engine/holds.test.js` (its header destructures `holds`' exports; the test requires the module whole):
+
+```js
+test('#7019 modelWordsKeepingRefs keeps a bare #N, makes an @ mention inert and escapes <; null when nothing readable is left', () => {
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const words = holds.modelWordsKeepingRefs('mark the digest entry #1426 as done, ask @someone, <b>');
+  assert.ok(words.includes('#1426'), words);
+  assert.ok(words.includes('@​someone') && !words.includes('@someone'), words);
+  assert.ok(words.includes('&lt;b>') && !words.includes('<b>'), words);
+  assert.ok(!holds.modelWords('entry #1426').includes('#1426'), 'modelWords itself still removes it');
+  assert.strictEqual(holds.modelWordsKeepingRefs('!! ...'), null);
+});
 ```
 
 Create `tests/bin-lib/engine/accept-edit-left.test.js`:
@@ -566,7 +635,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
 const { cardText } = require('./engine-world');
-const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions } = require('./accept-fixture');
+const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds } = require('./accept-fixture');
 
 const EXPLAIN = '  No done-when line depends on it. After accept this issue stays open, labelled `edit-left`, until you close it.';
 
@@ -580,7 +649,8 @@ test('AC1.1: with the setting line on at admission and a card naming a github ed
     'Left for you, which no worker may do: mark the digest entry #1426 as done by this item (an edit on GitHub).',
     EXPLAIN,
   ]);
-  assert.ok(!w.cp().editLeft, 'nothing is recorded before the accept');
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS], 'the question records the edits it showed');
+  assert.ok(!w.cp().editLeft, 'nothing is carried out before the accept');
 });
 
 test('AC2.1: the same item with the setting line absent at admission gets today\'s question, byte for byte', async (t) => {
@@ -592,6 +662,29 @@ test('AC2.1: the same item with the setting line absent at admission gets today\
   const body = (got) => questions(got.w)[0].body.split(got.sha7).join('<sha>');
   assert.strictEqual(body(off), body(plain));
   assert.ok(!body(off).includes('Left for you'));
+  assert.deepStrictEqual(off.w.cp().askedEdits, []);
+});
+
+test('the Left-for-you words keep their issue references and make an @ mention inert, in the question and in the record', async (t) => {
+  const { w } = await toAcceptWithEdit(t, { words: 'tell @someone that #1426 is done' });
+  await run(w);
+  const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left for you'));
+  assert.ok(line.includes('#1426'), line);
+  assert.ok(line.includes('@​someone') && !line.includes('@someone'), line);
+  // the record is the helper's own output (holds.quiet only runs over the posted question)
+  assert.ok(w.cp().askedEdits[0].includes('#1426') && w.cp().askedEdits[0].includes('@​someone'), JSON.stringify(w.cp().askedEdits));
+});
+
+test('a failed read of the edits at ask time shows no Left-for-you line, records none and marks the question as needing a reading', async (t) => {
+  const { w } = await toAcceptWithEdit(t);
+  // editsLeftOf's first read; the question's other reads of admit.json (about.js) already tolerate a throw, so only the edits read fails
+  const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
+  await run(w);
+  m.mock.restore();
+  const body = questions(w)[0].body;
+  assert.ok(!body.includes('Left for you'), body);
+  assert.deepStrictEqual(w.cp().askedEdits, []);
+  assert.strictEqual(helds(w).pop().question.needsReading, true);
 });
 
 test('AC3.1: two different github edits, one named twice, give two Left-for-you lines and one explanation line; other needs give none', () => {
@@ -615,29 +708,29 @@ test('the edit\'s words pass the model-words path: a path of the engine folder s
   checkpoint.writeCard(w.itemDir, needsCard(`attach ${path.join(w.dir, 'allowance.json')} to #9`));
   await run(w);
   const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left for you'));
-  assert.ok(line.includes('engine folder'), line); // the scrubber's <engine folder>; the model-words path may neutralize the brackets
+  assert.ok(line.includes('engine folder'), line); // the scrubber's <engine folder>, its < escaped as every < of a model's text
   assert.ok(!line.includes(w.dir), line);
 });
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js`
-Expected: FAIL — `accept.collectEdits is not a function`; AC1.1's lines after `Review:` are the reviewer's readings line and the guarded-files line, not the Left-for-you lines.
+Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/driver/run.test.js tests/bin-lib/engine/holds.test.js`
+Expected: FAIL after Step 1 — `neutralize` keeps no `#12` with the option; `holds.modelWordsKeepingRefs is not a function`; `accept.collectEdits is not a function`; AC1.1's lines after `Review:` are the reviewer's readings line and the guarded-files line, not the Left-for-you lines.
 
 - [ ] **Step 3: Implement in `plugin/bin/lib/engine/accept.js`**
 
-The constants and four functions as given under Interfaces (`modelLine` already exists there); `gather` adds `edits: readOr(() => editsLeftOf(s), [], 'edits')` to what it returns (the read sits beside the other `readOr` reads, before `markOfFailClosed`, so a failure marks the question as needing a reading); `questionText` takes `edits = []` and, after its `workerLines` splice, does `tail.splice(tail.findIndex((l) => l.startsWith('Review:')) + 1, 0, ...leftForYouLines(edits))`. Add the four functions and two constants to `module.exports`. With `edits` empty nothing changes: the question is byte for byte today's.
+The driver option and the holds helper as given under Interfaces, then in accept.js the constants, the four functions and `editWords` (beside the existing `modelLine`); `gather` adds `edits: readOr(() => editsLeftOf(s), [], 'edits')` to what it returns (the read sits beside the other `readOr` reads, before `markOfFailClosed`, so a failure marks the question as needing a reading); `questionText` takes `edits = []` and, after its `workerLines` splice, does `tail.splice(tail.findIndex((l) => l.startsWith('Review:')) + 1, 0, ...leftForYouLines(edits))`. Add the four functions and two constants to `module.exports`. `askAccept`'s move patch gains `askedEdits: facts.edits`. With `edits` empty nothing changes in the text: the question is byte for byte today's.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/accept-stand-in.test.js tests/bin-lib/engine/accept-take-out.test.js tests/bin-lib/engine/accept-keep-streams.test.js`
-Expected: PASS — the new file, and the existing suites unchanged (their items are admitted with the setting line absent).
+Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/driver/run.test.js tests/bin-lib/engine/holds.test.js tests/bin-lib/driver/review.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/accept-stand-in.test.js tests/bin-lib/engine/accept-take-out.test.js tests/bin-lib/engine/accept-keep-streams.test.js`
+Expected: PASS — the new tests, and the existing suites unchanged (their items are admitted with the setting line absent, and `neutralize`'s default is byte-identical; review.test.js is another caller of it).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add plugin/bin/lib/engine/accept.js tests/bin-lib/engine/accept-fixture.js tests/bin-lib/engine/accept-edit-left.test.js
+git add plugin/bin/lib/engine/accept.js plugin/bin/lib/driver/events.js plugin/bin/lib/engine/holds.js tests/bin-lib/engine/accept-fixture.js tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/driver/run.test.js tests/bin-lib/engine/holds.test.js
 git commit -m "List the edit left for the maintainer at Accept — the card's github need with done-when no, where wider was on at admission"
 ```
 
@@ -645,7 +738,7 @@ git commit -m "List the edit left for the maintainer at Accept — the card's gi
 ### Task 5: After the accept — label, reopen, release, reply
 
 **Role:** judgment
-**Review risk:** high — GitHub writes after a recorded verdict, kill windows between them, and who may park an issue (risk flag auth)
+**Review risk:** high — GitHub writes after a recorded verdict, kill windows between them, who may park an issue (risk flag auth), whose close the reopen undoes, and the window answers that take the label off
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/accept.js`
@@ -656,10 +749,14 @@ git commit -m "List the edit left for the maintainer at Accept — the card's gi
 - Test: `tests/bin-lib/engine/accept-carry-verdict.test.js`
 
 **Interfaces:**
-- Consumes: `editsLeftOf(s)` (Task 4); `REPLY.editsLeft(n)`, `checkpoint.EDIT_LEFT_STEPS`, the `editLeft` key and the `editsLeft` field (Task 3); `LABELS.EDIT_LEFT` (Task 1); existing `pulls.addLabel`, `pulls.reopenIssue`, `pulls.comments`, `claim.releaseClaim`, `replier`, `engineOf`.
+- Consumes: `editsLeftOf(s)` and the `askedEdits` record the question's move writes (Task 4); `REPLY.editsLeft(n)`, `checkpoint.EDIT_LEFT_STEPS`, the `editLeft` and `askedEdits` keys and the `editsLeft` field (Task 3); `LABELS.EDIT_LEFT` (Task 1); existing `pulls.addLabel`, `pulls.removeLabel`, `pulls.reopenIssue`, `pulls.issueEvents`, `pulls.lastClosed`, `pulls.engineMatcher`, `pulls.comments`, `claim.releaseClaim`, `replier`, `engineOf`, `LABELS.READY`.
 - Produces:
-  - `carryVerdict(s, cp, {...})`: for `verdict === 'accept'` it reads `edits = editsLeftOf(s)` first, before any write (a throw becomes `SetupFault('the edits left for the maintainer could not be read: …', ASK)`); calls `replied(edits.length > 0)` (a `quiet` flag: with an edit left the caller posts no "done" reply, but still tells superseded and later answers); it stays synchronous when no edit is left (accept-carry-verdict.test.js and decided-pickup.test.js call it directly); its accept move adds `editLeft: { edits, step: null }` to the patch and `editsLeft: edits.length` to the event, both only when `edits.length > 0`; after the move, the working copy's removal and its `sayColumns` line, it returns `editLeftSteps(s)` when there are edits, else `acceptedEnd()` as today.
-  - `editLeftSteps(s) -> Promise<result>` (not exported): reads the checkpoint on disk and runs, from the step after `cp.editLeft.step`, `labelled` → `reopened` → `released` → `replied`, each recorded with `put(s, { editLeft: { ...cp.editLeft, step } })` before the next starts; returns `acceptedEnd()`.
+  - `carryVerdict(s, cp, {...})`: for `verdict === 'accept'`, `edits = Array.isArray(cp.askedEdits) ? cp.askedEdits : []`: the edits the question showed (or the stand-in recorded), never a fresh read, so nothing new can fail here and a failed read at ask time (recorded as `[]`) carries out no edit-left step (Planning Decision 4; an item asked by an older engine has no `askedEdits` and is carried out as today). It calls `replied(edits.length > 0)` (a `quiet` flag: with an edit left the caller posts no "done" reply, but still tells superseded and later answers); it stays synchronous (accept-carry-verdict.test.js and decided-pickup.test.js call it directly); its accept move adds `editLeft: { edits, step: null }` to the patch only when `edits.length > 0`, and `editsLeft: edits.length` to the event on every accept, 0 included (Planning Decision 3): it is laid on `event || decidedEvent(ASK, verdict, pick)`, so the maintainer's, the label's and the stand-in's events all carry it. After the move, the working copy's removal and its `sayColumns` line, it returns `editLeftSteps(s)` when there are edits, else `acceptedEnd()` as today.
+  - `answerForMaintainer(s, cp, standIn)`: before its comment is found or posted, when `cp.askedEdits` is not a list, `edits` is `editsLeftOf(s)` (a throw gives `[]`; the stand-in only answers when `gather`'s own read of the edits succeeded, so a throw here is a read failing between the two) and `put(s, { askedEdits: edits })` records it first; a kill after the put finds the record on the next pass and keeps it. It hands `carryVerdict` `{ ...cp, askedEdits }`.
+  - `dropEditLeft(s)` (not exported): `pulls.removeLabel(…, EDIT_LEFT)` (a 404 is off; any other failure is `SetupFault('the label edit-left could not be taken off: …', ASK)`), then `put(s, { editLeft: null })`. Planning Decision 2's one helper for both window answers:
+    - `carryChange`, with `inWindow && cp.editLeft`: called right after `accept:approved` comes off (the claim and the reopen stand, so the issue is the engine's while the label goes); the trip-back patch also sets `editLeft: null` and, on every change, `askedEdits: null` (the rebuilt item's question records its own). A refused change (no grant, another run's claim, a failed reopen) returns before it: the label and `editLeft` stay.
+    - `carryAnswer`'s take-out, with `inWindow && cp.editLeft`: after `accept:approved` comes off, `pulls.removeLabel(…, READY)` (a failure is `SetupFault('the label ready could not be taken off: …', ASK)`), then `dropEditLeft(s)`, then `cutRevert` handed the checkpoint read again. Read take-out.js's own ordering note first: its `merged` step takes `ready` and `accept:pending` off "while the issue is still closed: an open issue never carries `ready` with no claim, which a v6 queue pull could take". After an edit-left accept the issue is already open and unclaimed, so that order cannot hold: `ready` comes off before `edit-left` does, and the issue is never open with `ready` and neither a claim nor `edit-left` (the door's wait). The take-out's own steps then run unchanged: `merged` finds `ready` and `accept:pending` gone (each DELETE answers 404, read as off), and `unready`'s reopen of an open issue is a PATCH to the state it has (no change). A take-out that asks again (a red, refused or closed revert) asks on an open issue with neither label.
+  - `editLeftSteps(s) -> Promise<result>` (not exported): reads the checkpoint on disk and runs, from the step after `cp.editLeft.step`, `labelled` → `reopened` → `released` → `replied`, each recorded with `put(s, { editLeft: { ...cp.editLeft, step } })` before the next starts; returns `acceptedEnd()`. The `reopened` step reads the issue's events first (`pulls.lastClosed(pulls.issueEvents(…))`) and reopens only when the latest `closed` event is the merge's: made by the engine's own login (`pulls.engineMatcher`), or carrying `cp.mergeCommit` (Record correction 7). An issue the maintainer closed by hand between passes is not reopened: the step says so, is recorded, and the release and the reply (text unchanged) still run (Planning Decision 6).
   - `runAccept`: after `if (cp.question) return waitingPass(s, cp, opts);` and before the window: `if (cp.verdict === 'accept' && cp.editLeft && cp.editLeft.step !== 'replied') return editLeftSteps(s);`.
   - The reply's key: `q${cp.asked || 0}-accept-edit-left`, so its marker is `<!-- engine-reply {repoName}#{n} q{asked}-accept-edit-left -->`.
 
@@ -668,6 +765,8 @@ Failure paths of `editLeftSteps` (each is before its step's record, so the next 
 | Call | Failure mode | Next move | Line |
 |---|---|---|---|
 | `pulls.addLabel(…, LABELS.EDIT_LEFT)` | `{ ok: false }` (a 403, a 5xx) | `throw new SetupFault(…, ASK)`; the issue stays closed and unlabelled; next pass retries | `the label edit-left could not be put on: {detail}` |
+| `pulls.issueEvents` (before the reopen) | `GithubError` | propagates as every read's error does; next pass resumes at `labelled` | the read's own error |
+| the latest `closed` event | made by another login and carrying no `cp.mergeCommit` (closed by hand), or none | no reopen; record `reopened`; go on to the release and the reply | printed with `s.say`: the issue was closed by hand after the merge, so it is not opened again |
 | `pulls.reopenIssue` | `{ ok: false }` | `SetupFault` at `ASK`; next pass resumes at `labelled` | `the issue could not be opened again: {detail}` |
 | `claim.releaseClaim` | `{ ok: false }` (another run's claim, a failed read or write) | `SetupFault` at `ASK`; next pass resumes at `reopened`; never recorded as released | `the claim could not be released: {detail}` |
 | `claim.releaseClaim` | `{ ok: true, labelFailed }` | go on, record `released` | printed with `s.say`, scrubbed: the claim is released; {labelFailed} |
@@ -676,13 +775,14 @@ Failure paths of `editLeftSteps` (each is before its step's record, so the next 
 
 - [ ] **Step 1: Write the failing tests**
 
-Append to `tests/bin-lib/engine/accept-edit-left.test.js` (extend its requires with `claim`, `readText` and the fixture's `answer`, `writeCp`, `replies`, `decideds`, `isReopen`, `killedAfter`, `isReplyPost`, `ACCEPTED_END`, and `SLUG`, `MACHINE`, `MACHINE_ID` from `./engine-world`):
+Append to `tests/bin-lib/engine/accept-edit-left.test.js` (extend its requires with `claim`, `readText`, `fs` and the fixture's `answer`, `writeCp`, `replies`, `decideds`, `isReopen`, `killedAfter`, `isReplyPost`, `ACCEPTED_END`, `runOn`, `sentBacks`, `isClaimWrite`, and `SLUG`, `MACHINE`, `MACHINE_ID` from `./engine-world`):
 
 ```js
 const claim = require(path.join(LIB, 'engine', 'claim'));
 const { readText } = require('../../helpers/read-skill');
 const { SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
-const { answer, writeCp, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END } = require('./accept-fixture');
+const fs = require('node:fs');
+const { answer, writeCp, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite } = require('./accept-fixture');
 
 const ONE = 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.';
 const MARK = '<!-- engine-reply widgets#7 q1-accept-edit-left -->';
@@ -731,10 +831,42 @@ test('AC7.1 AC6.1: after /answer accept the engine posts its one reply; the issu
 
 test('AC3.1: an accept whose recorded edits are two replies that 2 edits are left', async (t) => {
   const { w } = await askedWithEdit(t);
-  await assert.rejects(run(w, { ctx: { github: refuseEditLeft(w) } }), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask');
-  writeCp(w, { editLeft: { edits: ['add the label docs to #12', 'close #13 as done'], step: null } });
+  writeCp(w, { askedEdits: ['add the label docs to #12', 'close #13 as done'] });
   assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Carried out: /answer accept. 2 edits are left for you; this issue stays open until you close it.']);
+  assert.deepStrictEqual(w.cp().editLeft.edits, ['add the label docs to #12', 'close #13 as done']);
+});
+
+test('Planning Decision 4: the accept carries out the edits the question showed, not the card as it is at the accept', async (t) => {
+  const { w } = await askedWithEdit(t);
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), needsCard('close #99 as done'));
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(w.cp().editLeft.edits, [EDIT_WORDS]);
+});
+
+test('Planning Decision 4: a failed read of the edits at ask time carries out no edit-left step: the issue stays closed and the reply is today\'s', async (t) => {
+  const { w } = await toAcceptWithEdit(t);
+  const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
+  await run(w);
+  m.mock.restore();
+  assert.deepStrictEqual(w.cp().askedEdits, []);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.deepStrictEqual([w.writes.filter(isEditLeftPost).length, w.writes.filter(isReopen).length], [0, 0]);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
+  assert.ok(!w.cp().editLeft);
+  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 0);
+});
+
+test('Planning Decision 3: a plain accept\'s decided event carries editsLeft 0', async (t) => {
+  const { w } = await toAccept(t);
+  await run(w);
+  assert.deepStrictEqual(w.cp().askedEdits, []);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 0);
+  assert.ok(!w.cp().editLeft);
 });
 
 test('AC4.3: a failed label add leaves the issue closed, records no step and replies nothing; the next pass labels, reopens, releases and replies once', async (t) => {
@@ -803,6 +935,71 @@ test('a claim another run wrote on the reopened issue stops the release step: a 
   assert.deepStrictEqual([w.cp().editLeft.step, replies(w).length], ['reopened', 0]);
 });
 
+test('Planning Decision 6: an issue the maintainer closed by hand after the label step is not opened again; the release and the reply still run', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const kill = killAfterStep(t, 'labelled');
+  await run(w).catch(() => null);
+  kill.restore();
+  assert.strictEqual(kill.kills, 1, 'the kill happened');
+  // the merge's close, then the maintainer reopened it and closed it again by hand: the latest closed event is his, with no commit
+  w.events_.push({ id: ++w.eventIds, event: 'reopened', actor: { login: 'boss', type: 'User' }, created_at: new Date(w.now).toISOString(), number: 7 });
+  w.events_.push({ id: ++w.eventIds, event: 'closed', actor: { login: 'boss', type: 'User' }, created_at: new Date(w.now).toISOString(), number: 7 });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(w.writes.filter(isReopen).length, 0, 'no reopen');
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.deepStrictEqual(replies(w).map((c) => c.body), [`${ONE}\n${MARK}`], 'the reply text is unchanged');
+  assert.deepStrictEqual([claimState(w), w.cp().editLeft.step], ['absent', 'replied']);
+});
+
+test('Planning Decision 6: a pull request merged by hand closed the issue under the person\'s login with the merge commit: the issue is opened again', async (t) => {
+  const got = await toAcceptWithEdit(t);
+  const { w } = got;
+  const merge = w.events_.filter((e) => e.event === 'closed' && e.number === 7).pop();
+  merge.actor = { login: 'boss', type: 'User' };
+  await run(w);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.writes.filter(isReopen).length, w.issues.get(7).state], [1, 'OPEN']);
+});
+
+test('Planning Decision 2: a window change after an edit-left accept takes edit-left off and clears editLeft once its claim and reopen stand', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const claimAt = w.writes.findIndex(isClaimWrite);
+  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
+  assert.ok(claimAt >= 0 && offAt >= 0, `claim ${claimAt}, label off ${offAt}`);
+  assert.ok(!w.issues.get(7).labels.includes('edit-left'));
+  assert.deepStrictEqual([w.cp().editLeft ?? null, w.cp().askedEdits ?? null], [null, null]);
+  assert.strictEqual(sentBacks(w).length, 1);
+});
+
+test('Planning Decision 2: a refused window change (no auto:build grant) leaves edit-left and editLeft as they were', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== 'auto:build');
+  answer(w, '/answer change handle the empty list too');
+  await runOn(w);
+  assert.ok(w.issues.get(7).labels.includes('edit-left'));
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  assert.ok(!w.labels.some((l) => l.method === 'DELETE' && l.label === 'edit-left'));
+});
+
+test('Planning Decision 2: a window take-out after an edit-left accept takes ready off before edit-left, clears editLeft, then cuts the revert', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  answer(w, '/answer take-out it broke the empty list');
+  await run(w).catch(() => null); // the revert's own steps may wait on CI here; this test reads only what came before them
+  const readyAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'ready');
+  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
+  assert.ok(readyAt >= 0 && offAt > readyAt, `ready off (${readyAt}) before edit-left off (${offAt})`);
+  const labels = w.issues.get(7).labels;
+  assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
+  assert.strictEqual(w.cp().editLeft ?? null, null);
+  assert.ok(w.cp().takeOut, 'the take-out is cut');
+});
+
 test('AC6.1 AC6.2: merge.js still opens its pull request with Closes #{n}.; the reopen in accept.js names "Parts of an order" beside it', () => {
   assert.ok(readText(path.join(LIB, 'engine', 'merge.js')).includes('Closes #${s.number}.\\n\\nOpened by the engine at Merge'), 'the closing line is kept');
   const src = readText(path.join(LIB, 'engine', 'accept.js')).split('\n');
@@ -831,17 +1028,18 @@ test('AC7.2: when "Clean accepts" gives the accept, its own comment is unchanged
   assert.ok(issue.labels.includes('edit-left') && issue.labels.includes('ready'), issue.labels.join(', '));
   assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.']);
   assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts')[0].editsLeft, 1);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS], 'recorded before the comment');
 });
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/engine/accept-stand-in.test.js`
-Expected: FAIL after Step 1 — after the accept the issue is `CLOSED` with no `edit-left`, the reply is `Accepted. #7 is done.`, `w.cp().editLeft` is `undefined`, and `editLeftSteps is defined` fails.
+Expected: FAIL after Step 1 — after the accept the issue is `CLOSED` with no `edit-left`, the reply is `Accepted. #7 is done.`, `w.cp().editLeft` is `undefined`, a plain accept's event has no `editsLeft`, the window change and take-out leave `edit-left` on, and `editLeftSteps is defined` fails.
 
 - [ ] **Step 3: Implement in `plugin/bin/lib/engine/accept.js`**
 
-`carryVerdict`, `runAccept` and the callers' `replied` as given under Interfaces. In `carryAnswer`:
+`carryVerdict`, `answerForMaintainer`, `dropEditLeft` and its two callers, `carryChange`'s trip-back patch, `runAccept` and the callers' `replied` as given under Interfaces. In `carryAnswer`:
 
 ```js
   const replied = (quiet = false) => {
@@ -861,9 +1059,15 @@ async function editLeftSteps(s) {
   const record = (step) => { put(s, { editLeft: { ...cp.editLeft, step } }); cp = checkpoint.readCheckpoint(s.itemDir); };
   if (!done('labelled')) { /* pulls.addLabel(…, EDIT_LEFT); a refusal: SetupFault */ record('labelled'); }
   if (!done('reopened')) {
+    // opened again only when the merge closed it: the latest closed event is the engine's own, or carries the merge commit (a hand
+    // merge); an issue the maintainer closed by hand between passes stays closed, and the release and the reply still run
+    const isMine = pulls.engineMatcher(s.github, s.slug);
+    const last = pulls.lastClosed(pulls.issueEvents(s.github, s.slug, s.number));
+    const byMerge = last !== null && ((last.actor !== null && isMine(last.actor.login)) || (Boolean(cp.mergeCommit) && last.commitId === cp.mergeCommit));
     // The engine's pull request closed the issue at its merge (merge.js, "Closes #N."). That line stays: "Parts of an order" reads
     // "merged" from a pull request GitHub lists as closing the issue, and the hub and v6 read the close; so the issue is opened again here.
-    /* pulls.reopenIssue(…); a refusal: SetupFault */ record('reopened');
+    const opened = byMerge ? pulls.reopenIssue(s.github, s.slug, s.number) : { ok: true };
+    /* a refusal: SetupFault; !byMerge: s.say the hand close */ record('reopened');
   }
   if (!done('released')) { /* claim.releaseClaim({ github, slug, number, runId: s.ctx.runId, reason: 'edit-left', now: s.ctx.now, host: s.machine, machine: s.machineId }) */ record('released'); }
   if (!done('replied')) { /* replier(s, pulls.comments(…), engineOf(…), ASK)(`q${cp.asked || 0}-accept-edit-left`, REPLY.editsLeft(cp.editLeft.edits.length)) */ record('replied'); }
@@ -872,12 +1076,12 @@ async function editLeftSteps(s) {
 }
 ```
 
-The new state's `drive` predicates (engine-crash-and-signal-tests): `editLeft` is written only beside `verdict: 'accept'` and `afterAccept`, with `question: null`; `drive`'s `cp.question` at Build try 0 (`finishDecided`) is not met, and `lateAnswers` is skipped while `afterAccept` is set (`run-item.js`: `if (cp.lastAnswer && !cp.question && !cp.afterAccept)`). Check both with `git grep -n "finishDecided\|lateAnswers" -- plugin/bin/lib/engine/run-item.js` before writing; a window `change` or `take-out` clears `verdict`/`afterAccept`, so `runAccept`'s `editLeft` line no longer fires for it.
+The new state's `drive` predicates (engine-crash-and-signal-tests): `editLeft` is written only beside `verdict: 'accept'` and `afterAccept`, with `question: null`; `drive`'s `cp.question` at Build try 0 (`finishDecided`) is not met, and `lateAnswers` is skipped while `afterAccept` is set (`run-item.js`: `if (cp.lastAnswer && !cp.question && !cp.afterAccept)`). Check both with `git grep -n "finishDecided\|lateAnswers" -- plugin/bin/lib/engine/run-item.js` before writing; a window `change` or `take-out` clears `verdict`/`afterAccept` and (`dropEditLeft`) `editLeft`, so `runAccept`'s `editLeft` line no longer fires for it. `runAccept` routes to `editLeftSteps` before the window is read, so a window answer is only carried out once the four steps are recorded.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `node --test tests/bin-lib/engine/accept-edit-left.test.js tests/bin-lib/engine/accept-stand-in.test.js tests/bin-lib/engine/accept.test.js tests/bin-lib/engine/accept-window.test.js tests/bin-lib/engine/accept-carry-verdict.test.js tests/bin-lib/engine/accept-take-out.test.js tests/bin-lib/engine/accept-keep-streams.test.js tests/bin-lib/engine/answer-read-engine.test.js tests/bin-lib/engine/decided-pickup.test.js tests/bin-lib/engine/call-permissions.test.js`
-Expected: PASS — the existing accept suites carry no edit, so their replies, moves and events are unchanged.
+Expected: PASS — the existing accept suites carry no edit, so their replies and moves are unchanged and their accept events gain only `editsLeft: 0` (no test deep-compares a whole accept `decided` event; the shapes validator accepts 0).
 
 - [ ] **Step 5: Commit**
 
@@ -890,6 +1094,7 @@ git commit -m "Keep an accepted issue open for its edit left — label, reopen, 
 ### Task 6: "yours to do" in `engine status`
 
 **Role:** integration
+**Review risk:** high — the fallback chain of words behind engineLabelState, and who may put an issue on the list
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/status.js`
