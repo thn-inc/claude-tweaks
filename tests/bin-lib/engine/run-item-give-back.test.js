@@ -10,7 +10,6 @@ const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const giveBackMod = require(path.join(LIB, 'engine', 'give-back'));
-const deputyDay = require(path.join(LIB, 'engine', 'deputy-day'));
 const { world, cardText, SLUG } = require('./engine-world');
 const { go, edit, kinds, secondEngine, goTest } = require('./run-item-harness');
 
@@ -106,7 +105,7 @@ test('AC4.1: STATUS: done with Needs: tool jq is given back and not committed', 
   const r = await go(w, wider(w));
   assert.deepStrictEqual([r.end, r.need], ['given-back', 'tool']);
   assert.ok(!w.events().some((e) => e.station === 'build' && e.step === 'commit'), 'no build.commit step');
-  assert.strictEqual(itemBranches(w), '', 'no commit beyond the base on an item branch');
+  assert.strictEqual(itemBranches(w), '', 'the item branch is removed');
   assert.strictEqual(w.testRuns.length, 0);
 });
 
@@ -158,10 +157,10 @@ test('spentOf: the given-back points are the item\'s worker blocks since its pla
   const mine = w.events().filter((e) => e.repo === SLUG && e.item === 7);
   const from = mine.map((e) => e.kind).lastIndexOf('planned');
   assert.ok(from >= 0);
-  const want = mine.slice(from).reduce((sum, e) => sum + (e.worker ? deputyDay.blockPoints(e.worker, weights) : 0), 0);
-  assert.ok(want > 0);
   assert.strictEqual(mine.slice(from).filter((e) => e.worker).length, 2, 'both Build tries count');
-  assert.strictEqual(givenEvents(w)[0].points, want);
+  // each fake Build try is one sonnet message of 100 input, 10 output, 5 cache-write and 1 cache-read tokens (engine-world.js):
+  // (100 x 0.16 + 10 x 0.80 + 5 x 0.20 + 1 x 0.004) / 1,000,000 = 0.000025004 points a try, two tries 0.000050008
+  assert.ok(Math.abs(givenEvents(w)[0].points - 0.000050008) < 1e-15, String(givenEvents(w)[0].points));
 
   const bare = world(t);
   bare.queue.push(edit('p', needsCard('partial', 'sandbox the test needs a port')));
