@@ -9,7 +9,8 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const { world, cardText, SLUG } = require('./engine-world');
 const { go, edit, kinds, waitingEvents } = require('./run-item-harness');
-const { asked } = require('./accept-fixture');
+const { asked, AFTER } = require('./accept-fixture');
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
 const TEXT = `waits for the failing base of ${SLUG}: see engine status`;
 const fail = (w, repo = SLUG) => baseState.recordFailing(w.dir, repo, { base: 'abc1234def0', failure: 'tests', tests: ['not ok 1 - x'], changed: 'cannot-tell' });
@@ -165,4 +166,25 @@ test('AC6.2: at Accept an /answer stop is no Accept word: left unread with no re
   assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
   assert.strictEqual(w.comments.length, comments);
   assert.ok(w.cp().question, 'still asked');
+});
+
+test('AC6.2: at Accept with accept:approved on by an admin and accept:pending off, and accept-then-change as the newest answer: no label verdict is carried out, no label is put back, nothing is posted', async (t) => {
+  const { w } = await asked(t);
+  fail(w);
+  w.permissions.boss = 'admin';
+  w.issues.get(7).labels = [...w.issues.get(7).labels.filter((l) => l !== LABELS.ACCEPT_PENDING && l !== LABELS.ACCEPT_APPROVED), LABELS.ACCEPT_APPROVED];
+  w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name: LABELS.ACCEPT_APPROVED }, actor: { login: 'boss', type: 'User' }, created_at: AFTER });
+  say(w, 0, '/answer accept');
+  say(w, 0, '/answer change fix the thing');
+  const [labels, comments, writes] = [w.labels.length, w.comments.length, w.writes.length];
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
+  assert.ok(!w.cp().verdict && !w.cp().afterAccept && w.cp().question, 'no verdict carried out');
+  assert.strictEqual(w.labels.length, labels, 'no label written: accept:pending is not put back, accept:approved is not taken as the verdict');
+  assert.ok(!w.issues.get(7).labels.includes(LABELS.ACCEPT_PENDING));
+  assert.strictEqual(w.comments.length, comments, 'nothing posted');
+  assert.strictEqual(w.writes.length, writes, 'no write at all');
+  baseState.clearFailing(w.dir, SLUG);
+  const after = await go(w);
+  assert.ok(after.end !== 'held' || after.reason !== 'accept' || w.labels.length > labels, 'once a base passes the pass reads the answers and labels as today');
 });
