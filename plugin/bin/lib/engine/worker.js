@@ -41,7 +41,9 @@
 // makes that root writable to a worker).
 //
 // The unsandboxed rerun (`runPlainTestCommand`) starts `/bin/sh -c` by that absolute path with testEnv's environment, and
-// nothing else: no `sandbox-exec`, no profile, no start-up run.
+// nothing else: no `sandbox-exec`, no profile, no start-up run. It is the deliberate unsandboxed path, for `engine sandbox`
+// on a maintainer's or CI machine only. Every other command keeps the default launch (the profile under `sandbox-exec`, after
+// the start-up run), which is unchanged when `runSandboxed` is given no `launchFor` and no `probe`.
 // A test command (`runTestCommand`) runs `sandbox-exec` with seatbeltProfile over `/bin/sh -c`, stdin empty and closed,
 // in the working copy, with a private temporary directory (mode 0700, made under `outDir` by a fresh random name) as its
 // TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code, signal, output, cut, detail }. `passed` is
@@ -853,7 +855,8 @@ function guardedCollector(limit) {
 // The launch both kinds of command share: the refusals, then the run of `exit 0` and the command under one profile. The
 // caller gives `profileFor(tmpDir, readPaths, opened)` and `envFor(tmpDir, opened)`. `launchFor(line)` is the program and
 // arguments of one line (default: `sandbox-exec` with the profile over `/bin/sh -c`); `probe: false` leaves out the `exit 0`
-// run before the command, for a launch with no profile to check. With a `session` ({ open, close })
+// run before the command, for a launch with no profile to check. With neither given, the launch is the default one, unchanged:
+// the profile, `sandbox-exec` and the start-up probe. Only `runPlainTestCommand` gives them. With a `session` ({ open, close })
 // the profile is first made with no `opened`, to find its refusals before anything is written, and again once `open` has
 // returned, which is after every refusal; `close` runs on every path after that, a throw included.
 async function runSandboxed(args, own) {

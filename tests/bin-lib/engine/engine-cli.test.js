@@ -660,7 +660,7 @@ test('engine sandbox: a VERBS row whose usage starts with usage: engine sandbox'
   assert.ok(engine.VERBS.sandbox.usage.startsWith('usage: engine sandbox'), engine.VERBS.sandbox.usage);
 });
 
-test('AC22.1: no verb lists usage: engine sandbox [--last-green <release>] among the usage lines', async (t) => {
+test('AC22.1: the usage printed when no known verb is given lists the engine sandbox line', async (t) => {
   const line = 'usage: engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]\n';
   assert.ok(ALL_USAGE.includes(line), ALL_USAGE.join(''));
   const a = cli(world(t));

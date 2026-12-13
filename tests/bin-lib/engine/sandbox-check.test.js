@@ -106,6 +106,7 @@ const FAILED = `engine sandbox (macOS) · engine ${RELEASE} - failed`;
 const NO_EARLIER = '  main has no earlier green run of this check';
 const UNNAMED = "  the tests fail under the engine's test sandbox";
 const NOT_NODE = "  the command's output is not node --test output, so the engine cannot name the failing tests; its last 20 lines:";
+const NO_NAMES = "  the engine cannot name the failing tests in the command's node --test output; its last 20 lines:";
 const MERGED = "  Merged, this change would stop the engine's Test step in this repository.";
 const WRITE = '  Write the tests without what the sandbox refuses. A suite that cannot be is listed in';
 const HINT_REFUSED = [MERGED, WRITE, '  tests/sandbox-refused-suites.txt; that file is guarded, so the maintainer reads the change before it merges.'];
@@ -251,10 +252,15 @@ test("AC19.1: a setup fault exits 2 with the Test step's detail, never a failing
 });
 
 test('AC11.1: passed with ℹ fail 3 exits 1 with the passed-but-failing line; passed with # fail 2 exits 1', async () => {
-  for (const output of ['ℹ tests 9\nℹ pass 6\nℹ fail 3\n', 'TAP version 13\n# tests 6\n# pass 4\n# fail 2\n']) {
+  const cases = [
+    ['ℹ tests 9\nℹ pass 6\nℹ fail 3\n', ['    ℹ tests 9', '    ℹ pass 6', '    ℹ fail 3']],
+    ['TAP version 13\n# tests 6\n# pass 4\n# fail 2\n', ['    TAP version 13', '    # tests 6', '    # pass 4', '    # fail 2']],
+  ];
+  for (const [output, tail] of cases) {
     const { deps, lines } = world({ runTestCommand: runner({ result: { output } }) });
     assert.equal(await check(deps), 1);
-    assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, ...HINT_REFUSED]);
+    // node --test output naming no failing test still gets its last lines
+    assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, NO_NAMES, ...tail, ...HINT_REFUSED]);
   }
 });
 
@@ -349,22 +355,88 @@ test('AC10.1: the working copy is a standalone clone at <item>/work, detached at
   assert.deepEqual(calls.clones, [opts.workingCopy]);
 });
 
-test('the clone, the HEAD read and the checkout are the three git calls, with --end-of-options', async () => {
+test('the clone, the HEAD read and the checkout pass their operands after --end-of-options; the clone gets the long timeout', async () => {
   const seen = [];
-  const recording = (file, args, opts) => { seen.push({ file, args, cwd: opts.cwd, env: opts.env }); return run(file, args, opts); };
+  const recording = (file, args, opts) => { if (file === 'git') seen.push({ args, cwd: opts.cwd, env: opts.env, timeoutMs: opts.timeoutMs }); return run(file, args, opts); };
   const { w, deps } = world({ exec: recording });
   assert.equal(await check(deps), 0);
   const wc = deps.runTestCommand.calls[0].workingCopy;
-  assert.deepEqual(seen.slice(0, 3).map((c) => c.args), [
-    ['clone', '--quiet', '--no-hardlinks', '--end-of-options', w.dir, wc],
-    ['rev-parse', '--verify', 'HEAD'],
-    ['checkout', '--quiet', '--detach', '--end-of-options', w.head],
-  ]);
-  assert.deepEqual(seen.slice(1, 3).map((c) => c.cwd), [w.dir, wc]);
-  for (const c of seen.slice(0, 3)) {
+  // git names the checkout's root by its real path
+  const top = fs.realpathSync(w.dir);
+  const first = (sub, flag) => {
+    const c = seen.find((s) => s.args[0] === sub && s.args.includes(flag));
+    assert.ok(c, `no git ${sub} ${flag} call in ${JSON.stringify(seen.map((s) => s.args))}`);
+    return c;
+  };
+  const operandsAfterSeparator = (c) => {
+    const at = c.args.indexOf('--end-of-options');
+    assert.ok(at > 0, `no --end-of-options in ${JSON.stringify(c.args)}`);
+    return c.args.slice(at + 1);
+  };
+  const clone = first('clone', '--no-hardlinks');
+  assert.deepEqual(operandsAfterSeparator(clone), [top, wc]);
+  assert.equal(clone.timeoutMs, S.CLONE_TIMEOUT_MS);
+  assert.equal(S.CLONE_TIMEOUT_MS, 600000);
+  const head = first('rev-parse', '--verify');
+  assert.equal(head.args.at(-1), 'HEAD');
+  assert.equal(head.cwd, top);
+  const detach = first('checkout', '--detach');
+  assert.deepEqual(operandsAfterSeparator(detach), [w.head]);
+  assert.equal(detach.cwd, wc);
+  for (const c of [clone, head, detach]) {
     assert.equal(c.env.GIT_CONFIG_GLOBAL, '/dev/null');
     assert.equal(c.env.GIT_CONFIG_SYSTEM, '/dev/null');
   }
+});
+
+// An exec that answers `result` to the first git call `match(args)` picks, and runs every other call for real.
+const failingGit = (match, result) => {
+  let hit = false;
+  return (file, args, opts) => {
+    if (file === 'git' && !hit && match(args)) {
+      hit = true;
+      return { code: null, signal: null, stdout: '', stderr: '', error: null, ...result };
+    }
+    return run(file, args, opts);
+  };
+};
+
+test('a failed git call exits 2 with its git message and removes the temp tree', async () => {
+  const cases = [
+    [(a) => a[0] === 'clone', { code: 128, stderr: 'fatal: repository not found\n' }, 'git clone failed: fatal: repository not found'],
+    [(a) => a[0] === 'rev-parse' && a.includes('--verify'), { code: 128, stderr: "fatal: ambiguous argument 'HEAD'\n" }, "git rev-parse failed: fatal: ambiguous argument 'HEAD'"],
+    [(a) => a[0] === 'checkout', { code: 1 }, 'git checkout failed: exit 1'],
+    [(a) => a[0] === 'checkout', { error: 'ETIMEDOUT' }, 'git checkout failed: ETIMEDOUT'],
+  ];
+  for (const [match, result, message] of cases) {
+    const { deps, calls, lines } = world({ exec: failingGit(match, result), runTestCommand: unexpected('test') });
+    assert.equal(await check(deps), 2);
+    assert.deepEqual(lines(), [`engine sandbox: the tests could not be run: ${message}`]);
+    assert.equal(calls.roots.length, 1);
+    assert.equal(fs.existsSync(calls.roots[0]), false);
+  }
+});
+
+test('run from a subdirectory of the checkout, the verb clones the checkout root', async () => {
+  const seen = [];
+  const recording = (file, args, opts) => { if (file === 'git') seen.push(args); return run(file, args, opts); };
+  const { w, deps, lines } = world({ exec: recording });
+  const verbDeps = { ...deps, source: undefined, cwd: () => path.join(w.dir, 'tests') };
+  assert.equal(await S.runSandboxVerb([], verbDeps), 0);
+  assert.deepEqual(lines(), [PASSED, NO_EARLIER]);
+  const clone = seen.find((a) => a[0] === 'clone');
+  assert.equal(clone[clone.indexOf('--end-of-options') + 1], fs.realpathSync(w.dir));
+});
+
+test('a folder in no git repository exits 2 as a setup fault and makes no temp tree', async () => {
+  const dir = scratchDir('sbx-norepo-');
+  // a gitfile naming no repository stops git here, whatever repository holds the scratch folder
+  fs.writeFileSync(path.join(dir, '.git'), 'gitdir: /nonexistent-7003\n');
+  const { deps, calls, lines } = world({ source: dir, runTestCommand: unexpected('test') });
+  assert.equal(await check(deps), 2);
+  assert.equal(lines().length, 1);
+  assert.match(lines()[0], /^engine sandbox: the tests could not be run: git rev-parse failed: fatal: /);
+  assert.deepEqual(calls.roots, []);
 });
 
 test('AC10.2: engineDirFor pads a short root to ITEM_FOLDER_MIN and leaves a long one', () => {
@@ -535,7 +607,7 @@ test('a passed output with a long run of blank lines before ℹ fail 1 exits 1',
   const output = `ℹ tests 1\n${'\n'.repeat(200000)}ℹ fail 1\n`;
   const { deps, lines } = world({ runTestCommand: runner({ result: { output } }) });
   assert.equal(await check(deps), 1);
-  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, ...HINT_REFUSED]);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, '  the command passed but its output reports failing tests', UNNAMED, NO_NAMES, ...Array(19).fill('    '), '    ℹ fail 1', ...HINT_REFUSED]);
 });
 
 test("a GH_TOKEN in the caller's env reaches no git call", async () => {
@@ -560,6 +632,8 @@ test("the default runners are worker.js's and the default temp root is made unde
   assert.equal(d.openPackages, worker.openPackages);
   assert.equal(d.runPlainTestCommand, worker.runPlainTestCommand);
   assert.equal(d.maxListed, S.MAX_LISTED);
+  assert.equal(d.rerunPool, S.RERUN_POOL);
+  assert.ok(S.RERUN_POOL >= 1 && S.RERUN_POOL <= 4, `RERUN_POOL ${S.RERUN_POOL}`);
   const dir = d.mkdtemp();
   try {
     assert.match(path.basename(dir), /^ets/);
@@ -573,7 +647,7 @@ test("the default runners are worker.js's and the default temp root is made unde
   }
 });
 
-test('the default removal renames the tree aside first, then removes it', () => {
+test('the default removal leaves nothing of the tree behind, not even a renamed sibling', () => {
   const parent = scratchDir('sbx-rm-');
   const dir = path.join(parent, 'root');
   fs.mkdirSync(path.join(dir, 'a'), { recursive: true });
@@ -769,25 +843,42 @@ test('a failing file with a glob character is never rerun and is listed as could
 });
 
 test('a rerun that times out (interrupted silence) is could not be run again', async () => {
+  // a launch error or a thrown error keeps its cause in the refusal column; a quiet rerun has none to keep
   const answers = [
-    () => ({ outcome: 'interrupted', reason: 'silence', code: null, output: '', cut: false }),
-    () => ({ outcome: 'failed', reason: 'launch-error', code: null, output: '', cut: false, detail: 'spawn ENOENT' }),
-    () => { throw new Error('the test command could not be started'); },
+    [() => ({ outcome: 'interrupted', reason: 'silence', code: null, output: '', cut: false, notes: [] }), 'boom'],
+    [() => ({ outcome: 'failed', reason: 'launch-error', code: null, output: '', cut: false, notes: ['spawn ENOENT', 'later note'] }), 'boom (rerun failed: spawn ENOENT)'],
+    [() => ({ outcome: 'failed', reason: 'launch-error', code: null, output: '', cut: false, notes: [] }), 'boom (rerun failed: launch-error)'],
+    [() => { throw new Error('the test command could not be started'); }, 'boom (rerun failed: the test command could not be started)'],
   ];
-  for (const answer of answers) {
+  for (const [answer, refusal] of answers) {
     const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
     const rerun = recorder(answer);
     const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
     assert.equal(await check(deps), 1);
-    assert.deepEqual(lines(), [FAILED, NO_EARLIER, NOT_RUN(1), listed(t.file, t.name, t.line), ...HINT_REFUSED]);
+    assert.deepEqual(lines(), [FAILED, NO_EARLIER, NOT_RUN(1), listed(t.file, t.name, refusal), ...HINT_REFUSED]);
     assert.equal(rerun.calls.length, 1);
   }
+});
+
+test('a rerun that throws shows the first line of its error, collapsed and scrubbed, in the refusal column', async () => {
+  const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+  const rerun = recorder((opts) => { throw new Error(`cannot   start in ${opts.workingCopy}\n    at worker.js:1:1`); });
+  const { deps, calls, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  const wc = calls.clones[0];
+  const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+  assert.ok(wc.startsWith(root));
+  assert.deepEqual(lines().slice(2, 4), [NOT_RUN(1), listed(t.file, t.name, `boom (rerun failed: cannot start in <clone>${wc.slice(root.length)})`)]);
 });
 
 test('a cut spec output with no failing section exits 1 with the unnamed heading and (the output was cut)', async () => {
   const { deps, lines } = world({ runTestCommand: failedWith('[output cut: 1200 of 2400000 characters kept]\nℹ tests 40\nℹ pass 38\nℹ fail 2\n', { cut: true }) });
   assert.equal(await check(deps), 1);
-  assert.deepEqual(lines(), [FAILED, NO_EARLIER, UNNAMED, '  (the output was cut)', ...HINT_REFUSED]);
+  assert.deepEqual(lines(), [
+    FAILED, NO_EARLIER, UNNAMED, NO_NAMES,
+    '    [output cut: 1200 of 2400000 characters kept]', '    ℹ tests 40', '    ℹ pass 38', '    ℹ fail 2',
+    '  (the output was cut)', ...HINT_REFUSED,
+  ]);
 });
 
 test('an abort during the reruns exits 1 with the interrupted line', async () => {
@@ -909,4 +1000,80 @@ test('--log holds the test output before the reruns start, so a job cancelled du
   assert.equal(rerun.calls.length, 1);
   assert.equal(seen, `${out}\n`);
   assert.equal(fs.readFileSync(logFile, 'utf8'), `${out}\n${lines().map((l) => `${l}\n`).join('')}`);
+});
+
+test("TAP composed as runTestCommand composes it lists and counts each failing test once", async () => {
+  const { createFailureCollector, composeFailingOutput } = require(path.join(LIB, 'engine', 'failing-output'));
+  // worker.js's runSandboxed: the collector fed the whole output, then composed with the kept tail
+  const composed = (text) => {
+    const collector = createFailureCollector({ limit: S.COMMAND_OUTPUT });
+    collector.feed(text, 'stdout');
+    return composeFailingOutput(collector.result(), { tail: text, total: text.length, limit: S.COMMAND_OUTPUT });
+  };
+  const tests = [{ file: 'tests/a.test.js', name: 'x', line: 'boom' }, { file: 'tests/a.test.js', name: 'y', line: 'bang' }, { file: 'tests/b.test.js', name: 'z', line: 'boom' }];
+  const output = composed(tapOut(tests));
+  // the composed text holds every failure block twice: the kept blocks, then the tail
+  assert.equal(output.split('not ok 1 - x').length - 1, 2);
+  const rerun = passedRerun();
+  const { deps, lines } = world({ runTestCommand: failedWith(output), runPlainTestCommand: rerun });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, PASS_OUTSIDE(3), ...tests.map((t) => listed(t.file, t.name, t.line)), ...HINT_REFUSED]);
+  assert.deepEqual(rerun.calls.map((c) => c.command), [`${AFFECTED} 'tests/a.test.js'`, `${AFFECTED} 'tests/b.test.js'`]);
+  // with no rerun, the count is the distinct tests too
+  const card = cardText({ affected: 'yarn test', baseline: 'yarn test --all', guarded: ['.claude-tweaks/policy.yml'] });
+  const y = world({ runTestCommand: runner({ expect: 'yarn test --all', result: { outcome: 'failed', code: 1, output } }) }, { card, policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' });
+  assert.equal(await check(y.deps), 1);
+  assert.deepEqual(y.lines().slice(2, 6), ["  3 tests fail under the engine's test sandbox:", ...tests.map((t) => listed(t.file, t.name, t.line))]);
+});
+
+test('the reruns run up to rerunPool at once, each file once, and the lists keep the log order', async () => {
+  const tests = ['a', 'b', 'c', 'd', 'e'].map((f) => ({ file: `tests/${f}.test.js`, name: f, line: 'boom' }));
+  let active = 0;
+  let peak = 0;
+  // later files finish first, so the completion order is the reverse of the log order
+  const rerun = recorder(async (opts) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    const at = tests.findIndex((t) => opts.command.endsWith(`'${t.file}'`));
+    await new Promise((resolve) => setTimeout(resolve, (tests.length - at) * 15));
+    active -= 1;
+    // the third file fails outside too
+    return at === 2
+      ? { outcome: 'failed', reason: null, code: 1, output: specOut([tests[2]]), cut: false, notes: [] }
+      : { outcome: 'passed', reason: null, code: 0, output: '', cut: false, notes: [] };
+  });
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut(tests)), runPlainTestCommand: rerun, rerunPool: 3 });
+  assert.equal(await check(deps), 1);
+  assert.equal(peak, 3);
+  assert.equal(rerun.calls.length, 5);
+  assert.deepEqual(rerun.calls.map((c) => c.command).sort(), tests.map((t) => `${AFFECTED} '${t.file}'`).sort());
+  const outside = tests.filter((_, i) => i !== 2);
+  assert.deepEqual(lines(), [
+    FAILED, NO_EARLIER,
+    PASS_OUTSIDE(4), ...outside.map((t) => listed(t.file, t.name, t.line)),
+    FAIL_OUTSIDE(1), listed(tests[2].file, tests[2].name, tests[2].line),
+    ...HINT_REFUSED,
+  ]);
+});
+
+test('a stop seen by one rerun starts no new rerun and waits for the ones running', async () => {
+  const tests = ['a', 'b', 'c', 'd'].map((f) => ({ file: `tests/${f}.test.js`, name: f, line: 'boom' }));
+  let running = 0;
+  let endedAfterStop = 0;
+  const rerun = recorder(async (opts) => {
+    running += 1;
+    const first = opts.command.endsWith("'tests/a.test.js'");
+    await new Promise((resolve) => setTimeout(resolve, first ? 5 : 30));
+    running -= 1;
+    if (first) return { outcome: 'interrupted', reason: 'engine-restart', code: null, output: '', cut: false, notes: [] };
+    endedAfterStop += 1;
+    return { outcome: 'passed', reason: null, code: 0, output: '', cut: false, notes: [] };
+  });
+  const { deps, lines } = world({ runTestCommand: failedWith(specOut(tests)), runPlainTestCommand: rerun, rerunPool: 2 });
+  assert.equal(await check(deps), 1);
+  assert.deepEqual(lines(), ['engine sandbox: the run was interrupted: engine-restart']);
+  // a and b started together; c and d never started; b was awaited before the run ended
+  assert.equal(rerun.calls.length, 2);
+  assert.equal(endedAfterStop, 1);
+  assert.equal(running, 0);
 });

@@ -270,7 +270,13 @@ const SPEC_FAIL_NAME_RE = /^✖ (.+) \(\d[\d.]*ms\)\s*$/;
 // block with a directive is not a failure (TAP's `# fail` excludes it), so it
 // contributes no name — a todo name at base must never cover a real failure
 // at HEAD.
-const TAP_NAME_RE = /^\s*not ok\b(?:\s+\d+)?(?:\s+-)?\s*(.*?)(\s+#\s*(?:SKIP|TODO)\b.*)?\s*$/i;
+// `[^]` not `.`: a name or directive holding U+2028/U+2029 (which `.` stops at) still parses, separator kept.
+const TAP_NAME_RE = /^\s*not ok\b(?:\s+\d+)?(?:\s+-)?\s*([^]*?)(\s+#\s*(?:SKIP|TODO)\b[^]*)?\s*$/i;
+
+// A TAP block whose own top-level failureType is 'subtestsFailed': a parent whose failure is inherited from a child.
+function isInheritedParent(block) {
+  return block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'");
+}
 
 const INCONCLUSIVE_RE = /test timed out after|testTimeoutFailure|cancelledBy|was cancelled|did not finish before/i;
 const TAP_LOCATION_RE = /location:\s*'.*:(\d+:\d+)'/;
@@ -314,12 +320,11 @@ function failingTestsByFile(text, family, { cwd = process.cwd(), located = false
   }
   if (family === 'tap') {
     for (const block of tapBlocks(lines)) {
-      // A name holding U+2028/U+2029 does not match (. stops there): skipped, as failingTestDetails skips it.
       const parsed = block.line.replace(/\r$/, '').match(TAP_NAME_RE);
       if (!parsed) continue;
       const [, name, directive] = parsed;
       if (directive) continue;
-      if (ownOnly && block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'")) continue;
+      if (ownOnly && isInheritedParent(block)) continue;
       const locLine = block.frames.map((l) => l.match(TAP_LOCATION_RE)).find(Boolean);
       tapBlockFiles(block, cwd, exists).forEach((rel) => add(rel, name, locLine ? locLine[1] : null, block.keys));
     }
@@ -327,17 +332,6 @@ function failingTestsByFile(text, family, { cwd = process.cwd(), located = false
   return byFile;
 }
 
-// Every failing test with its first failure line, in log order: Array<{file,
-// name, line}> — file relativized like failingTestsByFile's keys, name as the
-// log prints it (null when a spec entry's name line does not parse), line the
-// failure's first message line (null when none). The same ownOnly rule as
-// failingTestsByFile applies: a TAP parent with top-level failureType
-// 'subtestsFailed' and any # SKIP / # TODO point (spec or TAP) are left out.
-// spec: the first non-empty body line after the `✖ name (…)` line, minus a
-// leading error-class prefix; a bare class name (`Error`) or a stack frame
-// (`at …`) carries no message, so it reads null. tap: the block's own
-// top-level `error:` key — a quoted scalar unquoted, or a block scalar's
-// first non-empty line. Every other family returns [].
 const SPEC_DIRECTIVE_RE = /^[✖⚠] .* \(\d[\d.]*ms\) # (?:SKIP|TODO)\b/;
 const ERROR_CLASS_PREFIX_RE = /^[A-Z][\w$.]*(?: \[[A-Z0-9_]+\])?: /;
 const BARE_ERROR_CLASS_RE = /^[A-Za-z_$][\w$.]*(?: \[[A-Z0-9_]+\])?$/;
@@ -355,11 +349,11 @@ function specFirstLine(body) {
 // plain), or null.
 function yamlInlineFirstLine(value) {
   let text = value;
-  if (/^'.*'$/.test(value)) text = value.slice(1, -1).replace(/''/g, "'");
-  else if (/^".*"$/.test(value)) {
+  if (/^'[^]*'$/.test(value)) text = value.slice(1, -1).replace(/''/g, "'");
+  else if (/^"[^]*"$/.test(value)) {
     try { text = JSON.parse(value); } catch { text = value.slice(1, -1); }
   }
-  return text.split('\n').find((l) => l.trim() !== '') ?? null;
+  return text.split(/\n|\u2028|\u2029/).find((l) => l.trim() !== '') ?? null;
 }
 
 // A TAP block's own top-level `error:` first line, or null. Only the block's
@@ -367,7 +361,7 @@ function yamlInlineFirstLine(value) {
 function tapFirstLine(block) {
   const keyLine = block.keys.map((l) => l.replace(/\r$/, '')).find((l) => /^\s*error:/.test(l));
   if (keyLine === undefined) return null;
-  const [, indent, rest] = keyLine.match(/^(\s*)error:\s*(.*)$/);
+  const [, indent, rest] = keyLine.match(/^(\s*)error:\s*([^]*)$/);
   if (!/^[|>][+-]?\d*$/.test(rest)) return rest === '' ? null : yamlInlineFirstLine(rest);
   const body = block.body.map((l) => l.replace(/\r$/, ''));
   for (let i = body.indexOf(keyLine) + 1; i > 0 && i < body.length; i++) {
@@ -378,6 +372,17 @@ function tapFirstLine(block) {
   return null;
 }
 
+// Every failing test with its first failure line, in log order: Array<{file,
+// name, line}> — file relativized like failingTestsByFile's keys, name as the
+// log prints it (null when a spec entry's name line does not parse), line the
+// failure's first message line (null when none). The same ownOnly rule as
+// failingTestsByFile applies: a TAP parent with top-level failureType
+// 'subtestsFailed' and any # SKIP / # TODO point (spec or TAP) are left out.
+// spec: the first non-empty body line after the `✖ name (…)` line, minus a
+// leading error-class prefix; a bare class name (`Error`) or a stack frame
+// (`at …`) carries no message, so it reads null. tap: the block's own
+// top-level `error:` key — a quoted scalar unquoted, or a block scalar's
+// first non-empty line. Every other family returns [].
 function failingTestDetails(text, family, { cwd = process.cwd(), exists } = {}) {
   const details = [];
   const lines = stripAnsi(text).split('\n');
@@ -395,7 +400,7 @@ function failingTestDetails(text, family, { cwd = process.cwd(), exists } = {}) 
       const notOk = block.line.replace(/\r$/, '');
       const parsed = notOk.match(TAP_NAME_RE);
       if (!parsed || parsed[2]) continue;
-      if (block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'")) continue;
+      if (isInheritedParent(block)) continue;
       const name = notOk.slice(notOk.match(TAP_POINT_PREFIX_RE)[0].length);
       const line = tapFirstLine(block);
       tapBlockFiles(block, cwd, exists).forEach((rel) => {

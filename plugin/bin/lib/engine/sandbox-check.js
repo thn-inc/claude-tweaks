@@ -23,8 +23,9 @@
 // The lists. When the tests failed and the output is node --test output (extract.js's sniffFamily: spec or tap), the
 // failing tests are named (failingTestDetails). When the card's tests.affected takes files (npm test or node), each failing
 // file runs once more outside the sandbox through worker.js's runPlainTestCommand, as tests.affected with that file
-// appended; a file holding a glob character is never run again. Each test is then sorted by (file, name): passes outside,
-// fails outside too, or could not be run again. Other output gets its last LAST_LINES lines, each scrubbed, then cut.
+// appended, at most RERUN_POOL at a time; a file holding a glob character is never run again. Each test is then sorted by
+// (file, name): passes outside, fails outside too, or could not be run again. Other output, and node --test output that
+// names no failing test, gets its last LAST_LINES lines, each scrubbed, then cut.
 // A stop during the reruns prints only the interrupted line. The guard check: the settings file and every list the card's
 // test commands name after --exclude-from must be in the clone, in merge-sensitive-paths and on the card's guarded list
 // (facts.guardedGlobs); a miss fails the run even when every test passed.
@@ -46,6 +47,7 @@ const { parseFlatLines, resolveValue } = require('../policy-schema');
 const { guardedGlobs } = require('./facts');
 const { matchesAny } = require('./paths');
 const { runTest } = require('./test-step');
+const { listOf } = require('./check');
 const { baselineCommand } = require('./base-test');
 const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
 const { itemDir } = require('./checkpoint');
@@ -59,6 +61,12 @@ const ITEM_NUMBER = 1000;
 const COMMAND_OUTPUT = 2000000;
 const MAX_LISTED = 10;
 const LAST_LINES = 20;
+// The reruns outside the sandbox that run at once: a refusal that breaks the whole suite fails every file, and one rerun
+// after another would then overrun a CI job's time. Each failing file is still run again once.
+const RERUN_POOL = Math.max(1, Math.min(4, typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length));
+// The clone's timeout: exec.js gives git 30 s by default, too little to copy a whole repository's objects. The engine's own
+// clone gets workspace.js's REMOTE_TIMEOUT_MS; this clone uses the same value.
+const CLONE_TIMEOUT_MS = workspace.REMOTE_TIMEOUT_MS;
 const USAGE_SANDBOX = 'usage: engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]';
 // The TAP or spec reporter's totals line with a non-zero failure count. A command can exit 0 while its own totals count
 // failures (a wrapper that drops node --test's exit code), so a passed outcome with this line still exits 1.
@@ -75,6 +83,7 @@ const RERUNNABLE = /^(npm test|node)( |$)/;
 const GLOB_CHARS = /[[\]{}()!+@*?\\]/;
 const EXCLUDE_FROM = '--exclude-from';
 const NOT_NODE = `  the command's output is not node --test output, so the engine cannot name the failing tests; its last ${LAST_LINES} lines:`;
+const NO_NAMES = `  the engine cannot name the failing tests in the command's node --test output; its last ${LAST_LINES} lines:`;
 const FLAGS = Object.freeze({ '--last-green': 'lastGreen', '--command': 'command', '--log': 'log' });
 // What may follow a root for it to be the whole path prefix (tools/engine-replay-score/score-item.js's ROOT_END).
 const CUT_MARK = '...';
@@ -181,8 +190,6 @@ function excludeLists(card) {
   return lists;
 }
 
-const listOf = (v) => (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
-
 // The settings file and each list the card's test commands name must be in the checkout, in merge-sensitive-paths and on
 // the card's guarded list. -> the printed miss lines, none when the check holds. A missing policy or key matches nothing.
 function guardMisses({ card, policyText, exists }) {
@@ -245,51 +252,105 @@ const shellWord = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 // The interrupted reason as the Test step names a stop (test-step.js).
 const stopReason = (signal) => (signal.reason === 'pause' ? 'pause' : 'engine-restart');
 
-// Each distinct failing file run once more, outside the sandbox, as tests.affected with that file as its one operand.
-// -> { interrupted } when a signal stopped the reruns, else { outside, both, unrun }, each in log order.
+// The failing tests, each (file, name) once, the first kept: runTestCommand's composed output puts the kept failure
+// blocks first and then a tail that can hold the same blocks again, and TAP is read from both. A test with no name is told
+// apart by its failure line too, so two unnamed tests of one file are not taken for one.
+function distinctTests(tests) {
+  const seen = new Set();
+  return tests.filter((t) => {
+    const key = JSON.stringify([t.file, t.name, t.name === null ? t.line : null]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// Why a rerun could not run, as one line for the refusal column: the first line of the text, whitespace collapsed (the
+// edge scrubber reads the printed line).
+const rerunFailed = (text) => `rerun failed: ${flat(String(text).split('\n')[0])}`;
+
+// Each distinct failing file run once more, outside the sandbox, as tests.affected with that file as its one operand, at
+// most deps.rerunPool at a time. -> { interrupted } when a signal stopped the reruns, else { outside, both, unrun }, each
+// in log order; an unrun test whose rerun failed has the cause after its failure line.
 async function rerunFailing({ failing, card, workingCopy, outDir, engineDir, silence, deps }) {
   const { signal } = deps;
   const bucket = new Map();
-  const put = (tests, name) => tests.forEach((t) => bucket.set(t, name));
-  for (const file of new Set(failing.map((t) => t.file))) {
-    const tests = failing.filter((t) => t.file === file);
-    if (GLOB_CHARS.test(file)) {
-      put(tests, 'unrun');
-      continue;
-    }
-    if (signal && signal.aborted) return { interrupted: stopReason(signal) };
+  const cause = new Map();
+  const put = (tests, name, why = null) => tests.forEach((t) => {
+    bucket.set(t, name);
+    if (why !== null) cause.set(t, why);
+  });
+  const byFile = new Map();
+  for (const t of failing) {
+    if (byFile.has(t.file)) byFile.get(t.file).push(t);
+    else byFile.set(t.file, [t]);
+  }
+  const queue = [];
+  for (const [file, tests] of byFile) {
+    if (GLOB_CHARS.test(file)) put(tests, 'unrun');
+    else queue.push([file, tests]);
+  }
+  // One file's rerun, its tests sorted. -> the interrupted reason when the run must stop, else null.
+  const rerunOne = async (file, tests) => {
     let r;
     try {
       r = await deps.runPlainTestCommand({ command: `${card.tests.affected} ${shellWord(file)}`, workingCopy, outDir, engineDir, commandOutput: COMMAND_OUTPUT, silence, signal, env: deps.env });
-    } catch {
-      if (signal && signal.aborted) return { interrupted: stopReason(signal) };
-      put(tests, 'unrun');
-      continue;
+    } catch (err) {
+      if (signal && signal.aborted) return stopReason(signal);
+      put(tests, 'unrun', rerunFailed(describe(err)));
+      return null;
     }
-    if (signal && signal.aborted) return { interrupted: stopReason(signal) };
-    if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason || 'unknown' };
-    if (r.outcome === 'interrupted' || r.reason === 'launch-error') {
+    if (signal && signal.aborted) return stopReason(signal);
+    // A signal (engine-restart, pause) stops the run; the silence limit is a ceiling, so a quiet rerun is one that could
+    // not be run again, and the other files still run.
+    if (r.outcome === 'interrupted' && r.reason !== 'silence') return r.reason || 'unknown';
+    if (r.outcome === 'interrupted') {
       put(tests, 'unrun');
-      continue;
+      return null;
+    }
+    if (r.reason === 'launch-error') {
+      put(tests, 'unrun', rerunFailed((Array.isArray(r.notes) && r.notes[0]) || r.reason));
+      return null;
     }
     const output = String(r.output || '');
     if (r.outcome === 'passed' && !hasFailingTotals(output)) {
       put(tests, 'outside');
-      continue;
+      return null;
     }
     const family = sniffFamily(output);
     if (!NODE_FAMILIES.includes(family)) {
       put(tests, 'both');
-      continue;
+      return null;
     }
     // A rerun that names no failing test cannot show this one passing; one that names others shows it did. A test with
     // no name cannot be told apart from another, so its file failing again counts against it.
     const again = failingTestDetails(output, family, { cwd: workingCopy });
     const same = (t) => again.some((a) => a.file === t.file && a.name !== null && a.name === t.name);
     for (const t of tests) bucket.set(t, t.name === null || !again.length || same(t) ? 'both' : 'outside');
-  }
+    return null;
+  };
+  // Workers take the next file until the queue is empty or a stop is seen; a stop starts no new rerun, and the ones
+  // already running are awaited (a signal reaches them too).
+  let stop = null;
+  let next = 0;
+  const work = async () => {
+    while (stop === null && next < queue.length) {
+      if (signal && signal.aborted) {
+        stop = stopReason(signal);
+        break;
+      }
+      const [file, tests] = queue[(next += 1) - 1];
+      const why = await rerunOne(file, tests);
+      if (why !== null && stop === null) stop = why;
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(deps.rerunPool, queue.length)) }, work));
+  const thrown = settled.find((s) => s.status === 'rejected');
+  if (thrown) throw thrown.reason;
+  if (stop !== null) return { interrupted: stop };
   const of = (name) => failing.filter((t) => bucket.get(t) === name);
-  return { outside: of('outside'), both: of('both'), unrun: of('unrun') };
+  const unrun = of('unrun').map((t) => (cause.has(t) ? { ...t, line: `${t.line ?? '(no failure line)'} (${cause.get(t)})` } : t));
+  return { outside: of('outside'), both: of('both'), unrun };
 }
 
 // The lists for a run whose tests failed. -> { interrupted } or { lines }; a not-node line is scrubbed, then cut, here.
@@ -297,12 +358,12 @@ async function failingLists({ result, card, workingCopy, outDir, engineDir, sile
   const output = String(result.output || '');
   const family = sniffFamily(output);
   const node = NODE_FAMILIES.includes(family);
-  const failing = node ? failingTestDetails(output, family, { cwd: workingCopy }) : [];
+  const failing = node ? distinctTests(failingTestDetails(output, family, { cwd: workingCopy })) : [];
   const max = deps.maxListed;
   const lines = [];
   if (!failing.length) {
     lines.push("  the tests fail under the engine's test sandbox");
-    if (!node) lines.push(NOT_NODE, ...lastLines(output).map((line) => ({ scrubbed: `    ${collapse(scrub(line))}` })));
+    lines.push(node ? NO_NAMES : NOT_NODE, ...lastLines(output).map((line) => ({ scrubbed: `    ${collapse(scrub(line))}` })));
   } else if (!rerunnable(card)) {
     lines.push(`  ${failing.length} tests fail under the engine's test sandbox:`, ...listLines(failing, { max }));
   } else {
@@ -356,6 +417,7 @@ function defaultSandboxDeps() {
     engineVersion,
     onClone: () => {},
     maxListed: MAX_LISTED,
+    rerunPool: RERUN_POOL,
   };
 }
 
@@ -388,32 +450,36 @@ function readCard(workingCopy) {
 }
 
 // The source checkout's default branch (origin/HEAD without its origin/), or null when it cannot be read.
-function defaultBranch(deps, gitEnv) {
-  const r = deps.exec('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: deps.source, env: gitEnv });
+function defaultBranch(deps, gitEnv, source) {
+  const r = deps.exec('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: source, env: gitEnv });
   const name = r.code === 0 && !r.error ? r.stdout.trim().replace(/^origin\//, '') : '';
   return name || null;
 }
 
 // From the clone to the verdict lines. -> the exit code; `state` gets the temp root and the test command's output.
 async function cloneAndRun({ lastGreen, command }, deps, state, say) {
-  const given = deps.mkdtemp();
-  const root = canonicalRealpath(given) || given;
-  state.root = root;
-  state.rescrub(given);
-  const { engineDir, item } = engineDirFor(root);
-  // built as makeState in item-state.js builds them
-  const workingCopy = path.join(item, 'work');
-  const outDir = path.join(item, 'workers');
-  fs.mkdirSync(outDir, { recursive: true });
   const gitEnv = { ...childEnv(deps.env), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
-  const git = (args, cwd) => {
-    const r = deps.exec('git', args, { cwd, env: gitEnv });
+  const git = (args, cwd, timeoutMs) => {
+    const r = deps.exec('git', args, { cwd, env: gitEnv, timeoutMs });
     if (r.code !== 0 || r.error) throw new SetupFault(`git ${args[0]} failed: ${flat((r.stderr && r.stderr.trim()) || r.error || `exit ${r.code}`)}`);
     return r.stdout;
   };
+  // The checkout's root, so a run from one of its subdirectories clones the repository; a folder in no repository ends
+  // here as a setup fault.
+  const source = git(['rev-parse', '--show-toplevel'], deps.source).trim();
+  const given = deps.mkdtemp();
+  const root = canonicalRealpath(given) || given;
+  state.root = root;
+  state.rescrub(given, source);
+  const { engineDir, item } = engineDirFor(root);
+  // <item>/work and <item>/workers must mirror the engine's item folder (item-state.js's makeState): the Test step passes
+  // <item>/workers as outDir, and the test command's TMPDIR is made under it.
+  const workingCopy = path.join(item, 'work');
+  const outDir = path.join(item, 'workers');
+  fs.mkdirSync(outDir, { recursive: true });
   // Detached at the source's HEAD, so the tested commit is the checkout's, whatever branch the clone opened on.
-  git(['clone', '--quiet', '--no-hardlinks', '--end-of-options', deps.source, workingCopy], item);
-  const head = git(['rev-parse', '--verify', 'HEAD'], deps.source).trim();
+  git(['clone', '--quiet', '--no-hardlinks', '--end-of-options', source, workingCopy], item, CLONE_TIMEOUT_MS);
+  const head = git(['rev-parse', '--verify', 'HEAD'], source).trim();
   git(['checkout', '--quiet', '--detach', '--end-of-options', head], workingCopy);
   deps.onClone(workingCopy);
 
@@ -430,6 +496,8 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     workDir: workingCopy, dir: engineDir, itemDir: item, outDir, exec: deps.exec, github: localGit, projectCard: card,
     proc: { ...proc, worker: { ...proc.worker, commandOutput: COMMAND_OUTPUT } },
   };
+  // runTest turns a thrown runner error into a generic setup fault, so the error's code is lost on the way back; it is
+  // noted here and rethrown, so the setup-fault branch below can print the could-not-start wording for SANDBOX_UNAVAILABLE.
   let unavailable = false;
   const tracked = async (opts) => {
     try {
@@ -475,7 +543,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
   const passed = testsPassed && !misses.length;
   const release = deps.engineVersion();
   say(`engine sandbox (macOS) · engine ${release} - ${passed ? 'passed' : 'failed'}`);
-  say(releaseLine({ branch: defaultBranch(deps, gitEnv), lastGreen, release }));
+  say(releaseLine({ branch: defaultBranch(deps, gitEnv, source), lastGreen, release }));
   if (failingTotals) say('  the command passed but its output reports failing tests');
   for (const line of [...lists, ...misses]) say(line);
   return passed ? 0 : 1;
@@ -496,7 +564,7 @@ async function runSandboxCheck({ lastGreen = null, command = null, log = null } 
   const outputText = () => (state.output ? `${state.output}\n` : '');
   const state = {
     root: null, output: '', scrub: (text) => scrub(text),
-    rescrub: (clone) => { scrub = edgeScrubber({ clone, checkout: deps.source, home }); },
+    rescrub: (clone, checkout = deps.source) => { scrub = edgeScrubber({ clone, checkout, home }); },
     // A failure here is not reported: the closing write below rewrites the whole log, and its failure is the one that counts.
     logOutput: () => {
       if (!hasLog) return;
@@ -556,7 +624,7 @@ async function runSandboxVerb(args, deps) {
 }
 
 module.exports = {
-  ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, FAILING_TOTALS, MAX_LISTED, LAST_LINES, USAGE_SANDBOX,
+  ITEM_FOLDER_MIN, REPO_NAME, ITEM_NUMBER, COMMAND_OUTPUT, FAILING_TOTALS, MAX_LISTED, LAST_LINES, USAGE_SANDBOX, RERUN_POOL, CLONE_TIMEOUT_MS,
   engineDirFor, parseSandboxArgs, releaseLine, edgeScrubber, defaultSandboxDeps, runSandboxCheck, runSandboxVerb,
   excludeLists, guardMisses, listLines, hintLines, rerunnable, lastLines,
 };

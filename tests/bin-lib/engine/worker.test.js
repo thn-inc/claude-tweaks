@@ -2432,7 +2432,6 @@ test('runPlainTestCommand: silence stops a quiet command as interrupted silence'
 
 test('runPlainTestCommand: never starts sandbox-exec', POSIX, async () => {
   const r = testRig();
-  r.deps.sandboxExecPresent = () => false;
   const done = runPlainTestCommand({ ...r.base(), platform: 'linux' }, r.deps);
   await settleIo();
   assert.equal(r.probes.length, 0);

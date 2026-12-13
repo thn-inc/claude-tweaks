@@ -1313,7 +1313,16 @@ test('failingTestDetails: a TAP name ending in \\r keeps it as its last byte, an
   assert.deepStrictEqual(failingTestDetails(log, 'tap', { cwd: DETAILS_CWD }),
     [{ file: 'tests/zz.test.js', name: 'cr name\r', line: 'boom' }]);
   const sep = detailsTapPoint(2, 'sep\u2028name', 'testCodeFailure', ["  error: 'boom'"]);
-  assert.deepStrictEqual(failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }), []);
+  assert.deepStrictEqual(failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }),
+    [{ file: 'tests/zz.test.js', name: 'sep\u2028name', line: 'boom' }]);
+});
+
+test('failingTestDetails: a TAP error value holding U+2028 or U+2029 yields its first line, never a throw', () => {
+  for (const ch of ['\u2028', '\u2029']) {
+    const p = detailsTapPoint(1, 'sep error', 'testCodeFailure', [`  error: 'first${ch}second'`]);
+    assert.deepStrictEqual(failingTestDetails(detailsTap(p), 'tap', { cwd: DETAILS_CWD }),
+      [{ file: 'tests/zz.test.js', name: 'sep error', line: 'first' }]);
+  }
 });
 
 test('failingTestsByFile: a normal TAP log names every failing point per file; ownOnly leaves out the subtestsFailed parent', () => {
@@ -1324,11 +1333,11 @@ test('failingTestsByFile: a normal TAP log names every failing point per file; o
     [['tests/zz.test.js', ['a live pid reads as live', 'inner fails']]]);
 });
 
-test('failingTestsByFile: a TAP name holding U+2028 or U+2029 is skipped, never a throw', () => {
+test('failingTestsByFile: a TAP name holding U+2028 or U+2029 is listed with the separator kept, never a throw', () => {
   for (const ch of ['\u2028', '\u2029']) {
     const sep = detailsTapPoint(2, `sep${ch}name`, 'testCodeFailure', ["  error: 'boom'"]);
     assert.deepStrictEqual([...failingTestsByFile(detailsTap(TAP_LIVE_PID, sep), 'tap', { cwd: DETAILS_CWD })],
-      [['tests/zz.test.js', ['a live pid reads as live']]]);
+      [['tests/zz.test.js', ['a live pid reads as live', `sep${ch}name`]]]);
   }
 });
 
