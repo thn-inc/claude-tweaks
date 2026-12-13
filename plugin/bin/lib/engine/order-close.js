@@ -2,9 +2,11 @@
 // The close of an order's parent (#7027): when every part of an order is merged, the engine says so on the parent and closes it.
 //  - markerOf(repo, parent) -> the marker line that ends the closing comment; a later look finds it among the engine's own comments.
 //  - orderToClose({ github, slug, parent }) -> { close: true, parts: [{ repo, number, pr, prRepo }] } | { close: false } |
-//    { close: false, unreadable: true }. Parts are read in listParts order and the reading stops at the first part that is not
-//    merged; "merged" is order.js's one meaning (mergedClosing). A part whose state, or whose parts list, cannot be read is
-//    unreadable (a GithubError; for the parts-list read alone, listParts, a NoCredentialError passes through, as order.js reads a part's merged state with isGithubFault, a refused token included). No parts and a missing parent are { close: false }.
+//    { close: false, unreadable: true } | { close: false, unreadable: true, partsList: message }. Parts are read in listParts
+//    order and the reading stops at the first part that is not merged; "merged" is order.js's one meaning (mergedClosing). A
+//    part whose state, or whose parts list, cannot be read is unreadable; partsList (the error's message) marks the list read.
+//    Only the parts-list read (listParts) passes a NoCredentialError through: order.js reads a part's merged state with
+//    isGithubFault, so a refused token there is unreadable too. No parts and a missing parent are { close: false }.
 //    pr/prRepo are the merged closing pull request's number and its own repository; both null for a part closed by hand as completed.
 //  - commentText({ repo, parent, parts }) -> the closing comment: the fixed sentence frame, a newline, the marker line.
 //  - Every call is made through order.js and named in claim.js's CALL_PERMISSIONS; this file makes no call of its own and no
@@ -32,7 +34,7 @@ function orderToClose({ github, slug, parent }) {
   const { order, GithubError } = lib();
   let listed;
   try { listed = order.listParts({ github, slug, number: parent }); } catch (err) {
-    if (err instanceof GithubError) return { close: false, unreadable: true };
+    if (err instanceof GithubError) return { close: false, unreadable: true, partsList: err.message };
     throw err;
   }
   if (listed.none || listed.missing) return { close: false };
@@ -60,14 +62,15 @@ function commentText({ repo, parent, parts }) {
 // matcher accepts; with it, a `reopened` event later than that comment stops the look (a reopen by anyone only stops the
 // engine closing again), and without a reopen the look closes only, posting no second comment. The parent's state is read
 // last, just before the first write: a parent closed meanwhile (v6's reconciler) gets nothing. A GithubError from a read is
-// 'unreadable' (the next look reads again); a NoCredentialError passes through. The two writes are issues.js's postComment
-// and closeIssue; a failed one is retried at the next look. A close that closed-orders.json cannot record stays 'closed'.
+// 'unreadable' (the next look reads again); a NoCredentialError passes through, except on a part's merged state, which reads
+// unreadable. The two writes are issues.js's postComment and closeIssue; a failed one is retried at the next look. A close that closed-orders.json cannot record stays 'closed'.
 function closeOrder({ github, slug, parent, dir, now, say = () => {} }) {
   const { issues, pulls, files, GithubError } = lib();
   const o = orderToClose({ github, slug, parent });
   if (o.unreadable) {
-    say(`${slug}: order #${parent} was not looked at (a part's state could not be read); the next look reads it again`);
-    return { outcome: 'unreadable' };
+    const what = o.partsList === undefined ? "a part's state could not be read" : `its parts list could not be read: ${o.partsList}`;
+    say(`${slug}: order #${parent} was not looked at (${what}); the next look reads it again`);
+    return o.partsList === undefined ? { outcome: 'unreadable' } : { outcome: 'unreadable', detail: o.partsList };
   }
   if (!o.close) return { outcome: 'not-merged' };
   const marker = markerOf(slug, parent);

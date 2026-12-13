@@ -115,7 +115,9 @@ test('AC4.1: a part whose merged state cannot be read keeps the order open, read
   assert.deepEqual(orderClose.orderToClose({ github: w.github, slug: SLUG, parent: 7000 }), { close: false, unreadable: true });
   const d = fakeWorld({ issues: fiveMerged() });
   d.down['list the parts of an order'] = true;
-  assert.deepEqual(orderClose.orderToClose({ github: d.github, slug: SLUG, parent: 7000 }), { close: false, unreadable: true });
+  const r = orderClose.orderToClose({ github: d.github, slug: SLUG, parent: 7000 });
+  assert.deepEqual({ close: r.close, unreadable: r.unreadable }, { close: false, unreadable: true });
+  assert.match(r.partsList, /502/);
 });
 
 test('an order with no parts, or one that is missing, does not close', () => {
@@ -198,6 +200,16 @@ test('AC4.1: an unreadable part means no comment and no close; the next look, re
   unreadable.length = 0;
   assert.deepEqual(look(w, dir), { outcome: 'closed' });
   assert.equal(onParent(w).length, 1);
+});
+
+test('AC4.1: an unreadable parts list means no comment and no close, and the line names the parts list', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
+  w.down['list the parts of an order'] = true;
+  assert.equal(look(w, dir).outcome, 'unreadable');
+  assert.equal(w.lines.length, 1);
+  assert.match(w.lines[0], /^thn-inc\/claude-tweaks: order #7000 was not looked at \(its parts list could not be read: .*502.*\); the next look reads it again$/);
+  assert.deepEqual(w.writes, []);
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
 });
 
 test('a part that is not merged means no comment and no close', (t) => {
