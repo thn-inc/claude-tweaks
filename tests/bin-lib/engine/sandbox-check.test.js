@@ -100,6 +100,8 @@ function world(over = {}, fixture = {}) {
   return { w, deps, calls, lines };
 }
 const check = (deps, opts = {}) => S.runSandboxCheck({ lastGreen: null, command: null, log: null, ...opts }, deps);
+// The first temp root `world` made, by the real path of its parent: the form git and the scrubber print.
+const tempRoot = (calls) => fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
 
 const PASSED = `engine sandbox (macOS) · engine ${RELEASE} - passed`;
 const FAILED = `engine sandbox (macOS) · engine ${RELEASE} - failed`;
@@ -549,7 +551,7 @@ test('the edge scrubber prints the clone root as <clone> and home as ~ (given an
   const { deps, calls, lines } = world({ runTestCommand: named });
   assert.equal(await check(deps), 2);
   const wc = calls.clones[0];
-  const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+  const root = tempRoot(calls);
   assert.ok(wc.startsWith(root));
   // HOME is the injected env's (a scratch dir), not this machine's os.homedir()
   assert.deepEqual(lines(), [`engine sandbox: the test sandbox could not start on this machine: cannot start in <clone>${wc.slice(root.length)} with ~/cache`]);
@@ -866,7 +868,7 @@ test('a rerun that throws shows the first line of its error, collapsed and scrub
   const { deps, calls, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
   assert.equal(await check(deps), 1);
   const wc = calls.clones[0];
-  const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+  const root = tempRoot(calls);
   assert.ok(wc.startsWith(root));
   assert.deepEqual(lines().slice(2, 4), [NOT_RUN(1), listed(t.file, t.name, `boom (rerun failed: cannot start in <clone>${wc.slice(root.length)})`)]);
 });
@@ -912,7 +914,7 @@ test('a listed name naming the clone path prints <clone>', async () => {
   const { deps, calls, lines } = world({ runTestCommand: named, runPlainTestCommand: passedRerun() });
   assert.equal(await check(deps), 1);
   const wc = calls.clones[0];
-  const root = fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+  const root = tempRoot(calls);
   assert.ok(wc.startsWith(root));
   assert.equal(lines()[3], listed('tests/x.test.js', `reads <clone>${wc.slice(root.length)}/fixture.json`, 'boom'));
   assert.ok(!lines().some((l) => l.includes(root)));

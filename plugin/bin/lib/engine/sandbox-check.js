@@ -183,7 +183,9 @@ function excludeLists(card) {
     if (typeof command !== 'string') continue;
     const words = command.split(' ');
     words.forEach((word, i) => {
-      const named = word === EXCLUDE_FROM ? words[i + 1] : word.startsWith(`${EXCLUDE_FROM}=`) ? word.slice(EXCLUDE_FROM.length + 1) : null;
+      let named = null;
+      if (word === EXCLUDE_FROM) named = words[i + 1];
+      else if (word.startsWith(`${EXCLUDE_FROM}=`)) named = word.slice(EXCLUDE_FROM.length + 1);
       if (named && !named.startsWith('--') && !lists.includes(named)) lists.push(named);
     });
   }
@@ -509,7 +511,7 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
   };
   const result = await runTest({
     ctx, tree: workspace.headTree({ exec: deps.exec, github: localGit, workDir: workingCopy }),
-    command: command === null || command === undefined ? baselineCommand(card) : command, signal: deps.signal,
+    command: command ?? baselineCommand(card), signal: deps.signal,
     runTestCommand: tracked, runInstallCommand: (opts) => deps.runInstallCommand({ ...opts, env: deps.env }), openPackages: deps.openPackages,
   });
   state.output = result.output;
