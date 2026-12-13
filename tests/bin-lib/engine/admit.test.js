@@ -18,6 +18,7 @@ const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is th
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
 const { world, goodIssue, liveClaim, serveMergedState, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
 // admit, and what its caller does with a refusal.
 const run = (w, extra = {}) => {
@@ -91,6 +92,20 @@ test('a label that refuses reads no file and writes nothing, and a repeat of a r
   w.issues.set(7, goodIssue({ labels: ['ready', SMALL] }));
   assert.strictEqual(run(w).refused, 'not-granted');
   assert.strictEqual(readText(path.join(w.dir, 'events.jsonl')).split('\n').filter((l) => l.includes('"refused"')).length, 2);
+});
+
+// #7015: a cloned process whose build.implement issue material is 10
+const tinyIssueLimit = (() => {
+  const p = structuredClone(proc);
+  const step = [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue));
+  step.material.issue = 10;
+  return p;
+})();
+
+test('#7015: admit hands the door the release it is given', () => {
+  const r = run(withIssue(world(), { body: 'x'.repeat(11) }), { release: loadRelease({ process: tinyIssueLimit }) });
+  assert.strictEqual(r.refused, 'body-too-long');
+  assert.strictEqual(run(withIssue(world(), { body: 'x'.repeat(11) })).ok, true, 'control: the shipped limit lets the same body through');
 });
 
 test('body-too-long names the limit from the process data and the size', () => {

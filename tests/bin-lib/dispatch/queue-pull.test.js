@@ -4588,6 +4588,16 @@ test('engine-small: one permissions map serves every record of a pull', () => {
   assert.equal(noSlug, null, 'no slug -> no reader');
 });
 
+test('#7015: doorReader hands the door the release it is given', () => {
+  const { gh } = fakeDoorGh({ bodyOf: () => 'x'.repeat(11) });
+  const tiny = structuredClone(PROC);
+  [...require('../../../plugin/bin/lib/engine/shapes').routeWorkerSteps(tiny, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
+  const { loadRelease } = require('../../../plugin/bin/lib/engine/release');
+  const read = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, release: loadRelease({ process: tiny }) }));
+  const v = read(9101);
+  assert.deepEqual([v.verdict, v.reason], ['session', 'body-too-long']);
+});
+
 test('engine-small: the default doorClient reads through the pull\'s run with gh, the process data and the clock', () => {
   const { gh, calls } = fakeDoorGh();
   const ghOpts = [];

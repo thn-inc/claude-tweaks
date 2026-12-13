@@ -317,7 +317,7 @@ function readSetting(github, slug) {
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
 // them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
 // `memo` (a Map, optional): the pass's merged-state reads, handed to order.waitsOn so a blocker several parts wait on is read once.
-function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, everything = false, memo }) {
+function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, release, everything = false, memo }) {
   const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, unreadableError, waitsOn } = lib();
   const where = `${slug}#${number}`;
   const issue = given || github.issue(slug, number); // a GithubError (a 404 included) propagates
@@ -354,7 +354,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     setting: setting.setting, settingUnread: setting.settingUnread,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits };
-  if (!everything && early(facts, proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the card stage whatever the early marks say)
+  if (!everything && early(facts, release !== undefined ? release : proc === undefined ? null : { process: proc }) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the card stage whatever the early marks say)
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's
   const read = readMain(github, slug, CARD_PATH);

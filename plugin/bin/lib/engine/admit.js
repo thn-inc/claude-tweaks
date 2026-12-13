@@ -26,6 +26,7 @@ const { appendEvent } = require('./events');
 const { STEPS, routeWorkerSteps, parseEventLines } = require('./shapes');
 const { CARD_PATH, POLICY_PATH, readMain, keyFilesOf, gatherDoor, verdict, DoorSetupError } = require('./door');
 const { isPart } = require('./order');
+const { loadRelease } = require('./release');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -107,7 +108,7 @@ function modelsFor(proc, policy) {
 
 // { github, slug, number, host, machine, dir, process, account, now, policy, named, checkAllowance }
 // `checkAllowance` false: the allowance file is not read (#6556: with cc-router each worker step picks its own account).
-function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true, say = null, permissions = new Map(), noticed }) {
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true, say = null, permissions = new Map(), noticed, release = loadRelease({ process: proc }) }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -123,7 +124,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const setup = (text) => wait('setup', `${slug}: ${text}`);
   let door;
   try {
-    door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc });
+    door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc, release });
   } catch (err) {
     if (err instanceof DoorSetupError) return setup(err.text);
     throw err;
@@ -132,7 +133,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
     noticeNotCounted(say, number, LABELS.AUTO_BUILD, door.grant, noticed);
     noticeNotCounted(say, number, LABELS.SET_ASIDE, door.aside, noticed);
   }
-  const v = verdict(door.facts, { process: proc });
+  const v = verdict(door.facts, release);
   let late = null; // a screen path or conventions over the limit are refused after the repository's setup waits (the card's tests.*, the policy)
   if (v.verdict === null) {
     if (v.outside === 'claimed') return refusal(ctx, 'claimed', v.text);
