@@ -120,3 +120,10 @@ test('#7006: the baseline section has the medium baseline step', () => {
     assert.ok(body.includes(w), `the baseline section lacks ${w}`);
   }
 });
+
+test("#7028: the setup steps say what engine status shows about the session lane's next pull", () => {
+  const body = section(readText(DOC), '## What waits for the session lane');
+  for (const w of ["waits for the session lane's next pull", 'the last 7 days', 'claims-registry', 'no recorded release', "older than this engine's", 'The engine starts no session', 'exits 1']) {
+    assert.ok(body.includes(w), `the pull section lacks ${w}`);
+  }
+});

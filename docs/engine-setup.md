@@ -278,6 +278,21 @@ Without `cc-router`, workers run under the account the engine was started under,
 
 `engine status` says `account picked per step · last step: {account}` when the running engine picks accounts per step. The engine records how it picks accounts in its lock file when it starts, and `engine status` and `engine check #N` follow that record, whatever their own `PATH` holds. When no engine is running, or the running one recorded nothing (an older engine), they judge by `cc-router` on their own `PATH`, and `engine status` adds `(no running engine has recorded how it picks accounts; judged by this terminal's PATH)`. The account is the one the newest `started` event in `events.jsonl` carries, or `none yet` when no step has started.
 
+## What waits for the session lane
+
+`engine status` ends each repository's "not with the engine" block with one line, and under it a block of its own, `waits for the session lane's next pull · {owner/name}`, for the items the door leaves to the session lane: open, `ready`, granted and not claimed. An item waits since the latest of three times: the `ready` label was last put on, the grant, and the give-back. The block counts the items, names the oldest with the door's reason (`given back at Plan` for a readable give-back) and how long it has waited, and says when a session last claimed an item here. That claim is the one with the newest `claimedAt` among every claim on the `claims-registry` branch in the last 7 days, read from the branch's history, with the release it was made under. When there is none it says `no session has claimed an item here in the last 7 days`.
+
+The release matters: a session on a release older than the engine's leaves every small item to the engine, so an item the engine gave back or newly refuses would wait with no lane. When the last claim came from an older release, the block names it, and a claim with no recorded release counts as older (`no recorded release`). A claim from the engine's own release or a later one blames no older release.
+
+```
+waits for the session lane's next pull · acme/widgets
+  3 items · the oldest: #5302, given back at Plan, 26 h ago
+  the session lane last claimed an item here 31 h ago: #5288, from plugin 6.199.0, older than this engine's 6.201.0
+  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.
+```
+
+The engine starts no session; the block only says what waits. A read that fails (the claims or the issues) shows the heading and one `  (could not be read: {reason})` line, and `engine status` exits 1.
+
 ## The first day
 
 The steps in order. Each can be checked before the next.
