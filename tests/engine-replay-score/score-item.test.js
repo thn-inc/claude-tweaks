@@ -1089,6 +1089,7 @@ test('parity: a Needs card under wider is a give-back to the engine and to the h
       assert.strictEqual(r.line.givenBack, 'network');
       assert.deepStrictEqual([r.line.pass, r.line.failed], [false, 'given back']);
       assert.deepStrictEqual([r.line.filesChanged, r.line.findings, r.line.testsLastTime], [[], null, false]);
+      assert.strictEqual(r.line.mergedTests, 'not laid over: the item was given back at Build');
     } else {
       assert.strictEqual(engine.seen[0], 'gives-back null');
       assert.strictEqual(r.line.givenBack, undefined);
