@@ -1437,16 +1437,38 @@ test('AC1.1 (status): engine status prints the pull block after the not-with-the
   const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
   w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/ui/**'), sha7: '3fa9c02' });
   w.issues.set(5303, goodIssue({ number: 5303, labels: ['ready', 'size:low', 'auto:build'], body: 'A screen.\n\n### Key Files\n\n- `src/ui/page.js`\n' }));
+  // #5302 is the oldest: granted 30 h back, put on ready 28 h back, given back 26 h back (the latest of the three); #5303 was granted 10 h back
+  const at26 = new Date(w.now - 26 * HOUR_MS).toISOString();
+  const at28 = new Date(w.now - 28 * HOUR_MS).toISOString();
+  const at30 = new Date(w.now - 30 * HOUR_MS).toISOString();
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: at28, number: 5302 });
+  const at10 = new Date(w.now - 10 * HOUR_MS).toISOString();
+  w.events_.push({ id: 901, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at30, number: 5302 }, { id: 902, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at10, number: 5303 });
+  w.grants = { 5302: [{ at: at30, name: 'auto:build', by: 'build-admin' }], 5303: [{ at: at10, name: 'auto:build', by: 'build-admin' }] };
+  w.comments[0].createdAt = at26;
   plantSessionClaim(w);
   const r = ask(w);
   const i = r.lines.indexOf(`not with the engine · ${SLUG}`);
   assert.deepStrictEqual(r.lines.slice(r.lines.indexOf('', i) + 1), [
     `waits for the session lane's next pull · ${SLUG}`,
-    '  2 items · the oldest: #5303, a screen path, 0 min ago',
+    '  2 items · the oldest: #5302, given back at Plan, 26 h ago',
     `  the session lane last claimed an item here 31 h ago: #9, from plugin 6.0.0, older than this engine's ${VERSION}`,
     "  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.",
   ]);
   assert.strictEqual(r.code, 0);
+});
+
+test('AC12 (status): a list that stopped at the cap ends the pull block with the same line, and a complete list does not', (t) => {
+  const w = twoWaiting(t);
+  plantSessionClaim(w);
+  const MORE = `  the list stopped at ${resolveValue('backlog-fetch-limit', undefined)} issues; later ones are not counted`;
+  const whole = pullBlockOf(ask(w).lines, SLUG);
+  assert.ok(!whole.includes(MORE));
+  const real = issuesModule.listOpenIssues;
+  issuesModule.listOpenIssues = (...a) => ({ ...real(...a), more: true });
+  t.after(() => { issuesModule.listOpenIssues = real; });
+  const cut = pullBlockOf(ask(w).lines, SLUG);
+  assert.deepStrictEqual(cut, [...whole, MORE]);
 });
 
 test('AC6.1 (status): the not-with-the-engine block ends with the summary line', (t) => {

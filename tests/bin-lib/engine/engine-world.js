@@ -215,9 +215,9 @@ function world(t, opts = {}) {
         if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
         if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
         if (w.claimsBranch === 'created' && !remoteSha('claims-registry')) sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
-        const blobSha = sha(); // the one counter advance a claim write always made; the commit's own sha is derived from it
-        w.blobs.set(m[1], { content, sha: blobSha });
-        w.claimCommits.push({ sha: `commit-${blobSha}`, blobSha, message: fields.message, date: new Date(w.now).toISOString(), path: m[1], content });
+        const writtenSha = sha(); // the one counter advance a claim write always made; the commit's own sha is derived from it
+        w.blobs.set(m[1], { content, sha: writtenSha });
+        w.claimCommits.push({ sha: `commit-${writtenSha}`, blobSha: writtenSha, message: fields.message, date: new Date(w.now).toISOString(), path: m[1], content });
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');
       }
