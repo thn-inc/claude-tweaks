@@ -451,3 +451,11 @@ test("the medium route's events section names the plan station's and build's ste
   const body = section(docText(), "The medium route's events").join('\n');
   for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
 });
+
+test('#7027: the Paths table has a closed-orders.json row naming its shape, its cap, its writer and engine status', () => {
+  const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`closed-orders.json`');
+  assert.ok(row, 'a Paths row for closed-orders.json');
+  const rest = row.slice(1).join(' | ');
+  for (const k of ['`{v: 1, orders}`', '`repo`', '`number`', '`parts`', '`closedAt`', 'at most 20', 'order-close.js', 'engine status']) assert.ok(rest.includes(k), k);
+  assert.strictEqual(require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).CLOSED_ORDERS_FILE, 'closed-orders.json');
+});
