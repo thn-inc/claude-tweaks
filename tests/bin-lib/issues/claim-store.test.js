@@ -181,10 +181,6 @@ test('classifyGhApiError: "HTTP 404" / "Not Found" text -> status 404, failure n
   assert.deepEqual(classifyGhApiError(new Error('gh: Not Found (HTTP 404)')), { failure: null, status: 404 });
 });
 
-test('classifyGhApiError: a deleted issue\'s "HTTP 410" -> status 410, failure null', () => {
-  assert.deepEqual(classifyGhApiError(new Error('gh: This issue was deleted (HTTP 410)')), { failure: null, status: 410 });
-});
-
 test('classifyGhApiError: "HTTP 422" status text -> write-conflict, status 422, failure null', () => {
   const e = { message: '', stderr: 'gh: HTTP 422: Unprocessable Entity (...)', stdout: '' };
   assert.deepEqual(classifyGhApiError(e), { failure: null, status: 422 });

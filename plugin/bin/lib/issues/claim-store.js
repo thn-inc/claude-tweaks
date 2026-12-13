@@ -187,17 +187,12 @@ function refusalText(error) {
 // the catch-all for any text no pattern here matches, an unrecognised 4xx
 // included) and `secondary-rate-limit` are transient — a later run may
 // succeed. `permission-denied`, `gh-absent` and every `failure: null` status
-// answer (404, 409, 410, 422) are answers a retry will not change.
-// A 410 is an answer (classifyGhApiError), but where a success is read as "no failure" it must not read as one: these sites keep
-// what a 410 meant before it was classified, a failure a later run may not repeat.
-const isGone = (r) => r.failure === null && r.status === 410;
-
+// answer (404, 409, 422) are answers a retry will not change.
 function classifyGhApiError(e) {
   if (e && e.code === 'ENOENT') return { failure: 'gh-absent', status: null };
   const text = ghErrorText(e);
   if (/secondary rate limit|abuse detection mechanism|Retry-After/i.test(text)) return { failure: 'secondary-rate-limit', status: 403 };
   if (/HTTP 404|Not Found/.test(text)) return { failure: null, status: 404 };
-  if (/HTTP 410\b/.test(text)) return { failure: null, status: 410 };
   if (/HTTP 422|Unprocessable|Validation failed/.test(text)) return { failure: null, status: 422 };
   if (/HTTP 409|Conflict|does not match/i.test(text)) return { failure: null, status: 409 };
   if (/API rate limit exceeded|X-RateLimit-Remaining:\s*0\b/i.test(text)) return { failure: 'network-failure', status: null };
@@ -259,7 +254,6 @@ function listClaimEntries(ghApi, repoSlug) {
     '-q', '{truncated: .truncated, entries: [.tree[] | select(.type == "blob" and (.path | startswith("claims/"))) | {name: (.path | split("/") | last), sha: .sha}]}',
   ], 'read the claims branch');
   if (r.failure) return { entries: [], failure: r.failure };
-  if (isGone(r)) return { entries: [], failure: 'network-failure' };
   let parsed;
   try {
     parsed = JSON.parse(r.stdout || '{}');
@@ -589,7 +583,6 @@ function writeClaimBlob(deps, repoSlug, issueNumber, {
     }
     return { ok: false, conflict: true, failure: null };
   }
-  if (isGone(r)) return { ok: false, failure: 'network-failure' };
   return { ok: r.failure === null, failure: r.failure, ...permissionErrorField(r) };
 }
 
@@ -606,7 +599,7 @@ function readClaimsBranch(ghApi, repoSlug) {
 function readBranchRaw(ghApi, repoSlug, branch) {
   const result = ghApi([`repos/${repoSlug}/branches/${branch}`, '-q', '.name'], 'read the claims branch');
   if (result.status === 404) return { exists: false, result };
-  if (result.failure || isGone(result)) return { exists: null, result };
+  if (result.failure) return { exists: null, result };
   return { exists: true, result };
 }
 
