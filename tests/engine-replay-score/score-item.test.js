@@ -110,11 +110,11 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights, wider } = {}) {
+async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights, wider, route, models = MODELS, issue = '# Fix a\nChange `src/a.js`.\n' } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
-  const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles, diff };
+  const item = { name: '42', issue, title: 'Fix a', base: base || fx.base, mergedFiles, diff };
   const r = await scoreItem({
-    item, root: fx.root, scratch: dir, proc, card, models: MODELS,
+    item, root: fx.root, scratch: dir, proc, card, models, route,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
     deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps }, weights, wider,
   });
@@ -1140,8 +1140,111 @@ test('a held item after a last-try ceiling reads held first', () => {
 
 test('STATIONS: the small route replays; a station not in the table is named', () => {
   assert.strictEqual(unreplayable(['schedule', 'build', 'test', 'review', 'merge', 'accept']), null);
-  assert.strictEqual(unreplayable(['schedule', 'plan', 'build']), 'plan');
+  assert.strictEqual(unreplayable(['schedule', 'plan', 'build']), null);
+  assert.strictEqual(unreplayable(['schedule', 'bake', 'build']), 'bake');
   assert.ok(Object.isFrozen(STATIONS));
+});
+
+// ---- the plan station on the medium route (#7021) ----
+
+const MEDIUM_MODELS = { ...MODELS, write: { model: 'opus', effort: 'high' } };
+const PLAN = { v: 1, tasks: [{ n: 1, title: 'Edit a', files: ['src/a.js'], doneWhen: [], tests: [], after: [], needs: [] }] };
+// A launcher in which a plan worker's try n ends as plan(n) over a stream whose reply is reply(n), and every other worker as the fake's.
+function planLauncher({ plan = () => ({}), reply = () => JSON.stringify(PLAN), ...rest } = {}) {
+  const inner = fakeLauncher(rest);
+  let plans = 0;
+  const fn = async (opts) => {
+    if (!opts.name.startsWith('plan-')) return inner(opts);
+    plans += 1;
+    fn.calls.push(opts);
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: reply(plans) })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...plan(plans) };
+  };
+  fn.calls = [];
+  fn.inner = inner;
+  return fn;
+}
+const builds = (l) => l.inner.calls.filter((c) => c.name.startsWith('build-'));
+const planPath = (scratch) => path.join(scratch, 'items', 'replay-42', 'plan.json');
+
+test('AC17: a medium item is planned first by a worker on the write model, and plan.json is written to the item folder; a small one is not', async () => {
+  const l = planLauncher();
+  const { r, scratch } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(planPath(scratch), 'utf8')), PLAN);
+  assert.strictEqual(l.calls.length, 1);
+  assert.strictEqual(l.calls[0].model, 'opus');
+  assert.strictEqual(l.calls[0].effort, 'high');
+  assert.ok(builds(l).length >= 1, 'Build ran after the plan');
+  assert.strictEqual(r.line.route, 'medium');
+  assert.strictEqual(r.line.planState, 'written');
+  assert.deepStrictEqual(r.line.tokens, { input: 10 * 3, output: 2 * 3, cacheWrite: 3 * 3, cacheRead: 4 * 3 }, 'the plan try, Build and Review each count');
+  const small = planLauncher();
+  const s = await score({ launcher: small });
+  assert.strictEqual(small.calls.length, 0);
+  assert.ok(!fs.existsSync(planPath(s.scratch)));
+  assert.ok(!('planState' in s.r.line));
+});
+
+test('AC16: a plan worker that ends at the ceiling ends the item there: pass false and no Build worker', async () => {
+  const l = planLauncher({ plan: () => ({ outcome: 'ceiling', reason: 'turns' }) });
+  const { r, scratch } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.planState, 'ceiling');
+  assert.strictEqual(r.line.ceilings, 1);
+  assert.strictEqual(l.calls.length, 1, 'a ceiling is final: no second plan try');
+  assert.strictEqual(builds(l).length, 0);
+  assert.strictEqual(l.inner.calls.length, 0, 'no later station ran');
+  assert.ok(!fs.existsSync(planPath(scratch)));
+  assert.deepStrictEqual(r.line.filesChanged, []);
+  assert.deepStrictEqual(r.line.tokens, TOKENS);
+});
+
+test('a plan reply that is not a plan uses a try, the next is fresh, and a valid one is written', async () => {
+  const l = planLauncher({ reply: (n) => (n === 1 ? 'not json' : JSON.stringify(PLAN)) });
+  const { r, scratch } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.line.planState, 'written');
+  assert.strictEqual(l.calls.length, 2);
+  assert.ok(fs.existsSync(planPath(scratch)));
+});
+
+test('two plan tries with no valid plan hold the item at the plan station: held, planState null, no Build', async () => {
+  const l = planLauncher({ reply: () => 'not json' });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(l.calls.length, 2);
+  assert.strictEqual(r.line.planState, null);
+  assert.strictEqual(r.line.pass, false);
+  assert.match(r.line.failed, /^held: no usable plan in 2 tries/);
+  assert.strictEqual(l.inner.calls.length, 0);
+});
+
+test('a plan visit too large to send is the checkpoint-only end: no worker, planState too-large, pass false', async () => {
+  const l = planLauncher();
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: `# Fix a\n${'x'.repeat(3000000)}\n` });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.planState, 'too-large');
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(l.calls.length, 0);
+  assert.strictEqual(l.inner.calls.length, 0);
+});
+
+test('a plan worker that dies, or is stopped, is a dead try, then a not-run', async () => {
+  const dies = planLauncher({ plan: () => ({ outcome: 'died', reason: 'exit' }) });
+  const a = await score({ launcher: dies, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(a.r.line.planState, null);
+  assert.strictEqual(dies.calls.length, 2);
+  const stopped = planLauncher({ plan: () => ({ outcome: 'interrupted', reason: 'engine-restart' }) });
+  const b = await score({ launcher: stopped, route: 'medium', models: MEDIUM_MODELS });
+  assert.match(b.r.notRun, /the Plan worker was stopped/);
+});
+
+test('passOf reads a plan end: any planState but written fails the item, after held', () => {
+  assert.deepStrictEqual(passOf({ ceilings: 0, testsLastTime: true, planState: 'written' }), { pass: true });
+  assert.deepStrictEqual(passOf({ ceilings: 0, testsLastTime: true, planState: 'too-large' }), { pass: false, failed: 'the plan station ended at too-large' });
+  assert.deepStrictEqual(passOf({ held: 'x', planState: 'ceiling' }), { pass: false, failed: 'held: x' });
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

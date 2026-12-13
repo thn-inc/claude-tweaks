@@ -26,9 +26,10 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
 const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
-const { parseProjectCard, routeWorkerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, routeWorkerSteps, workerSteps, BRIEFS_DIR, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
+const planMod = require('../../plugin/bin/lib/engine/plan');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
@@ -286,6 +287,51 @@ function silencesInARow(ends) {
   return k;
 }
 
+// The plan station as the engine runs it (run-item's planPhase; each end read by plan.js's planEnd, the one decision both
+// callers use, which run-item's judgePlan also calls): up to the step's `tries`. A reply that is not a plan, a dead worker or
+// a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card); a ceiling is final, never
+// another try; a fault or a stop is never tried again. The visit's size is checked before the first launch (the input is the
+// same on every try, so the engine's check at each try gives one answer): a visit too large to send starts nothing and ends
+// at `too-large`. A passed plan is scrubbed, then written to plan.json in the item's folder.
+// `ctx` carries the write tier's model and effort; `keyFiles` are the paths the issue names, read from `workDir`.
+// -> { planState: 'written' | 'ceiling' | 'too-large' | null, held, reason?, tokens }: `held` with `planState` null is no valid
+// plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.
+async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal }) {
+  const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
+  const doneWhen = planMod.doneWhenLines(issue);
+  const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${stepDef.brief}.md`), 'utf8');
+  let input;
+  try {
+    input = planMod.planInput({ proc, brief, issue, doneWhen, keyFiles: planMod.keyFileTexts(workDir, keyFiles), conventions });
+  } catch (err) { stop(`the Plan visit could not be built: ${firstLine(err)}`); }
+  const blocks = [];
+  const done = (extra) => ({ held: false, ...extra, tokens: sumTokens(...blocks) });
+  const { fits } = planMod.sizePlanVisit({ proc, parts: input.parts });
+  if (!fits) return done({ planState: 'too-large' });
+  const ends = [];
+  let why = null;
+  for (;;) {
+    const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
+    if (verdict.kind === 'fault') stop('the Plan worker printed nothing in two tries in a row');
+    if (verdict.kind !== 'next') return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries (${why})` });
+    const r = await step('Plan', () => planMod.runPlan({ ctx, try: ends.length + 1, input: input.text, doneWhen, signal }));
+    if (r.setupFault) stop(`the Plan step could not start: ${r.detail}`);
+    const end = planMod.planEnd(r);
+    if (end.early) {
+      if (end.early.fault !== undefined) stop(`the Plan step could not start: ${end.early.fault}`);
+      stop(`the Plan worker was stopped (${end.early.interrupted})`);
+    }
+    blocks.push(r.block);
+    if (end.ceiling) return done({ planState: 'ceiling' });
+    if (end.passed) {
+      await step('Plan', () => planMod.writePlan(itemDir, planMod.scrubPlan(end.plan, ctx.github.scrub)));
+      return done({ planState: 'written' });
+    }
+    why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
+    ends.push(end.entry);
+  }
+}
+
 async function score({ item, root, scratch, proc, card, models, route, deps, signal, weights = null, wider = false, scrub = (t) => String(t) }) {
   const n = item.name;
   const number = Number(n);
@@ -342,6 +388,37 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     account: 'replay', model: models.implement.model, effort: models.implement.effort, github, projectCard,
     launchWorker: deps.launchWorker, now: deps.now, wider: wider === true, // run-item passes `wider: admitted.wider === true`
   };
+  // points: each station's tokens under its model's family (summed when the same); pairs are [blocks, model]
+  const pointsOver = (pairs) => {
+    if (!weights) return null;
+    const tokensByKey = {};
+    for (const [blocks, m] of pairs) {
+      const key = familyOf(m) || m;
+      const t = sumTokens(...blocks);
+      const into = tokensByKey[key] || (tokensByKey[key] = Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])));
+      for (const k of TOKEN_KINDS) into[k] += t[k];
+    }
+    return pointsOf(tokensByKey, weights);
+  };
+
+  // 4a. the plan station, on the medium route only (run-item's planPhase, before Build): the planner's ctx takes its model and
+  // effort from the write tier as Build's takes its from implement. Anything but a written plan ends the item here, with
+  // nothing tested or reviewed: a plan that did not come is a measurement, and its line is the item's.
+  let planned = null;
+  const planBlocks = () => (planned ? [{ tokens: planned.tokens }] : []);
+  if (route === 'medium') {
+    if (!models.write) stop('the models hold no write tier for the medium route');
+    planned = await planTries({
+      ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
+      keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention, proc, signal,
+    });
+    if (planned.planState !== 'written') {
+      const line = { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: planned.tokens, findings: null, ...(planned.held ? { held: planned.reason } : {}) };
+      const judged = { ceilings: planned.planState === 'ceiling' ? 1 : 0, trips: 0, testsLastTime: false, planState: planned.planState };
+      const { pass, failed } = passOf({ ...line, ...judged });
+      return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests: 'not laid over: the plan station ended the item', points: pointsOver([[planBlocks(), models.write.model]]) };
+    }
+  }
   // 4-7. Build and its checks, a local commit of the tree it left, the affected tests on it, and Review of the diff, visit
   // by visit, with the trips back in the engine's order and on its one counter: run-item's testPhase sends failing tests
   // back with their output (`failing-output`), and routePhase an open finding after Review (`finding`, findingMaterial),
@@ -476,18 +553,11 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // 8. the line, then the harness's verdict on it
   const line = {
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
-    tokens: sumTokens(...buildBlocks, ...reviewBlocks), findings: doc, ...(held ? { held } : {}),
+    tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks()), findings: doc, ...(held ? { held } : {}),
   };
-  const judged = { ceilings, trips, testsLastTime };
-  // points: Build's tokens under the implement model's family, Review's under the read model's (summed when the same)
-  const tokensByKey = {};
-  for (const [blocks, m] of [[buildBlocks, models.implement.model], [reviewBlocks, models.read.model]]) {
-    const key = familyOf(m) || m;
-    const t = sumTokens(...blocks);
-    const into = tokensByKey[key] || (tokensByKey[key] = Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])));
-    for (const k of TOKEN_KINDS) into[k] += t[k];
-  }
-  const points = weights ? pointsOf(tokensByKey, weights) : null;
+  const judged = { ceilings, trips, testsLastTime, ...(planned ? { planState: planned.planState } : {}) };
+  // points: Build's tokens under the implement model's family, Review's under the read model's, the plan's under the write model's
+  const points = pointsOver([[buildBlocks, models.implement.model], [reviewBlocks, models.read.model], ...(planned ? [[planBlocks(), models.write.model]] : [])]);
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   const mergedTests = final === null ? 'not laid over: Build left no change'
     : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
@@ -515,13 +585,15 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
   }
 }
 
-// The harness's pass rule, one closed rule over the printed line: the first failing condition of five, in this order, is
+// The harness's pass rule, one closed rule over the printed line: the first failing condition of five (a plan station that wrote no plan, on the medium route, is named after `held`), in this order, is
 // named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
 // `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
 // one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).
 function passOf(line) {
   if (line.held) return { pass: false, failed: `held: ${line.held}` };
+  // a plan station that did not write a plan (medium route only; a small line has no planState)
+  if (line.planState !== undefined && line.planState !== 'written') return { pass: false, failed: `the plan station ended at ${line.planState}` };
   if (line.givenBack) return { pass: false, failed: 'given back' };
   if (line.ceilings > 0) return { pass: false, failed: 'a visit ended at the ceiling' };
   if (line.testsLastTime !== true) return { pass: false, failed: 'the Test step failed' };
@@ -532,7 +604,7 @@ function passOf(line) {
 // The stations of a route the harness replays. Only the keys are read (unreplayable); each value only names, for the
 // reader, the harness step that takes the station ('end': nothing to replay, the harness stops there), and nothing
 // dispatches on them. A route with a station not named here is refused by the CLI, not scored half.
-const STATIONS = Object.freeze({ schedule: 'setup', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' });
+const STATIONS = Object.freeze({ schedule: 'setup', plan: 'plan', build: 'build', test: 'test', review: 'review', merge: 'end', accept: 'end' });
 
 // The first station of `stations` that the harness cannot replay, or null.
 function unreplayable(stations) {

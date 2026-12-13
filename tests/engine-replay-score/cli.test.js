@@ -436,9 +436,26 @@ function withRoutes(root, routes) {
 
 test('a route naming a station the harness cannot replay is exit 2', async () => {
   const s = setup();
-  withRoutes(s.root, { medium: ['schedule', 'plan', 'build', 'test', 'review', 'merge', 'accept'] });
+  withRoutes(s.root, { medium: ['schedule', 'bake', 'build', 'test', 'review', 'merge', 'accept'] });
   assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
-  assert.deepEqual(s.err, ['the harness cannot replay the station plan of the route medium yet']);
+  assert.deepEqual(s.err, ['the harness cannot replay the station bake of the route medium yet']);
+});
+
+test('AC17: --route medium is not refused at the plan station, and scoreItem gets the models of the medium route, write among them', async () => {
+  const seen = [];
+  const s = setup({ scoreItem: async ({ item, models, route }) => { seen.push({ models, route }); return { line: lineOf(item.name) }; } });
+  assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 0);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].route, 'medium');
+  assert.ok(Object.hasOwn(seen[0].models, 'write'));
+  assert.equal(typeof seen[0].models.write.model, 'string');
+});
+
+test('a small run hands scoreItem models without a write tier', async () => {
+  const seen = [];
+  const s = setup({ scoreItem: async ({ item, models }) => { seen.push(models); return { line: lineOf(item.name) }; } });
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+  assert.ok(!Object.hasOwn(seen[0], 'write'));
 });
 
 test('AC11.2: --route small --items medium scores only the medium folders', async () => {
