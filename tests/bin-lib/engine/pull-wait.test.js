@@ -142,3 +142,10 @@ test('AC9 (plan review decision 2): the summary with a claims failure keeps the 
   assert.ok(s.endsWith(' · the last session claim here could not be read'));
   assert.ok(s.includes('3 · the oldest #5302, 26 h'));
 });
+
+test('the oldest item has no since: the block line and the summary carry no age', () => {
+  const undated = [{ number: 5400, reason: 'screen-path', since: null }];
+  assert.equal(pw.blockLines(args({ items: undated }))[1], '  1 item · the oldest: #5400, ' + pw.reasonText(undated[0]));
+  assert.ok(!pw.blockLines(args({ items: undated }))[1].includes(' ago'));
+  assert.equal(pw.summaryLine({ items: undated, last: null, now: NOW }), `${pw.LEAD}1 · the oldest #5400 · no session claim here in the last 7 days`);
+});

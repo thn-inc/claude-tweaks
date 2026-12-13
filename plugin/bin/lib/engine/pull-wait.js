@@ -64,6 +64,9 @@ function reasonText(item) {
   return REASON_WORDS[item.reason];
 }
 
+// Every claim in the window is read and the newest by claimedAt is taken, rather than stopping at the newest commit: commit order
+// and claimedAt order can disagree (clock skew, a retried commit), an unparseable claimedAt is deliberately unranked, and the
+// read cost (one per claim in the window) is documented in docs/engine-setup.md.
 function lastSessionClaim(github, slug, { now }) {
   const nowMs = msOf(now);
   const claims = sessionClaims(github, slug, { since: new Date(nowMs - WINDOW_MS).toISOString() });
