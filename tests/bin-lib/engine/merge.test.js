@@ -22,6 +22,7 @@ const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', '
 
 const { GH_CAP, bounded, go, edit, FINDINGS, RUN, JOB, PR, opens, kinds, last } = require('./merge-harness');
 const { trunkCommit } = require('./run-item-harness');
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
 
 const merges = (w) => w.writes.filter((x) => x.method === 'PUT' && /\/pulls\/\d+\/merge$/.test(x.path));
 const questions = (w) => w.comments.filter((c) => c.body.includes('<!-- engine-question'));
@@ -935,9 +936,14 @@ async function mergedThenRedCi(t, { oldVerdict, mergedVerdict }) {
 
 test('AC2.1: after a merge answer and a trip back, a failed Test against the merged base cached red waits', async (t) => {
   const { w, trunk } = await mergedThenRedCi(t, { oldVerdict: 'passed', mergedVerdict: 'failed' });
+  w.baseQueue.push({ result: { outcome: 'failed', output: 'not ok 1 - x\n' } }); // the fresh run of the cached red, in the repository's own copy
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup'], JSON.stringify(r));
-  assert.deepStrictEqual([w.cp().baseRed && w.cp().baseRed.base, w.baseRuns.length], [trunk, 0]);
+  // a cached red is run fresh in the repository's own copy (#7000): it fails, and the state is the repository's
+  assert.deepStrictEqual([w.cp().baseRed && w.cp().baseRed.base, w.baseRuns.length], [trunk, 1]);
+  assert.strictEqual(r.text, `waits for the failing base of ${SLUG}: see engine status`);
+  const failing = baseState.failingOf(w.dir, SLUG);
+  assert.ok(failing && failing.base === trunk, JSON.stringify(failing));
   assert.deepStrictEqual(kinds(w, 'sent-back').map((e) => e.reason), ['ci-red']);
 });
 

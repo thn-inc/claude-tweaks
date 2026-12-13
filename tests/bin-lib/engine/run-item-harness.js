@@ -39,6 +39,8 @@ async function redBaseWait(t) {
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   assert.ok(w.cp().baseRed);
+  // the repository's failing state, which the Test step starts (#7000), holds no step while it stands: its end by a pass is the engine's retry, so these tests, which are about the item's own Test, start after it
+  require(path.join(LIB, 'engine', 'base-state')).clearFailing(w.dir, SLUG);
   return w;
 }
 

@@ -212,7 +212,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json', '`liveness`',
     'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
-    'base-tests.json', 'base-test.out', 'settings-taken.json',
+    'base-tests.json', 'base-test.out', 'settings-taken.json', 'bases.json', 'bases/{owner}-{name}/work/',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
