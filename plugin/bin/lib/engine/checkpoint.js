@@ -17,6 +17,7 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
+// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
@@ -94,6 +95,9 @@ const ADDITIVE = Object.freeze({
   lastAnswer: [orNull((v) => Number.isInteger(v) && v >= 1), 'an integer of 1 or more or null'],
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
+  planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
+  planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
+  planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
@@ -284,10 +288,11 @@ const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => i
 // (run-item.js), by Merge (merge.js phaseOfMerge) and by `engine status`. A routed Review pass (`reviewed`) leads to
 // Merge's `open` (#6386), each Merge step to the next, and the last, clean-up, to `accept` (the acceptance part's).
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
+  const { CLAIM, WORKSPACE, PLAN_WRITE, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
-  if (is(WORKSPACE)) return 'implement';
+  if (is(WORKSPACE)) return cp.route === 'medium' ? 'plan' : 'implement'; // #7021: the medium route plans first
+  if (is(PLAN_WRITE)) return cp.planState ? 'plan-check' : 'plan';
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
   if (is(COMMIT)) return 'test';
   if (is(AFFECTED)) return 'review';

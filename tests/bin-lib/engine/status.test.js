@@ -1831,3 +1831,11 @@ test('status prints the block and writes nothing', (t) => {
   ask(w);
   assert.deepStrictEqual(snapshot(w.dir), before);
 });
+
+test('#7021: a medium item at the workspace shows plan · write as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', last: { ...cp.last, station: 'schedule', step: 'workspace', try: 0 } }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
+});

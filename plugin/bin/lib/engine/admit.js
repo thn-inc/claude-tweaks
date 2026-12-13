@@ -96,9 +96,9 @@ function readPolicy(github, slug, already) {
   return { policy: read.file === null ? {} : parsePolicyModelConfig(read.file.text) };
 }
 
-function modelsFor(proc, policy) {
+function modelsFor(proc, policy, route = 'small') {
   const out = {};
-  for (const step of routeWorkerSteps(proc, ROUTE).values()) {
+  for (const step of routeWorkerSteps(proc, route).values()) {
     const r = resolve(step.tier, { policy: policy || {} });
     out[step.step] = r.effort ? `${r.model}/${r.effort}` : r.model;
   }

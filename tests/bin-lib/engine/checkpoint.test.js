@@ -519,3 +519,27 @@ test('#6956: draftOwed gives the patch and the event part of a sent draft\'s out
   for (const none of [{ draftSent: null }, {}, null]) assert.deepStrictEqual(cp.draftOwed(none, 'merged'), { patch: {}, event: {} }, JSON.stringify(none));
   assert.throws(() => cp.draftOwed({ draftSent: true }, 'kept'), /kept is not a draft outcome/);
 });
+
+test('#7021: phaseOf sends a medium item to the plan station after the workspace, a small one to implement', () => {
+  const at = (route, last, extra = {}) => ({ ...EXAMPLE, route, last, ...extra });
+  const ws = { station: 'schedule', step: 'workspace', try: 0 };
+  assert.strictEqual(cp.phaseOf(at('medium', ws)), 'plan');
+  assert.strictEqual(cp.phaseOf(at('small', ws)), 'implement');
+  const pw = { station: 'plan', step: 'write', try: 1 };
+  assert.strictEqual(cp.phaseOf(at('medium', pw)), 'plan');
+  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'written' })), 'plan-check');
+  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'ceiling' })), 'plan-check');
+  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'too-large' })), 'plan-check');
+});
+
+test('#7021: planState, planInput and planSize are checked when present', () => {
+  const { i } = item();
+  const bad = (patch, re) => assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, patch), NOW), re);
+  bad({ planState: 'bogus' }, /planState/);
+  bad({ planInput: 'abc' }, /planInput/);
+  bad({ planSize: { tokens: -1, may: 0, parts: [] } }, /planSize/);
+  bad({ planSize: { tokens: 1, may: 0, parts: [{ kind: 'x', tokens: 1.5 }] } }, /planSize/);
+  const ok = { planState: 'written', planInput: 'a'.repeat(64), planSize: { tokens: 10, may: 20, parts: [{ kind: 'brief', tokens: 4 }, { kind: 'file', name: 'a.js', tokens: 6 }] } };
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, ok), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).planState, 'written');
+});

@@ -269,7 +269,7 @@ async function processChanged(s, cp, where) {
   try {
     const got = s.ctx.policy === undefined ? admitMod.readPolicy(s.github, s.slug) : { policy: s.ctx.policy };
     if (got.bad) return waitSetup(s, got.bad, where);
-    models = admitMod.modelsFor(s.proc, got.policy);
+    models = admitMod.modelsFor(s.proc, got.policy, cp.route || 'small');
   } catch (err) {
     if (err && err.name === 'NoCredentialError') throw err;
     return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, where);
