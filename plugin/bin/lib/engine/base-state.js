@@ -233,7 +233,7 @@ async function runBaseAt(ctx, { repo, commit, card }) {
   }
   if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };
   if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
-  const lines = baseTest.failingLines(run.output, Infinity, scrub);
+  const lines = baseTest.failingLinesWithText(run.output, Infinity, scrub);
   return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], installTail: [], detail: null, endedAt };
 }
 

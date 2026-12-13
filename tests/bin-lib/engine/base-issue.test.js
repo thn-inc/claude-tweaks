@@ -14,7 +14,16 @@ const { shapeGate } = require(path.join(__dirname, '..', '..', '..', 'plugin', '
 
 const BASE = 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f';
 const LAST = 'f3c2d10aa1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
-const FIRST = 'not ok 1 - tests/bin-lib/run-liveness.test.js › a live pid reads as live        ps: operation not permitted';
+// What the producer stores for a real TAP failure: the name, then the first line of its error from the diagnostic block
+const FIRST = require(path.join(engine, 'base-test')).failingLinesWithText([
+  'not ok 1 - tests/bin-lib/run-liveness.test.js › a live pid reads as live',
+  '  ---',
+  '  duration_ms: 0.368583',
+  "  failureType: 'testCodeFailure'",
+  "  error: 'ps: operation not permitted'",
+  "  code: 'ERR_TEST_FAILURE'",
+  '  ...',
+].join('\n'))[0];
 const tests = (n) => [FIRST, ...Array.from({ length: n - 1 }, (_, i) => 'not ok ' + (i + 2) + ' - tests/bin-lib/ps-tree.test.js › case ' + i)];
 const pulls = { numbers: [6930, 6933, 6941, 6944], more: 0, count: 4 };
 const THEN = { at: '2026-12-14T08:00:00.000Z', git: '2.47.1', system: '27.2', node: '22.1.0' };

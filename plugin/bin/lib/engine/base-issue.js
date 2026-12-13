@@ -18,7 +18,7 @@ const period = require('./period');
 const { collapse, codeSpan } = require('./files');
 const lock = require('./lock');
 const { LABELS } = require('../issues/record-vocabulary');
-const { testIdOf, verdictKey, failingCount, factLines } = require('./base-verdict');
+const { FAILURE_SEP, testIdOf, failureTextOf, verdictKey, failingCount, factLines } = require('./base-verdict');
 
 const BODY_LIMIT = 65536;
 const LIST_MAX = 10;
@@ -65,14 +65,13 @@ const publish = (line, scrub) => redactOrWithhold(scrub(String(line))).text;
 function listLines(failing, scrub = identity, { lineMax = Infinity } = {}) {
   const cut = (text) => (text.length > lineMax ? text.slice(0, Math.max(lineMax - 3, 0)) + '...' : text);
   if (isInstall(failing)) return (failing.installTail || []).slice(-TAIL_MAX).map((l) => cut(publish(l, scrub)));
-  const seen = new Set();
-  const lines = [];
+  // each id once, with the first message line any of its lines carries (the spec reporter names a failure twice, once bare)
+  const texts = new Map();
   for (const raw of failing.tests || []) {
     const id = testIdOf(raw);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    lines.push(id);
+    if (!texts.get(id)) texts.set(id, failureTextOf(raw));
   }
+  const lines = [...texts].map(([id, text]) => (text ? id + FAILURE_SEP + text : id));
   const shown = lines.slice(0, LIST_MAX).map((l) => cut(publish(l, scrub)));
   if (lines.length > LIST_MAX) shown.push('... ' + (lines.length - LIST_MAX) + ' more');
   return shown;

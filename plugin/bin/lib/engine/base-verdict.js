@@ -3,11 +3,24 @@
 // failing tests and the machine's facts that differ. Pure, and a leaf: base-state.js and base-issue.js both require it, and it
 // requires neither, so the two need no lazy require to reach it.
 
+// What separates a stored failing line's test from its failure's first message line (base-test.js's failingLinesWithText):
+// eight spaces, which a collapsed line never holds otherwise, so the id is everything before it.
+const FAILURE_SEP = ' '.repeat(8);
+
 // A failing line up to its failure text: the file and the test name, without the runner's marker, duration or directive.
+// Cut at FAILURE_SEP first, so the verdict key never changes with a failure's message.
 function testIdOf(line) {
-  return String(line).trim()
+  const text = String(line).trim();
+  const sep = text.indexOf(FAILURE_SEP);
+  return (sep < 0 ? text : text.slice(0, sep)).trim()
     .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
     .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
+}
+// The failure's first message line a stored failing line carries after FAILURE_SEP, or '' for a bare line.
+function failureTextOf(line) {
+  const text = String(line).trim();
+  const sep = text.indexOf(FAILURE_SEP);
+  return sep < 0 ? '' : text.slice(sep + FAILURE_SEP.length).trim();
 }
 const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
 const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
@@ -30,4 +43,4 @@ function factLines(then, now) {
   return parts;
 }
 
-module.exports = { testIdOf, idSet, verdictKey, splitVerdictKey, failingCount, factLines };
+module.exports = { FAILURE_SEP, testIdOf, failureTextOf, idSet, verdictKey, splitVerdictKey, failingCount, factLines };
