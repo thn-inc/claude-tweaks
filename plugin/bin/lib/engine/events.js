@@ -144,6 +144,13 @@ function settle(dir, waits, scope, { now, account, validate }) {
 
 function startWait({ dir, scope, event, now, account, validate = validateEvent, record = {} }) {
   const waits = readWaiting(dir);
+  // A record holding `ending` is a wait whose end was cut short: finish it (the key check makes the append safe) so a
+  // new wait of the same reason and cause is not mistaken for it and left without its waiting event.
+  if (waits[scope] && waits[scope].ending) {
+    appendEvent({ dir, event: waits[scope].ending, now, account, validate });
+    delete waits[scope];
+    files.writeJsonAtomic(waitingFile(dir), waits);
+  }
   const rec = waits[scope];
   if (rec && rec.event.reason === event.reason && rec.event.cause === event.cause) {
     Object.assign(rec, record);
@@ -163,11 +170,24 @@ function startWait({ dir, scope, event, now, account, validate = validateEvent, 
   return { written, healed };
 }
 
-// Ends a wait; one recorded but not yet appended is appended first, so its event is never lost.
-function endWait({ dir, scope, now, account, validate = validateEvent }) {
+// Ends a wait; one recorded but not yet appended is appended first, so its event is never lost. With `event`, the wait's
+// end is also an event: completed once and stored on the record as `ending` (one write), appended by key, and only then
+// is the scope removed, so a kill in between replays the same stored event (same key) once on the next endWait.
+function endWait({ dir, scope, now, account, validate = validateEvent, event }) {
   const waits = readWaiting(dir);
   if (!waits[scope]) return false;
   settle(dir, waits, scope, { now, account, validate });
+  // A stored `ending` wins: a new `event` is ignored when one is stored, so the replay keeps its key.
+  if (event || waits[scope].ending) {
+    if (!waits[scope].ending) {
+      const full = completeEvent({ event, now, account });
+      const verdict = validate(full);
+      if (!verdict.ok) throw invalid(full, verdict.errors);
+      waits[scope].ending = full;
+      files.writeJsonAtomic(waitingFile(dir), waits);
+    }
+    appendEvent({ dir, event: waits[scope].ending, now, account, validate });
+  }
   delete waits[scope];
   files.writeJsonAtomic(waitingFile(dir), waits);
   return true;

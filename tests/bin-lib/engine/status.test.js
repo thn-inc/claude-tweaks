@@ -1367,3 +1367,80 @@ test('AC12: anything else thrown (a TypeError) is rethrown, never printed as cou
   paths_add(w);
   assert.throws(() => ask(w, { github: readsThrow(w, () => new TypeError('a defect')) }), TypeError);
 });
+
+// ---- the failing-base block (#7000) ----
+const bases = require(path.join(LIB, 'engine', 'base-state'));
+const BASE_A = 'a0f99e60123456789abcdef0123456789abcdef0';
+const BASE_F = 'f3c2d100123456789abcdef0123456789abcdef0';
+const BASE_TESTS = Array.from({ length: 11 }, (_, i) => `not ok ${i + 1} - tests/x${i}.test.js`);
+const failingEntry = (extra) => ({ since: '2026-12-14T09:00:00.000Z', base: BASE_A, changed: 'main', failure: 'tests', lastPassed: BASE_F, tests: BASE_TESTS,
+  machineThen: null, machineNow: null, mainTestedAt: null, mainHead: BASE_A, triedAt: null, lastPassedRun: null, rejudge: false, ...extra });
+function failingBase(w, failing, repo = SLUG) {
+  fs.writeFileSync(path.join(w.dir, 'bases.json'), JSON.stringify({ v: 1, repos: { [repo]: { lastPass: null, failing } } }));
+  bases.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' });
+}
+const baseItem = (w, number, patch = {}) => {
+  const example = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
+  const folder = checkpoint.itemDir(w.dir, SLUG.split('/')[1], number);
+  fs.mkdirSync(folder, { recursive: true });
+  checkpoint.writeCheckpoint(folder, { ...example, item: `${SLUG}#${number}`, ending: null, ...patch }, () => new Date(w.now));
+};
+
+test('AC9.2: a failing state where main changed prints exactly the walk 4b lines, and no setup line for its wait', (t) => {
+  const w = world(t);
+  failingBase(w, failingEntry());
+  assert.ok(JSON.parse(readText(path.join(w.dir, 'waiting.json')))[`base:${SLUG}`], 'the wait is open');
+  const { floor } = quietFloor(w);
+  assert.deepStrictEqual(floor, [
+    `setup · ${SLUG}: main at a0f99e6 fails 11 tests on this machine`,
+    '  the last base that passed here, f3c2d10, still passes: main changed',
+    '  the engine starts no visit in this repository · 0 items keep their place, with no question',
+    '  it tests main again after every merge, and every hour',
+  ]);
+});
+
+test('AC10.6: a failing state where the machine changed prints the machine block', (t) => {
+  const w = world(t);
+  const then = { git: '2.47.1', system: '27.2', node: '22.1.0', at: '2026-12-14T09:00:00.000Z' };
+  failingBase(w, failingEntry({ changed: 'machine', lastPassedRun: { tests: 11, same: true }, machineThen: then, machineNow: { git: '2.48.0', system: '27.3', node: '22.1.0' } }));
+  assert.deepStrictEqual(quietFloor(w).floor, [
+    `setup · ${SLUG}: main at a0f99e6 fails 11 tests on this machine`,
+    '  the last base that passed here, f3c2d10, fails the same 11 now: this machine changed, not main',
+    '  differs from the last pass, on 2026-12-14: git 2.47.1 → 2.48.0 · the system 27.2 → 27.3',
+    '  the engine starts no visit in this repository until a base passes here · it tries again every hour',
+  ]);
+});
+
+test('AC11.2: a failing install gives the install first line', (t) => {
+  const w = world(t);
+  failingBase(w, failingEntry({ failure: 'install', tests: [] }));
+  assert.strictEqual(quietFloor(w).floor[0], `setup · ${SLUG}: main at a0f99e6 fails its install step on this machine`);
+});
+
+test('AC12.2: the count is the items held in that repository, not ended or removed ones', (t) => {
+  const w = world(t);
+  baseItem(w, 1);
+  baseItem(w, 2, { held: { reason: 'question', text: '' } });
+  baseItem(w, 3, { ending: { reason: 'merged', commented: true } });
+  failingBase(w, failingEntry());
+  assert.strictEqual(bases.itemsHeld(w.dir, SLUG), 2);
+  assert.ok(quietFloor(w).floor.includes('  the engine starts no visit in this repository · 2 items keep their place, with no question'));
+});
+
+test('each failing repository prints its block, sorted by repository; the block is a floor line, not "setup: complete"', (t) => {
+  const w = world(t);
+  fs.writeFileSync(path.join(w.dir, 'bases.json'), JSON.stringify({ v: 1, repos: { 'zed/z': { lastPass: null, failing: failingEntry() }, 'acme/a': { lastPass: null, failing: failingEntry({ failure: 'install', tests: [] }) }, 'ok/ok': { lastPass: null, failing: null } } }));
+  const { floor } = quietFloor(w);
+  const heads = floor.filter((l) => l.startsWith('setup · '));
+  assert.deepStrictEqual(heads, ['setup · acme/a: main at a0f99e6 fails its install step on this machine', 'setup · zed/z: main at a0f99e6 fails 11 tests on this machine']);
+  assert.ok(!floor.includes('setup: complete'));
+});
+
+test('status prints the block and writes nothing', (t) => {
+  const w = world(t);
+  failingBase(w, failingEntry());
+  quiet(w);
+  const before = snapshot(w.dir);
+  ask(w);
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});
