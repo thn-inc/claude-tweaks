@@ -1795,10 +1795,8 @@ test('#6956 AC15.2: a hand merge with no draft owed writes no draftOutcome', asy
 // ---- the look right after the land (#7027) ----
 
 const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
-// Item #7 becomes a part of order #7000 (or, with order: false, keeps an admit plan that names none); its closing pull request
-// reads as merged once the world's pull request is.
-function partOf(w, { order = true } = {}) {
-  if (!order) return;
+// Item #7 becomes a part of order #7000; its closing pull request reads as merged once the world's pull request is.
+function partOf(w) {
   checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), order: { number: 7000, title: 'The order', body: '' } });
   w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', labels: [], subIssues: 1 }));
   const part = w.issues.get(7);
@@ -1831,7 +1829,7 @@ test('#7027 AC9.1: right after the land, with the setting line absent, no call i
 });
 test('#7027: an item whose admit plan names no order makes no order call after the land', async (t) => {
   const w = await opened(t);
-  partOf(w, { order: false });
+  // the admit plan names no order
   w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', labels: [], subIssues: 1 }));
   w.files.set('.claude-tweaks/policy.yml', { text: WIDER, sha7: 'bbbbbbb' });
   ciRun(w);

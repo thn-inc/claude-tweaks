@@ -1840,7 +1840,7 @@ test('AC10.1: engine status prints the orders the engine closed as walk 2 draws 
   const at = r.lines.indexOf('orders the engine closed');
   assert.ok(at > 0, r.lines.join('\n'));
   assert.deepStrictEqual(r.lines.slice(at - 1, at + 2), ['', 'orders the engine closed', '  thn-inc/claude-tweaks #6980   5 of 5 parts merged · closed 2026-12-15']);
-  assert.strictEqual(r.lines.indexOf('working') < at, true, 'after working');
+  assert.ok(r.lines.indexOf('working') < at, 'after working');
 });
 
 test('#7027: the orders section comes right after the waits section', (t) => {
