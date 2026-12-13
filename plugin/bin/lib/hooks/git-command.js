@@ -3671,6 +3671,7 @@ function redirectRawTargets(t, quoting) {
         else if (t[i].endsWith(tail)) rawTarget = tail;
         if (rawTarget === tail) targetKinds = kinds.slice(opEnd);
         let split = false;
+        let takeNext = false;
         // #4211: a chained redirect (`a>b>c`, `2>/dev/null>x`) is one token; bash writes every
         // target. Only a bare `>` splits (a quoted one is file text), and only before a bare `)`,
         // which ends the word. The first piece stays the target below; each later one is its own.
@@ -3718,6 +3719,8 @@ function redirectRawTargets(t, quoting) {
                 if (w[0] === '&' && bareFirst && s === from + 1) {
                   const rest = w.slice(1);
                   if (rest !== '' && !isFdDupTarget(rest)) later.push(rest);
+                  // `x>ok>& file`: the token ends in `>&`, the word is the next token (f7).
+                  else if (rest === '' && end === tail.length && w === sub.slice(map(s), map(end))) takeNext = true;
                 } else if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
               }
               from = end;
@@ -3740,6 +3743,21 @@ function redirectRawTargets(t, quoting) {
         bareParen = raw[opEnd] === '(' && kinds[opEnd] === 'b';
         // #4248: a bare reference inside the glued target is an ambiguous redirect.
         if (!split) ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
+        if (takeNext && t[i + 1] !== undefined) {
+          const first = rawTarget;
+          const firstAmbig = ambig;
+          i += 1; // the word of `>&` is the next token: consume it so it is not re-scanned
+          const nk = kindsAt(i);
+          const nAmbig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
+          let nw = wordBeforeCloser(t[i], nk);
+          if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+          const nParen = nk ? nk[0] === 'b' : false;
+          if (nw !== '' && nAmbig === null || nAmbig === 1 && nw !== '') {
+            if (!isFdDupTarget(nw) && !(nw[0] === '(' && nParen)) later.push(nw);
+          }
+          rawTarget = first;
+          ambig = firstAmbig;
+        }
       }
     }
     if (rawTarget === null) continue;

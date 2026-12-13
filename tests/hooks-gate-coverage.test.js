@@ -4555,4 +4555,8 @@ test('#4211: a later >&file piece resolves like the first one; a later fd dup do
   assert.deepStrictEqual(fileWriteTargets('echo x>ok>&2', '/r'), w('ok'));
   assert.deepStrictEqual(fileWriteTargets('echo x>ok>&-', '/r'), w('ok'));
   assert.deepStrictEqual(fileWriteTargets('echo x>ok>>&f', '/r'), w('ok'));
+  // f7: the spaced form takes the word from the next token, as the first target does.
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& /main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>& /main/leak>ok', '/r'), w('/main/leak', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& 2', '/r'), w('ok'));
 });
