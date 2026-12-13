@@ -213,6 +213,30 @@ test('AC5.1: a parent the maintainer reopened after the engine\'s marker is neit
   assert.equal(w.issues[7000].state, 'OPEN');
 });
 
+test('a marker comment with no time reads every reopen as later: no comment, no close', (t) => {
+  const { created_at: _c, updated_at: _u, ...untimed } = markerComment(ENGINE, 'Bot');
+  const w = fakeWorld({ issues: fiveMerged(), comments: [untimed], events: closedThenReopened() });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'reopened' });
+  assert.deepEqual(w.writes, []);
+});
+
+test('a reopen whose time does not parse reads as later than the marker: no comment, no close', (t) => {
+  const events = [{ number: 7000, id: 2, event: 'reopened', actor: { login: 'maintainer', type: 'User' }, created_at: 'not a time' }];
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment(ENGINE, 'Bot')], events });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'reopened' });
+  assert.deepEqual(w.writes, []);
+});
+
+test('closed-orders.json with one malformed row reads as none, and recordClosed replaces it with only the new row', (t) => {
+  const dir = tmpDir(t);
+  const good = { repo: SLUG, number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' };
+  fs.writeFileSync(path.join(dir, orderClose.CLOSED_ORDERS_FILE), JSON.stringify({ v: 1, orders: [good, { ...good, number: 'x' }] }));
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  const fresh = { repo: SLUG, number: 7000, parts: 2, closedAt: '2026-12-16T10:00:00.000Z' };
+  orderClose.recordClosed(dir, fresh);
+  assert.deepEqual(orderClose.readClosedOrders(dir), [fresh]);
+});
+
 test('AC5.2: the marker in a comment by another login does not count: the engine posts its own comment and closes', (t) => {
   const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment('someone', 'User')], events: closedThenReopened() });
   assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });

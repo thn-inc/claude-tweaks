@@ -70,7 +70,7 @@ function closeOrder({ github, slug, parent, dir, now, say = () => {} }) {
   try {
     const isMine = pulls.engineMatcher(github, slug);
     const mine = pulls.comments(github, slug, parent)
-      .filter((c) => isMine(c.login) && String(c.body).split(/\r?\n/).some((l) => l.trim() === marker)).pop();
+      .filter((c) => c.login && isMine(c.login) && String(c.body).split(/\r?\n/).some((l) => l.trim() === marker)).pop();
     if (mine) {
       // a marker comment with no time, or a reopen with none, reads as a reopen after the marker (the side that does not close)
       const at = mine.createdAt === null ? NaN : Date.parse(mine.createdAt);
@@ -106,7 +106,7 @@ function closeOrder({ github, slug, parent, dir, now, say = () => {} }) {
 
 // The orders the engine closed, from closed-orders.json ({ v: 1, orders: [{ repo, number, parts, closedAt }] }), in file
 // order. A missing file, a directory or a link in its place, text that is not JSON, another version, or any row that is not a
-// slug, a positive number and part count and an ISO time reads as none.
+// slug, a positive number and part count and an ISO time reads as none: one malformed row makes the whole file read as none.
 const posInt = (v) => Number.isInteger(v) && v > 0;
 function readClosedOrders(dir) {
   const { files, shapes } = lib();
@@ -123,7 +123,8 @@ function readClosedOrders(dir) {
 }
 
 // Appends one closed order and keeps the newest KEEP_PER_REPO of its repository (the oldest, first in file order, dropped);
-// written through a temporary file and a rename. An fs error throws.
+// written through a temporary file and a rename. An fs error throws. A file readClosedOrders reads as none (one malformed row
+// included) is replaced by a file holding only the new row: its other rows are dropped.
 function recordClosed(dir, { repo, number, parts, closedAt }) {
   const { files } = lib();
   const orders = [...readClosedOrders(dir), { repo, number, parts, closedAt }];
