@@ -10,6 +10,7 @@ const merge = require(path.join(LIB, 'engine', 'merge'));
 const { world, cardText, SLUG } = require('./engine-world');
 const { go, edit, kinds, waitingEvents } = require('./run-item-harness');
 const { asked, AFTER } = require('./accept-fixture');
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
 const TEXT = `waits for the failing base of ${SLUG}: see engine status`;
@@ -201,4 +202,26 @@ test('AC6.2: at Accept with accept:approved on by an admin and accept:pending of
   w.queue.push(edit('after'));
   await go(w);
   assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'change'), `once a base passes the pass reads the answers as today: ${kinds(w).join(',')}`);
+});
+
+test('AC2.1: a bases.json holding {failure: tests, tests: []} loads and syncs without throwing, as one NO_TEST_LINE', (t) => {
+  const w = world(t);
+  baseState.recordFailing(w.dir, SLUG, { base: 'a'.repeat(40), failure: 'tests', tests: [], changed: 'cannot-tell', lastPassed: null });
+  const sync = () => baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' });
+  assert.deepStrictEqual(sync(), [SLUG]);
+  assert.deepStrictEqual(sync(), []); // the next start writes nothing new
+  assert.deepStrictEqual(baseState.failingOf(w.dir, SLUG).tests, [baseState.NO_TEST_LINE]);
+  const waits = waitingEvents(w).filter((e) => e.cause === 'base-failed');
+  assert.strictEqual(waits.length, 1);
+  assert.strictEqual(waits[0].failingTests, 1);
+  assert.deepStrictEqual(shapes.validateEvent(waits[0]).errors || [], []);
+});
+
+test('a saved tests failure whose tests field is missing reads as one NO_TEST_LINE; an install failure keeps tests []', (t) => {
+  const w = world(t);
+  baseState.recordFailing(w.dir, SLUG, { base: 'a'.repeat(40), failure: 'tests', changed: 'cannot-tell', lastPassed: null });
+  baseState.recordFailing(w.dir, 'acme/other', { base: 'b'.repeat(40), failure: 'install', tests: [], changed: 'cannot-tell', lastPassed: null });
+  assert.deepStrictEqual(baseState.failingOf(w.dir, SLUG).tests, [baseState.NO_TEST_LINE]);
+  assert.deepStrictEqual(baseState.failingOf(w.dir, 'acme/other').tests, []);
+  assert.doesNotThrow(() => baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' }));
 });
