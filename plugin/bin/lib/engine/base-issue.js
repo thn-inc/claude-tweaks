@@ -131,8 +131,8 @@ function leadOf(failing, number) {
   const install = isInstall(failing);
   if (form === 'main') {
     return [
-      ...(install ? ['Main changed: the install step fails.'] : []),
-      'Main changed. What you can do: add ' + READY + ' and the grant. The session lane\'s queue then takes this at its',
+      ...(install ? ['Main changed: the install step fails.', 'What you can do: add ' + READY + ' and the grant. The session lane\'s queue then takes this at its']
+        : ['Main changed. What you can do: add ' + READY + ' and the grant. The session lane\'s queue then takes this at its']),
       'next pull, whatever its size. The engine does not build it and starts no session: a pull is yours to start,',
       'or your routine\'s. ' + dispatch,
     ];
@@ -140,8 +140,7 @@ function leadOf(failing, number) {
   if (form === 'machine') {
     const facts = wentFrom(failing);
     return [
-      ...(install ? ['The machine changed, not main: the install step fails.'] : []),
-      'The machine changed, not main. What you can do, one of two:',
+      ...(install ? ['The machine changed, not main: the install step fails.', 'What you can do, one of two:'] : ['The machine changed, not main. What you can do, one of two:']),
       '  - Repair the machine' + (facts ? ' (' + facts + ')' : '') + '. The engine tries the',
       '    base again every hour and closes this issue itself when it passes. If a session holds a claim on the',
       '    issue by then, the engine only comments that the base passes, and leaves the rest to that session and you.',
@@ -269,14 +268,18 @@ const verdictWords = (failing) => ({
   'cannot-tell': 'the engine cannot tell whether main or the machine changed',
 }[formOf(failing)]);
 
-function keyHash(failing) {
+// The claim variant of a reopened or passed comment is another text, so it hashes apart: a plain comment posted after the claim is
+// released is not taken for the claim one's repeat.
+function keyHash(failing, claimed = false) {
   const { verdictKey } = baseState();
-  return crypto.createHash('sha256').update(verdictKey(failing.failure, failing.tests) + '|' + formOf(failing)).digest('hex').slice(0, 12);
+  const variant = claimed ? '|claimed' : '';
+  return crypto.createHash('sha256').update(verdictKey(failing.failure, failing.tests) + '|' + formOf(failing) + variant).digest('hex').slice(0, 12);
 }
 
-function commentMarker(repoName, kind, failing) {
+function commentMarker(repoName, kind, failing, claimed = false) {
   if (!KINDS.includes(kind)) throw new TypeError('commentMarker: kind must be one of ' + KINDS.join(', '));
-  return '<!-- engine-base-comment ' + repoName + ' ' + kind + ' ' + keyHash(failing) + ' -->';
+  const variant = claimed && (kind === 'reopened' || kind === 'passed');
+  return '<!-- engine-base-comment ' + repoName + ' ' + kind + ' ' + keyHash(failing, variant) + ' -->';
 }
 
 // A comment's text, its marker last. kind: changed | reopened | passed | still-failing. For 'changed', sameSet: true is a verdict
@@ -296,12 +299,12 @@ function commentText(kind, failing, { repoName, held = 0, scrub = identity, clai
     lines.push('The fix merged and main at ' + sha + ' still fails ' + (install ? 'its install step' : 'the same ' + countOf(failing) + ' tests') +
       ' on the engine\'s machine. ' + (claimed ? CLAIM_SENTENCE : 'This issue is open again and ready is off.'), ...indented());
   } else if (kind === 'passed') {
-    lines.push('Main at ' + sha + ' passes on the engine\'s machine. The engine goes on with the ' + held + ' items of this repository.');
+    lines.push('Main at ' + sha + ' passes on the engine\'s machine. The engine goes on with the ' + (held === 1 ? '1 item' : held + ' items') + ' of this repository.');
     if (claimed) lines.push(CLAIM_SENTENCE);
   } else {
-    lines.push('Main at ' + sha + ' still fails these tests on the engine\'s machine. This issue was closed by hand, so the engine leaves it closed.');
+    lines.push('Main at ' + sha + ' still fails ' + (install ? 'its install step' : 'these tests') + ' on the engine\'s machine. This issue was closed by hand, so the engine leaves it closed.');
   }
-  lines.push('', commentMarker(repoName, kind, failing));
+  lines.push('', commentMarker(repoName, kind, failing, claimed));
   return lines.join('\n');
 }
 
@@ -406,24 +409,29 @@ function pullsBetween(github, slug, from, to) {
 
 // An issue a killed run filed, or one this run just filed: record it, then give a body that still holds the pending
 // dispatch line its number.
-function adopt(ctx, slug, { number, body }, { failing, key, record }) {
+// An adopted issue another base filed gets the 'changed' comment, so it tells the new base, the verdict and the failing lines.
+function adopt(ctx, slug, { number, body }, { failing, held, key, record }) {
   record({ issue: number, filedTests: key, filedChanged: formOf(failing) });
   if (body.includes(DISPATCH_PENDING)) editBody(ctx, slug, number, withNumber(body, number));
+  const marker = body.split(/\r?\n/).map((l) => parseBaseFailedMarker(l)).find((m) => m !== null && m.repoName === nameOf(slug));
+  if (marker && marker.sha !== sha7(failing.base)) {
+    postOnce(ctx, slug, number, commentText('changed', failing, { repoName: nameOf(slug), held, scrub: scrubOf(ctx) }));
+  }
 }
 
 function fileNew(ctx, slug, { failing, held, key, record, say }) {
   const found = readBack(ctx.github, slug);
-  if (found) return adopt(ctx, slug, found, { failing, key, record });
+  if (found) return adopt(ctx, slug, found, { failing, held, key, record });
   const text = issueBody(failing, {
     repoName: nameOf(slug), number: null, held, scrub: scrubOf(ctx),
     pulls: formOf(failing) === 'main' && failing.lastPassed ? pullsBetween(ctx.github, slug, failing.lastPassed, failing.base) : null,
   });
   const title = issueTitle(failing);
-  // Tried with both labels, then without type:bug, then without either, a read-back before each retry.
-  for (const labels of [FILING_LABELS, ['size:low'], []]) {
+  // Tried with both labels, then without type:bug, then without size:low, then without either, a read-back before each retry.
+  for (const labels of [FILING_LABELS, ['size:low'], ['type:bug'], []]) {
     if (labels !== FILING_LABELS) {
       const again = readBack(ctx.github, slug);
-      if (again) return adopt(ctx, slug, again, { failing, key, record });
+      if (again) return adopt(ctx, slug, again, { failing, held, key, record });
     }
     let number;
     try {
@@ -451,7 +459,14 @@ async function follow(ctx, { repo, failing, held = 0, record, say }) {
   const o = { repoName, held, scrub: scrubOf(ctx) };
   const n = failing.issue;
   if (!Number.isInteger(n)) return fileNew(ctx, slug, { failing, held, key, record, say });
-  const issue = readIssue(ctx.github, slug, n);
+  let issue;
+  try {
+    issue = readIssue(ctx.github, slug, n);
+  } catch (err) {
+    // an issue GitHub no longer has (deleted, or moved to another repository) is filed again, not read every hour
+    if (err instanceof GithubError && err.status === 404) return fileNew(ctx, slug, { failing, held, key, record, say });
+    throw err;
+  }
   if (issue.open) {
     if (issue.body.includes(DISPATCH_PENDING)) editBody(ctx, slug, n, withNumber(issue.body, n));
     if (failing.filedTests === key && failing.filedChanged === form) return undefined;
@@ -481,19 +496,28 @@ async function onPassed(ctx, { repo, failing, held = 0, say }) {
   const slug = slugOf(repo);
   const n = failing.issue;
   if (!Number.isInteger(n)) return;
-  const issue = readIssue(ctx.github, slug, n);
+  let issue;
+  try {
+    issue = readIssue(ctx.github, slug, n);
+  } catch (err) {
+    if (err instanceof GithubError && err.status === 404) return; // an issue GitHub no longer has needs no close
+    throw err;
+  }
   const claimed = issue.open && claimBlocks(ctx, slug, n, issue.labels);
   postOnce(ctx, slug, n, commentText('passed', failing, { repoName: nameOf(slug), held, scrub: scrubOf(ctx), claimed }));
   if (issue.open && !claimed) closeCompleted(ctx, slug, n);
 }
 
 // One line for a GitHub failure, and nothing thrown: the next call starts from what GitHub and the record then say.
+// Resolves to whether the action finished (false after a GitHub failure), so a caller can keep what it still owes.
 const guarded = (fn) => async (ctx, args) => {
   try {
     await fn(ctx, args);
+    return true;
   } catch (err) {
     if (!(err instanceof GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
     args.say(slugOf(args.repo) + ': the failing-base issue: ' + collapse(err.message, 300));
+    return false;
   }
 };
 

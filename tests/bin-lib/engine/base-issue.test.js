@@ -326,7 +326,7 @@ function world(extra = {}) {
     }
     if ((m = /^repos\/acme\/widgets\/issues\/(\d+)$/.exec(route))) {
       const n = Number(m[1]);
-      if (method === 'GET') return w.failRead ? bad(500) : ok(JSON.stringify(issue(n)));
+      if (method === 'GET') return w.failRead ? bad(500) : !w.issues.has(n) ? bad(404) : ok(JSON.stringify(issue(n)));
       if (method === 'PATCH') {
         if (f.body !== undefined) w.issues.get(n).body = f.body;
         if (f.state !== undefined) w.issues.get(n).state = f.state;
@@ -740,3 +740,78 @@ test('a refusal of the filing that is not a 422 does not retry without labels', 
   assert.equal(w.issues.size, 0);
   assert.deepStrictEqual(r.patches, []);
 });
+
+// ---- the review's findings (#7001) ----
+
+test('an entry point resolves to whether it finished: false after a GitHub failure', async () => {
+  const w = world({ failRead: true });
+  seed(w, 101);
+  const said = [];
+  const ctx = { github: w, dir: os.tmpdir(), now: () => 0, machine: 'h', machineId: 'i', readClaim: () => ({ state: 'absent' }) };
+  const args = (failing) => ({ repo: SLUG, failing, held: 1, record: () => {}, say: (l) => said.push(l) });
+  assert.strictEqual(await issue.onPassed(ctx, args(filedFor())), false);
+  assert.strictEqual(await issue.onFailing(ctx, args(filedFor())), false);
+  w.failRead = false;
+  assert.strictEqual(await issue.onPassed(ctx, args(filedFor())), true);
+});
+
+test('an issue GitHub no longer has: a close needs nothing, and a follow files it again', async () => {
+  const w = world();
+  const passed = await call(issue.onPassed, w, filedFor());
+  assert.deepStrictEqual(passed.said, []);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101']);
+  const failing = filedFor();
+  const r = await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(r.said, []);
+  assert.equal(w.issues.size, 1);
+  assert.deepStrictEqual(r.patches, [{ issue: 101, filedTests: KEY(failing), filedChanged: 'main' }]);
+});
+
+test('an adopted issue of another base gets the changed comment once; one of this base gets none', async () => {
+  const w = world();
+  seed(w, 101, { body: 'Body.\n' + markerLine('widgets', 'c'.repeat(40), 'main') });
+  const failing = entry('main');
+  await call(issue.onFailing, w, failing);
+  assert.equal(commentsOf(w, 101).length, 1);
+  assert.ok(commentsOf(w, 101)[0].startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n'));
+  assert.equal(w.issues.size, 1);
+  const same = world();
+  seed(same, 101, { body: 'Body.\n' + markerLine('widgets', BASE, 'main') });
+  await call(issue.onFailing, same, entry('main'));
+  assert.equal(commentsOf(same, 101).length, 0);
+});
+
+test('the claim variant of a reopened or passed comment hashes apart from the plain one', async () => {
+  const f = entry('main');
+  for (const kind of ['reopened', 'passed']) {
+    assert.notEqual(issue.commentMarker('claude-tweaks', kind, f, true), issue.commentMarker('claude-tweaks', kind, f));
+    assert.equal(issue.commentMarker('claude-tweaks', kind, f, false), issue.commentMarker('claude-tweaks', kind, f));
+  }
+  assert.equal(issue.commentMarker('claude-tweaks', 'changed', f, true), issue.commentMarker('claude-tweaks', 'changed', f));
+  const w = closedWorld();
+  await call(issue.onRetried, w, filedFor(), { claim: 'foreign' });
+  await call(issue.onRetried, w, filedFor(), { claim: 'absent' });
+  assert.equal(commentsOf(w, 101).length, 2, 'the plain comment is posted after the claim is released');
+  assert.equal(w.issues.get(101).state, 'open');
+});
+
+test('a refused size:low alone is dropped and said; type:bug alone is tried before no label', async () => {
+  const w = world({ refuseLabels: ['size:low'] });
+  const r = await call(issue.onFailing, w, entry('cannot-tell'));
+  assert.deepStrictEqual(w.issues.get(101).labels, ['type:bug']);
+  assert.deepStrictEqual(r.said, ['acme/widgets: the failing-base issue #101 is filed without the label size:low, which GitHub refused']);
+});
+
+test('the wording: one held item, the install still-failing line and the install lead lines', async () => {
+  const one = issue.commentText('passed', entry('main'), { repoName: 'claude-tweaks', held: 1 });
+  assert.equal(one.split('\n')[0], 'Main at a0f99e6 passes on the engine\'s machine. The engine goes on with the 1 item of this repository.');
+  const install = entry('main', { failure: 'install', tests: [], installTail: ['boom'] });
+  assert.ok(issue.commentText('still-failing', install, { repoName: 'claude-tweaks' }).startsWith('Main at a0f99e6 still fails its install step on'));
+  const main = issueLead(install);
+  assert.equal(main[0], 'Main changed: the install step fails.');
+  assert.ok(main[1].startsWith('What you can do: add '));
+  const machine = issueLead(entry('machine', { failure: 'install', tests: [], installTail: ['boom'] }));
+  assert.equal(machine[0], 'The machine changed, not main: the install step fails.');
+  assert.equal(machine[1], 'What you can do, one of two:');
+});
+function issueLead(failing) { return body(failing).split('\n'); }

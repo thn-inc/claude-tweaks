@@ -103,6 +103,16 @@ function failingOf(dir, repo, { say = noSay } = {}) {
   const entry = readBases(dir, { say }).repos[repo];
   return entry && isObject(entry.failing) ? entry.failing : null;
 }
+// The close an earlier pass could not finish: { issue, base, filedTests, filedChanged } on the repository's entry, or null.
+const closePendingOf = (dir, repo, { say = noSay } = {}) => {
+  const entry = readBases(dir, { say }).repos[repo];
+  return entry && isObject(entry.closePending) && Number.isInteger(entry.closePending.issue) ? entry.closePending : null;
+};
+const recordClosePending = (dir, repo, pending, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+  if (pending === null && !('closePending' in entry)) return false;
+  if (pending === null) delete entry.closePending; else entry.closePending = pending;
+  return true;
+});
 // Sets the failing-base issue's fields (issue, filedTests, filedChanged) on the failing entry; false when there is none or the file may not be written.
 const recordIssue = (dir, repo, patch, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
   if (!isObject(entry.failing)) return false;
@@ -329,7 +339,7 @@ function sayBlock(ctx, repo, written, say) {
 // ctx.baseIssue replaces the module (a test's seam).
 async function callIssue(ctx, which, repo, failing, say) {
   const api = ctx.baseIssue || require('./base-issue');
-  await api[which](ctx, { repo, failing, held: itemsHeld(ctx.dir, repo), record: (patch) => recordIssue(ctx.dir, repo, patch, { say }), say });
+  return api[which](ctx, { repo, failing, held: itemsHeld(ctx.dir, repo), record: (patch) => recordIssue(ctx.dir, repo, patch, { say }), say });
 }
 
 const syncOf = (ctx, say) => syncWaits({ dir: ctx.dir, now: ctx.now(), account: ctx.account, say });
@@ -347,6 +357,7 @@ async function mainHeadOf(ctx, repo, fallback, say) {
 async function enterFailing(ctx, { repo, card, base, failure, tests, installTail = [], say = noSay }) {
   const mainHead = await mainHeadOf(ctx, repo, base, say);
   const existing = failingOf(ctx.dir, repo, { say });
+  const pending = closePendingOf(ctx.dir, repo, { say });
   if (existing && sameVerdict(existing, failure, tests)) {
     // the item's base can lag main's head the loop already stamped: only a base that is main's head moves the stamp
     if (base === mainHead) recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
@@ -358,10 +369,13 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, installTail
     since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, installTail, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
     // the issue a repository's earlier failing state filed is followed by the new one
-    ...(existing && Number.isInteger(existing.issue) ? { issue: existing.issue, filedTests: existing.filedTests, filedChanged: existing.filedChanged } : {}),
+    ...(existing && Number.isInteger(existing.issue) ? { issue: existing.issue, filedTests: existing.filedTests, filedChanged: existing.filedChanged }
+      // the issue a passed base could not close is followed too, so no second one is filed beside it
+      : pending ? { issue: pending.issue, filedTests: pending.filedTests, filedChanged: pending.filedChanged } : {}),
   };
   // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
+  if (pending) recordClosePending(ctx.dir, repo, null, { say });
   const written = syncOf(ctx, say);
   await callIssue(ctx, 'onFailing', repo, failingOf(ctx.dir, repo, { say }) || failing, say);
   sayBlock(ctx, repo, written, say);
@@ -426,7 +440,12 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   if (r.outcome === 'passed') {
     recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
     // the issue is closed before the failing entry goes: a crash between leaves the state failing, and the next pass repeats an idempotent close
-    await callIssue(ctx, 'onPassed', repo, { ...(failingOf(ctx.dir, repo, { say }) || failing), base: commit }, say);
+    const finished = await callIssue(ctx, 'onPassed', repo, { ...(failingOf(ctx.dir, repo, { say }) || failing), base: commit }, say);
+    // the close failed (GitHub): the engine goes on, and the open issue is closed in a later cycle
+    const left = failingOf(ctx.dir, repo, { say }) || failing;
+    if (finished === false && Number.isInteger(left.issue)) {
+      recordClosePending(ctx.dir, repo, { issue: left.issue, base: commit, filedTests: left.filedTests, filedChanged: left.filedChanged }, { say });
+    }
     const cleared = clearFailing(ctx.dir, repo, { say });
     // false is also an entry a sibling already cleared: only a second read tells a refused write from that
     if (!cleared && load(ctx.dir, noSay).blocked) {
@@ -450,6 +469,22 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   return await settle(next, true);
 }
 
+// A close an earlier pass could not finish, tried again (the loop calls it each cycle, whether the repository fails or not).
+// ctx as callIssue's. -> 'none' | 'closed' | 'pending'
+async function retryPendingClose(ctx, { repo, say = noSay }) {
+  const pending = closePendingOf(ctx.dir, repo, { say });
+  if (!pending) return 'none';
+  const form = pending.filedChanged;
+  const key = typeof pending.filedTests === 'string' ? pending.filedTests : '';
+  const [failure, ...tests] = key.split('\n');
+  // the entry onPassed reads: the base that passed, and the verdict the issue was filed or last commented for
+  const failing = { issue: pending.issue, base: pending.base, failure, tests, changed: form, lastPassed: form === 'cannot-tell' ? null : pending.base, filedTests: pending.filedTests, filedChanged: form };
+  const finished = await callIssue(ctx, 'onPassed', repo, failing, say);
+  if (finished === false) return 'pending';
+  recordClosePending(ctx.dir, repo, null, { say });
+  return 'closed';
+}
+
 // Removes the working copy folder of every repository that is not in `repos`.
 function sweepCopies(dir, repos) {
   const keep = new Set((repos || []).map((repo) => path.basename(baseDirOf(dir, repo))));
@@ -464,7 +499,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, recordIssue, clearFailing, failingOf, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

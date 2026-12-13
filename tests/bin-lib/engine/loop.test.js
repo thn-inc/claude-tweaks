@@ -4052,6 +4052,19 @@ test('AC4.1: the block is printed once when the state starts, not every cycle', 
   assert.strictEqual(w.events().filter((e) => e.kind === 'waiting' && e.cause === 'base-failed').length, 1);
 });
 
+test('a repository holding a closePending has its issue close retried each cycle, failing or not', async (t) => {
+  const w = loopWorld(t);
+  fs.writeFileSync(path.join(w.dir, baseState.BASES_FILE), JSON.stringify({ v: 1, repos: { [W.SLUG]: { lastPass: null, failing: null, closePending: { issue: 8, base: 'a'.repeat(40), filedTests: 'tests\nx', filedChanged: 'main' } } } }));
+  const real = baseState.retryPendingClose;
+  const seen = [];
+  baseState.retryPendingClose = async (ctx, o) => { seen.push([o.repo, typeof ctx.github, ctx.dir]); return 'pending'; };
+  t.after(() => { baseState.retryPendingClose = real; });
+  const c = loopCli(w, { onSleep: stopAfter(2) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(seen.length >= 2, 'once a cycle');
+  assert.deepStrictEqual(seen[0], [W.SLUG, 'object', w.dir]);
+});
+
 test('Review Focus 4: a repository taken off repositories.json loses its bases/ folder, and one on it keeps its own', async (t) => {
   const w = loopWorld(t);
   const gone = path.join(w.dir, 'bases', 'acme-gone');

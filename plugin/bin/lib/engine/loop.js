@@ -664,6 +664,17 @@ async function runLoop(args, deps, engine) {
         if (failing) for (const l of baseState.failingBlock(repo, failing, baseState.itemsHeld(dir, repo))) out(sayScrub(l));
       };
       for (const repo of baseState.syncWaits({ dir, now: deps.now(), account, say: baseSayLine })) printBlock(repo);
+      // A passed base's issue the engine could not close is closed now, whether the repository fails again or not.
+      for (const repo of list.repos || []) {
+        if (!baseState.closePendingOf(dir, repo, { say: baseSayLine })) continue;
+        try {
+          const own = deps.createGithub({ host: HUB, slug: repo, dir }); // the repository's own client, as the failing retry builds it
+          await baseState.retryPendingClose({ dir, github: own, now: deps.now, scrub: eventScrub, account }, { repo, say: baseSayLine });
+        } catch (err) {
+          if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+          baseSayOnce(`${dir}:${repo}:close-pending:${err.message}`, `${repo}: the failing-base issue could not be closed (${collapse(err.message, 200)}); it is tried again next cycle`);
+        }
+      }
       for (const repo of list.repos || []) {
         if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
         let card;

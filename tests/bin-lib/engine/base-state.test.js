@@ -972,6 +972,52 @@ test('retryFailing routes same to onRetried, changed to onFailing, a pass to onP
   assert.strictEqual(atCall.args.failing.base, c4, 'onPassed gets the base that passed');
 });
 
+test('a passed base whose issue could not be closed clears failing, keeps closePending, and a later cycle closes it', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  w.clock.now += MIN;
+  w.issueCalls.onPassed = async () => false;
+  assert.strictEqual(await w.retry(), 'cleared');
+  assert.strictEqual(w.failing(), null);
+  assert.deepStrictEqual(bs.readBases(w.dir).repos[SLUG].closePending, { issue: 8, base: c3, filedTests: 'k', filedChanged: 'main' });
+  const seen = [];
+  w.issueCalls.onPassed = async (_ctx, args) => { seen.push(args.failing); return false; };
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'pending');
+  assert.ok(bs.closePendingOf(w.dir, SLUG), 'still held');
+  assert.deepStrictEqual([seen[0].issue, seen[0].base], [8, c3]);
+  w.issueCalls.onPassed = async () => true;
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'closed');
+  assert.strictEqual(bs.closePendingOf(w.dir, SLUG), null);
+  assert.strictEqual('closePending' in bs.readBases(w.dir).repos[SLUG], false);
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'none');
+});
+
+test('a new failure while closePending is held follows its issue and clears it', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  w.clock.now += MIN;
+  w.issueCalls.onPassed = async () => false;
+  await w.retry();
+  w.calls.length = 0;
+  const other = lines(3, 'b');
+  const c4 = w.commit(failStatus(other));
+  w.head.value = c4;
+  assert.deepStrictEqual(await w.enter(c4, 'tests', other), { started: true });
+  assert.deepStrictEqual([w.failing().issue, w.failing().filedTests, w.failing().filedChanged], [8, 'k', 'main']);
+  assert.strictEqual(bs.closePendingOf(w.dir, SLUG), null);
+  assert.deepStrictEqual(w.calls.map((c) => [c.name, c.args.failing.issue]), [['onFailing', 8]]);
+});
+
 test('an unrunnable retry calls nothing', async (t) => {
   const w = world(t);
   const c2 = w.commit(failStatus(lines(2)));
