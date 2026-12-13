@@ -95,7 +95,7 @@ Expected: FAIL, `givesBackAtBuild is not a function`.
 
 **Interfaces:**
 - Consumes: `judgeTry.givesBackAtBuild` (Task 1); `giveBack.giveBack(s, cp, { where, need, words, spent, built }) -> { end: 'given-back', need, text, done? }`.
-- Produces: `spentOf(s) -> number` in `give-back.js`: the points of every worker block on events of this item (`repo === s.slug && item === s.number`) after its newest `planned` event, from `deputyDay.readEvents(s.dir)`, `deputyDay.readWeights(s.dir)` and `deputyDay.blockPoints`. It is `0` when the weights are missing or invalid. `runItem` returns `{ end: 'given-back', need, text, taken: true }` for the item.
+- Produces: `spentOf(s) -> number` in `give-back.js`: the points of every worker block on events of this item (`repo === s.slug && item === s.number`) after its newest `planned` event (every step's blocks: earlier Build visits, and Test and Review after a trip back, included — plan review's Reading A), from `deputyDay.readEvents(s.dir)`, `deputyDay.readWeights(s.dir)` and `deputyDay.blockPoints`. It is `0` when the weights are missing or invalid. `runItem` returns `{ end: 'given-back', need, text, taken: true }` for the item.
 
 - [ ] **Step 1: Write the failing tests** in `run-item-give-back.test.js`. Turn the setting line on the way `run-item.test.js`'s #7016 test does (`deps.onTaken` rewriting the admit file with `wider: true`). Write each card as `cardText`'s lines with a `Needs:` line inserted before `STATUS:`. The world's repository is `widgets` and the item is `7`.
   - `AC1.1: with the line on, Needs: network ... STATUS: partial ends the item given back at Build`: `r.end === 'given-back'` and `r.need === 'network'`. Exactly one `given-back` event with `where: 'build'`, `need: 'network'` and a numeric `points`. Exactly one comment whose last line is `<!-- engine-given-back widgets#7 network -->`. No `held` event. One `finished` event at `build.implement`, and only one worker launched. The item folder is removed, the claim is released, and the issue keeps `ready`. The branch: assert `cp.branchRemoved` or the remote branch is absent, whichever the world exposes.
@@ -222,6 +222,6 @@ Expected: FAIL after Step 1. `givenBackCounts` is missing and the lines are abse
 | Harness mirror (engine-replay-harness skill) | Task 3 |
 
 Settled gaps, recorded for the pull request body:
-- How `spent` is computed is not stated in the record. It is the item's worker-block points since its `planned` event, weighed with `weights.json`, or 0 without one (`spentOf`).
+- How `spent` is computed was not stated in the record. Plan review asked it (hub item 1497); the order's orchestrator answered, final: Reading A. `spent` is every worker block of the item since its newest `planned` event (earlier Build visits, and Test and Review after a trip back, included), weighed with `weights.json`: the engine's whole spend on an item it then gave back, which is what the report's guard counts. 0 without valid weights (`spentOf`). The record's Technical Approach was corrected to say so.
 - The record's second line ends after `spent {points} on them` with two decimals, as the storyboard and the comment print.
 - The tests go in a sibling suite, `run-item-give-back.test.js`, instead of the 2,492-line `run-item.test.js`.
