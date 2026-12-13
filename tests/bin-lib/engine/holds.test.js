@@ -867,6 +867,14 @@ test("the builder's words take the model-words path", async (t) => {
   assert.ok(!questions(only.w)[0].body.includes('The builder says'));
 });
 
+test("a secret-shaped value in the builder's words never reaches the hold line", async (t) => {
+  const secret = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+  const { w, s } = seeded(t);
+  withNeedsCard(w, `other needs ${secret} to run`);
+  await hold(s, desc());
+  assert.ok(!questions(w)[0].body.includes(secret), questions(w)[0].body);
+});
+
 test('the 200-character cut keeps a code point and an escape whole', async (t) => {
   const emoji = seeded(t);
   withNeedsCard(emoji.w, `other ${'x'.repeat(199)}\u{1F600}\u{1F600}`);

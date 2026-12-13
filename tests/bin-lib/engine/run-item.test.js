@@ -623,6 +623,19 @@ test('a convention-not-read trip after a sandbox trip carries no limit-note', as
   assert.ok(later.convention.some((d) => d.read === SKILL_DOC));
 });
 
+test('a sandbox-refusal check that throws is said as skipped, and the base comparison still runs', async (t) => {
+  const w = world(t);
+  t.mock.method(require(path.join(LIB, 'engine', 'limits')), 'loadLimits', () => { throw new Error('LIMITS TABLE DOWN'); });
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w);
+  assert.ok(w.lines.some((l) => l.includes('the sandbox-refusal check was skipped: LIMITS TABLE DOWN')), w.lines.join(' | '));
+  assert.strictEqual(w.baseRuns.length, 1, 'the base comparison ran');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+});
+
 test('a refusal named by an absolute path under the working copy still fires', async (t) => {
   const w = world(t);
   w.queue.push(addTest('tests/a.test.js'), edit('more'));

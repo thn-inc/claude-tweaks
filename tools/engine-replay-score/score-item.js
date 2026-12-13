@@ -241,9 +241,9 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
     if (got.over) stop(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`);
     if (trips >= proc.roundTrips) return out({ built: visit.built, tree: chk, held: thirdTrip('convention-not-read') });
     trips += 1;
-    // the engine's one-trip `limit-note` is read by the visit it was set for only (run-item's conventionTrip drops it)
-    const { 'limit-note': _limitNote, ...carried } = material;
-    material = { ...carried, convention: got.docs };
+    // the engine's one-trip `limit-note` is read by the visit it was set for only: checkpoint.carriedMaterial drops it, as
+    // run-item's conventionTrip does
+    material = { ...checkpoint.carriedMaterial(material), convention: got.docs };
     start = { tree: chk.tree, card: checkpoint.readCard(itemDir) };
   }
 }
@@ -382,9 +382,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const tripBack = (reason, more) => {
       if (trips < proc.roundTrips) {
         trips += 1;
-        // the one-trip `limit-note` is carried by no trip but the one that sets it (run-item's materialOf)
-        const { 'limit-note': _limitNote, ...carried } = handed;
-        handed = { ...carried, ...more };
+        // the one-trip `limit-note` is carried by no trip but the one that sets it: checkpoint.carriedMaterial drops it, as
+        // run-item's materialOf does
+        handed = { ...checkpoint.carriedMaterial(handed), ...more };
         start = { tree: tree.tree, card: checkpoint.readCard(itemDir) };
         return true;
       }
@@ -503,7 +503,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
     runInstallCommand: deps.runInstallCommand || worker.runInstallCommand,
     openPackages: deps.openPackages || worker.openPackages,
     now: deps.now || (() => new Date()),
-    warn: deps.warn || (() => {}),
+    // a caller that passes no warn still sees a skipped check, on stderr and scrubbed
+    warn: deps.warn || ((line) => process.stderr.write(`${scrub(line)}\n`)),
   };
   try {
     const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, wider, scrub });

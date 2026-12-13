@@ -306,6 +306,29 @@ const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 
 // Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
 // The three NEED_* constants above name the words code compares against (#7016).
 const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', NEED_OTHER]);
+// The Needs: line a builder writes to name a limit (#7016): { ok, need, words, doneWhen } or { ok: false, error }. Pure.
+const NEEDS_PREFIX = 'Needs: ';
+const DONE_WHEN = '; done-when: ';
+function parseNeeds(line) {
+  const text = typeof line === 'string' ? line.replace(/\r?\n$/, '') : '';
+  if (!text.startsWith(NEEDS_PREFIX)) return { ok: false, error: 'A Needs line starts with "Needs: " and a word.' };
+  const rest = text.slice(NEEDS_PREFIX.length);
+  const space = rest.indexOf(' ');
+  const need = space === -1 ? rest : rest.slice(0, space);
+  if (!NEEDS_WORDS.includes(need)) return { ok: false, error: 'Needs: "' + need + '" is not one of ' + NEEDS_WORDS.join(', ') + '.' };
+  let words = space === -1 ? '' : rest.slice(space + 1).trim();
+  let doneWhen = null;
+  if (need === NEED_GITHUB) {
+    const at = words.lastIndexOf(DONE_WHEN);
+    if (at === -1) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
+    const value = words.slice(at + DONE_WHEN.length);
+    if (value !== 'yes' && value !== 'no') return { ok: false, error: 'Needs: github done-when is yes or no, not "' + value + '".' };
+    doneWhen = value === 'yes';
+    words = words.slice(0, at).trim();
+  }
+  if (words === '') return { ok: false, error: 'Needs: ' + need + ' says what it needs in words.' };
+  return { ok: true, need, words, doneWhen };
+}
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
 // What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
@@ -909,13 +932,15 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
     }
   }
   const needs = [];
+  // Any line starting `Needs:` is read as the card's one Needs line, so a `Needs:` line inside the Open text makes the card invalid
+  // unless it parses: the spec's rule, kept on purpose (a second Needs line read as prose would let a malformed need pass).
   lines.forEach((l, i) => { if (l.startsWith('Needs:')) needs.push(i); });
   if (needs.length > 1) errors.push('Needs: appears more than once');
   if (needs.length > 0) {
     const open = lines.findIndex((l) => l.startsWith('Open:'));
     const status = lines.findIndex((l) => l.startsWith('STATUS:'));
     if (open >= 0 && status >= 0 && (needs[0] < open || needs[0] > status)) errors.push('Needs: must come between Open: and STATUS:');
-    const parsed = require('./limits').parseNeeds(lines[needs[0]]); // lazy: limits.js requires this file at load
+    const parsed = parseNeeds(lines[needs[0]]);
     if (!parsed.ok) errors.push(parsed.error);
   }
   if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
@@ -927,7 +952,7 @@ function cardNeed(text) {
   if (typeof text !== 'string') return null;
   const line = text.replace(BOM, '').replace(/\r\n/g, '\n').split('\n').find((l) => l.startsWith('Needs:'));
   if (line === undefined) return null;
-  const parsed = require('./limits').parseNeeds(line); // lazy: limits.js requires this file at load
+  const parsed = parseNeeds(line);
   return parsed.ok ? { need: parsed.need, words: parsed.words, doneWhen: parsed.doneWhen } : null;
 }
 
@@ -1328,7 +1353,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

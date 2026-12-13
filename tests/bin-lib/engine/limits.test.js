@@ -57,6 +57,8 @@ test('validateLimits names the word', () => {
     ['sandbox', (t) => { delete t.lines.find((l) => l.need === 'sandbox').refusals[0].note; }],
     ['sandbox', (t) => { t.lines.find((l) => l.need === 'sandbox').refusals[0].note = ''; }],
     ['sandbox', (t) => { t.lines.find((l) => l.need === 'sandbox').knows = ''; }],
+    ['sandbox', (t) => { delete t.lines.find((l) => l.need === 'sandbox').refusals[0].pattern; }],
+    ['sandbox', (t) => { t.lines.find((l) => l.need === 'sandbox').refusals[0].pattern = ''; }],
   ];
   for (const [word, change] of cases) {
     const t = copy();
@@ -65,6 +67,14 @@ test('validateLimits names the word', () => {
     assert.strictEqual(got.ok, false, word);
     assert.ok(got.errors.some((e) => e.includes(word)), word + ': ' + got.errors.join(' | '));
   }
+});
+
+test('validateLimits refuses an empty refusals list on the sandbox line', () => {
+  const t = copy();
+  t.lines.find((l) => l.need === 'sandbox').refusals = [];
+  const got = errorsOf(t);
+  assert.strictEqual(got.ok, false);
+  assert.ok(got.errors.some((e) => e.includes('sandbox') && e.includes('refusals is empty')), got.errors.join(' | '));
 });
 
 test('loadLimits throws with the errors joined when the file is invalid', () => {
@@ -98,4 +108,15 @@ test('sandboxRefusal fires only for a changed test file\'s block', () => {
   assert.deepStrictEqual(run(tapBlock('tests/a.test.js'), ['tests/a.test.js']), ps);
   assert.strictEqual(run(specBlock('tests/a.test.js').replace('ps: operation', 'PS: Operation'), ['tests/a.test.js']), null);
   assert.strictEqual(run('', ['tests/a.test.js']), null);
+});
+
+test('sandboxRefusal fires with the ps note for each real refusal output of the shipped table', () => {
+  const refusals = limits.refusalsOf(limits.loadLimits());
+  for (const line of ['Error: spawnSync ps EPERM', '/bin/sh: /bin/ps: Operation not permitted', 'zsh:1: operation not permitted: ps']) {
+    const output = specBlock('tests/a.test.js').replace(PS_LINE, line);
+    const got = limits.sandboxRefusal({ output, changed: ['tests/a.test.js'], refusals });
+    assert.ok(got, line);
+    assert.strictEqual(got.name, 'ps', line);
+    assert.strictEqual(got.note, PS_NOTE, line);
+  }
 });

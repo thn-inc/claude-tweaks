@@ -15,6 +15,21 @@
           "name": "ps",
           "pattern": "ps: operation not permitted",
           "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it."
+        },
+        {
+          "name": "ps",
+          "pattern": "ps EPERM",
+          "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it."
+        },
+        {
+          "name": "ps",
+          "pattern": "/bin/ps: Operation not permitted",
+          "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it."
+        },
+        {
+          "name": "ps",
+          "pattern": "operation not permitted: ps",
+          "note": "A test you changed needs `ps`, which the test sandbox refuses: write the test without it."
         }
       ]
     },

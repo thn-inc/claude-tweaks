@@ -1,38 +1,17 @@
 'use strict';
 // The engine's limits table (#7016): plugin/engine/limits.json as data, and the `Needs:` line a builder writes
 // to name a limit. The closed list of words is shapes.NEEDS_WORDS; `other` is the open entry and has no line.
+// Each line's `knows` and `outcome` describe walk 3c for the maintainer; no code reads them. Only the sandbox line's `refusals` are
+// read (refusalsOf, sandboxRefusal).
 const fs = require('node:fs');
 const path = require('node:path');
-const { NEEDS_WORDS, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, result } = require('./shapes');
+const { NEEDS_WORDS, NEED_SANDBOX, NEED_OTHER, parseNeeds, result } = require('./shapes');
 const { createFailureCollector } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
-const PREFIX = 'Needs: ';
-const DONE_WHEN = '; done-when: ';
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
 
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
-
-function parseNeeds(line) {
-  const text = typeof line === 'string' ? line.replace(/\r?\n$/, '') : '';
-  if (!text.startsWith(PREFIX)) return { ok: false, error: 'A Needs line starts with "Needs: " and a word.' };
-  const rest = text.slice(PREFIX.length);
-  const space = rest.indexOf(' ');
-  const need = space === -1 ? rest : rest.slice(0, space);
-  if (!NEEDS_WORDS.includes(need)) return { ok: false, error: 'Needs: "' + need + '" is not one of ' + NEEDS_WORDS.join(', ') + '.' };
-  let words = space === -1 ? '' : rest.slice(space + 1).trim();
-  let doneWhen = null;
-  if (need === NEED_GITHUB) {
-    const at = words.lastIndexOf(DONE_WHEN);
-    if (at === -1) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
-    const value = words.slice(at + DONE_WHEN.length);
-    if (value !== 'yes' && value !== 'no') return { ok: false, error: 'Needs: github done-when is yes or no, not "' + value + '".' };
-    doneWhen = value === 'yes';
-    words = words.slice(0, at).trim();
-  }
-  if (words === '') return { ok: false, error: 'Needs: ' + need + ' says what it needs in words.' };
-  return { ok: true, need, words, doneWhen };
-}
 
 function validateLimits(obj) {
   const errors = [];

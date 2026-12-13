@@ -105,9 +105,10 @@ const baseMaterial = (s) => { const plan = checkpoint.readAdmit(s.itemDir) || {}
 // handed it without them, and the check after Build must judge against what they were handed.
 function materialOf(s, cp, { forWorker = false } = {}) {
   // `limit-note` is the engine's own note for one sandbox trip (#7016): only the visit it was set for reads it (`forWorker`);
-  // what a trip carries forward drops it, so it never rides a later trip
-  const { forVisit, added, 'limit-note': limitNote, ...carried } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
-  const rest = forWorker && limitNote !== undefined ? { ...carried, 'limit-note': limitNote } : carried;
+  // what a trip carries forward drops it (checkpoint.carriedMaterial), so it never rides a later trip
+  const { forVisit, added, ...material } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
+  const carried = checkpoint.carriedMaterial(material);
+  const rest = forWorker && material['limit-note'] !== undefined ? { ...carried, 'limit-note': material['limit-note'] } : carried;
   if (Number.isInteger(forVisit) && forVisit > ((cp && cp.visit) || 1) && Array.isArray(rest.convention)) {
     return { ...rest, convention: rest.convention.filter((d) => !(added || []).includes(d.read)) };
   }
@@ -599,8 +600,8 @@ async function conventionTrip(s, cp, chk) {
   if (got.absent !== undefined) throw new SetupFault(`the convention document ${collapse(got.absent, 100)} is not on the default branch`, IMPLEMENT);
   if (got.over) throw new SetupFault(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`, IMPLEMENT);
   const { docs } = got;
-  // the engine's one-trip `limit-note` is read by this visit's worker only: the trip carries the rest forward
-  const { 'limit-note': _limitNote, ...carried } = material;
+  // the engine's one-trip `limit-note` is read by this visit's worker only: the trip carries the rest forward (checkpoint.carriedMaterial)
+  const carried = checkpoint.carriedMaterial(material);
   return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...carried, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
 }
 

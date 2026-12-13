@@ -11,6 +11,7 @@ const checkpoint = require('./checkpoint');
 const shapes = require('./shapes');
 const { branchVisitsOf } = checkpoint;
 const { neutralize } = require('../driver/events');
+const { redactOrWithhold } = require('../walkthrough/redact');
 
 const ALL = ['merge', 'change', 'stop'];
 const UNMERGED = ['change', 'stop'];
@@ -129,7 +130,7 @@ function cutWords(text) {
   return entity && amp + entity[0].length > cut.length ? cut.slice(0, amp) : cut;
 }
 function builderLine(s, words) {
-  const t = modelWords(s.scrub(words));
+  const t = modelWords(redactOrWithhold(s.scrub(words)).text); // scrub, redact, then the model-words path and the cut
   return t === null ? null : `The builder says, not checked: ${cutWords(t.replace(/\s*\n\s*/g, ' '))}`;
 }
 const NO_READING = 'it held only references to issues or pull requests, which are not shown';
