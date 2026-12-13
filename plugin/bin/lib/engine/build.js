@@ -41,7 +41,7 @@ const workspace = require('./workspace');
 const checkpoint = require('./checkpoint');
 const paths = require('./paths');
 const { launchWorker } = require('./worker');
-const { workerSteps, validateHandoffCard, cardOpenReading, BRIEFS_DIR } = require('./shapes');
+const { workerSteps, validateHandoffCard, cardNeed, cardOpenReading, BRIEFS_DIR } = require('./shapes');
 const { canonicalPath } = require('../issues/blast-radius');
 const { canonicalRealpath } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
@@ -79,7 +79,8 @@ function conventionMap(conventions) {
 }
 
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
-function buildInput({ proc, brief, card, material = {}, projectCard }) {
+// `needs` (a brief fragment, text) is filled with the same values and follows the filled brief, one blank line between.
+function buildInput({ proc, brief, card, material = {}, projectCard, needs }) {
   const step = implementStep(proc);
   const verdict = checkLimits(material, step.material);
   if (!verdict.ok) {
@@ -88,13 +89,16 @@ function buildInput({ proc, brief, card, material = {}, projectCard }) {
   }
   const test = projectCard && projectCard.tests && projectCard.tests.affected;
   if (typeof test !== 'string' || test === '') throw new TypeError('the project card has no tests.affected');
-  const head = fillBrief(brief, { turns: step.turns, test, card: proc.handoffCard }).trimEnd();
+  const values = { turns: step.turns, test, card: proc.handoffCard };
+  const head = fillBrief(brief, values).trimEnd();
+  const fragment = typeof needs === 'string' ? fillBrief(needs, values).trim() : '';
   const map = conventionMap(projectCard.conventions);
   const slot = String(card === undefined || card === null ? '' : card);
   const parts = [head];
+  if (fragment) parts.push(fragment);
   if (map) parts.push(map);
   parts.push(`## Task so far\n${slot}`);
-  const sizes = { brief: head.length + map.length, card: slot.length, material: {} };
+  const sizes = { brief: head.length + fragment.length + map.length, card: slot.length, material: {} };
   const { sections, sizes: kindSizes } = materialSections({ limits: step.material, material });
   Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
@@ -167,7 +171,7 @@ function cardResult(read, limit) {
   if (!verdict.ok) return { status: 'invalid', text: null, why: collapse(verdict.errors.join('; '), 300) };
   const lines = norm.split('\n');
   const status = lines.filter((l) => l.startsWith('STATUS:')).pop().slice('STATUS:'.length).trim();
-  const out = { status, text: read.text };
+  const out = { status, text: read.text, need: cardNeed(norm) };
   if (status === 'gap') {
     const { section, at } = cardOpenReading(lines);
     // the question is what comes before the Reading line; the reading is that line and the lines that wrap after it
@@ -237,7 +241,8 @@ function readsFromStream(outputFile, { workDir } = {}) {
 // ---- running a visit ----
 
 // ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, account, model, exec, github;
-//   optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), launchWorker and deps (the
+//   optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), wider (true: the Needs fragment follows
+//   the brief; needsBrief replaces the shipped one), launchWorker and deps (the
 //   launcher and its seams), platform, env, bin, now. The checkpoint is read from the item's folder: there is no caller
 //   copy of it. `try` is only a label of the result. A signal that is already aborted returns an interrupted result
 //   (`checkpoint: null`) before anything is read, counted or checked.
@@ -266,7 +271,9 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
     if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a Build launch');
     if (onDisk.startCard === undefined) return setup('the checkpoint has no startCard; the card a try starts from is written with its startTree');
     const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    const { text } = buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard });
+    let needs;
+    if (ctx.wider === true) needs = ctx.needsBrief !== undefined ? ctx.needsBrief : fs.readFileSync(path.join(BRIEFS_DIR, 'needs.md'), 'utf8');
+    const { text } = buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard, needs });
     starts = (onDisk.starts || 0) + 1;
     written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);
     name = `build-${ctx.number}-${starts}`;
