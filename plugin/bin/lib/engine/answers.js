@@ -298,7 +298,8 @@ function stopItem(s, where, patch = {}, extra = {}, { setAside = false } = {}) {
 }
 
 const NONE = Object.freeze({ taken: false });
-// Hand actions on the pull request and the issue, each counted only when the account is an admin and not the engine's own
+// Hand actions on the pull request and the issue, and an admin's `set-aside` label (#7015, only for an item admitted with the
+// setting line on), each counted only when the account is an admin and not the engine's own
 // (a close or merge by the engine, a bot or a non-admin is taken as nothing, so Merge's own recovery runs). Not after
 // land: a merge recorded is not read again. -> { taken: false } | { taken: true, out: null (go on) | a result }.
 function handAction(s, cp) {

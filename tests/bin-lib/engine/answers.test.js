@@ -985,6 +985,45 @@ test('#7015: an item admitted with the line absent ignores set-aside while held:
   assert.strictEqual(kinds(w, 'stopped').length, 0);
 });
 
+test('#7015: with the line on, a set-aside whose labeler\'s permission cannot be read is a fault naming the label, and stops nothing', async (t) => {
+  const w = await heldAside(t);
+  asideEvent(w, 'labeled', 'stranger'); // no permission can be read for this account (404)
+  let failure = null;
+  let r = null;
+  try { r = await go(w); } catch (err) { failure = err; }
+  const said = failure ? failure.message : JSON.stringify(r) + w.lines.join('\n');
+  assert.match(said, /set-aside label/);
+  assert.match(said, /permission could not be read/);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+});
+
+// A merge-phase item the engine holds without a question (waiting on CI) behind the line: handAction runs before every merge step up to land.
+test('#7015: an admin\'s set-aside on an item waiting on CI behind the line is the same stop that keeps ready', async (t) => {
+  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false });
+  w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  w.untilMerge = false;
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] }));
+  w.issues.get(7).labels = [...w.issues.get(7).labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.boss = 'admin';
+  const waiting = await go(w);
+  assert.deepStrictEqual([waiting.end, waiting.reason], ['waiting', 'ci'], 'waiting on CI, no question');
+  checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider: true });
+  const branch = w.cp().branch;
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => e.decision), ['stop']);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.strictEqual(w.pulls.get(50).state, 'closed');
+  assert.strictEqual(w.remoteBranch(branch), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.deepStrictEqual(readyRemovals(w), []);
+  assert.strictEqual(asideReplies(w).length, 1);
+  assert.ok(!w.comments.some((c) => c.body.includes('engine-given-back')));
+});
+
 test('#7015: set-aside put on and taken off by an admin before the held turn stops nothing', async (t) => {
   const w = await heldAside(t);
   const { question } = w.cp();
