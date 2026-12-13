@@ -5,20 +5,23 @@
 // plugin/bin/lib/engine/baseline.js's; this file supplies the real gh runner and the git seam, reads weights.json and
 // writes baseline.json. It lives here, not under plugin/bin/lib/engine/, because only worker.js there may start a process.
 //
-//   node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>]
+//   node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>] [--size low|medium]
 //
 // --archive defaults to the main checkout's .claude-tweaks/pipelines/archive (the parent of git's common dir, so a run
 // from a linked worktree reads the real archive, never a shadow [IL-127]); --config-dir (repeatable) to $CLAUDE_CONFIG_DIR,
 // else ~/.claude; --engine-dir to $CLAUDE_TWEAKS_ENGINE_DIR, else ~/.claude-tweaks/engine. baseline.json is written into
-// the engine's folder on the machine and is never committed.
-// Exit codes: 0 written; 1 weights.json missing or invalid, the main checkout not found, or the archive missing; 2 usage.
+// the engine's folder on the machine and is never committed. --size low|medium (default low, the last one wins): medium
+// counts size:medium records by the same rule and writes the committed projection (committedBaseline) to
+// plugin/engine/baseline-medium.json under deps.root (default: the folder above tools/, the checkout holding this file).
+// Exit codes: 0 written; 1 weights.json missing or invalid, the main checkout not found, the archive missing, no size:medium
+// record qualifies, or the committed baseline fails validation; 2 usage, including a --size value other than low or medium.
 // Seam: run(argv, deps).
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { computeBaseline } = require('../plugin/bin/lib/engine/baseline');
+const { computeBaseline, committedBaseline, validateCommittedBaseline } = require('../plugin/bin/lib/engine/baseline');
 const { validateWeights } = require('../plugin/bin/lib/engine/shapes');
 const { ghOptions } = require('../plugin/bin/lib/repo-resolve');
 const { writeFileAtomic } = require('../plugin/bin/lib/atomic-write');
@@ -36,21 +39,31 @@ function defaultGit(args, { cwd } = {}) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-const USAGE = 'usage: node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>]\n';
+// The default writer for the committed medium file: makes its folder, then writes atomically.
+function writeMedium(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  writeFileAtomic(file, text);
+}
 
-const VALUE_FLAGS = new Set(['--archive', '--config-dir', '--engine-dir']);
+const USAGE = 'usage: node tools/engine-baseline.js [--archive <dir>] [--config-dir <dir>]... [--engine-dir <dir>] [--size low|medium]\n';
+
+const VALUE_FLAGS = new Set(['--archive', '--config-dir', '--engine-dir', '--size']);
 
 function parseArgs(argv) {
-  const opts = { archive: null, configDirs: [], engineDir: null };
+  const opts = { archive: null, configDirs: [], engineDir: null, size: 'size:low' };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (!VALUE_FLAGS.has(flag)) return { error: `unknown argument: ${flag}` };
     const value = argv[i + 1];
-    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value` };
+    if (typeof value !== 'string' || !value || value.startsWith('--')) return { error: `${flag} needs a value`, usage: flag === '--size' };
     i++;
     if (flag === '--archive') opts.archive = value;
     else if (flag === '--config-dir') opts.configDirs.push(value);
-    else opts.engineDir = value;
+    else if (flag === '--engine-dir') opts.engineDir = value;
+    else {
+      if (value !== 'low' && value !== 'medium') return { error: `--size must be low or medium, not ${value}`, usage: true };
+      opts.size = `size:${value}`;
+    }
   }
   return { opts };
 }
@@ -68,7 +81,11 @@ async function run(argv, deps = {}) {
     return 0;
   }
   const parsed = parseArgs(argv);
-  if (parsed.error) return fail(2, parsed.error);
+  if (parsed.error) {
+    const code = fail(2, parsed.error);
+    if (parsed.usage) stderr(USAGE);
+    return code;
+  }
   const { opts } = parsed;
   const engineDir = opts.engineDir || env.CLAUDE_TWEAKS_ENGINE_DIR || path.join(homedir, '.claude-tweaks', 'engine');
   const configDirs = opts.configDirs.length ? opts.configDirs : [env.CLAUDE_CONFIG_DIR || path.join(homedir, '.claude')];
@@ -108,8 +125,19 @@ async function run(argv, deps = {}) {
   if (lstatType(archiveDir).type !== 'directory') return fail(1, `archive not found: ${archiveDir}`);
 
   const b = await computeBaseline({
-    archiveDir, configDirs, weights, runner: deps.runner || defaultRunner, now: deps.now || new Date(),
+    archiveDir, configDirs, weights, runner: deps.runner || defaultRunner, now: deps.now || new Date(), size: opts.size,
   });
+  if (opts.size === 'size:medium') {
+    if (b.records.length === 0) return fail(1, 'no size:medium record qualifies; nothing written');
+    const committed = committedBaseline(b);
+    const verdict = validateCommittedBaseline(committed);
+    if (!verdict.ok) return fail(1, `the committed baseline is not valid: ${verdict.errors.join('; ')}`);
+    const out = path.join(deps.root || path.join(__dirname, '..'), 'plugin', 'engine', 'baseline-medium.json');
+    (deps.writeFile || writeMedium)(out, `${JSON.stringify(committed, null, 2)}\n`);
+    stdout(`baseline: size:medium, median ${Number(committed.median.toFixed(4))} points over ${committed.count} records, measured ${committed.date}; written to plugin/engine/baseline-medium.json\n`);
+    if (committed.thin) stdout(`the baseline is thin: ${committed.count} records; the report will say the bar is not readable\n`);
+    return 0;
+  }
   const file = path.join(engineDir, 'baseline.json');
   writeFileAtomic(file, `${JSON.stringify(b, null, 2)}\n`);
   // The line shows the median to four decimals; the file keeps it unrounded.

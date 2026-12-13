@@ -1,6 +1,6 @@
 # Engine setup steps
 
-The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. Names are placeholders in braces. "The first day" at the end puts the steps in order.
+The steps the maintainer carries out by hand before the engine takes its first item (#6389). Nothing here is created by the plugin: the identity, its credential, the weights file and the baseline live on the maintainer's machine or in GitHub's settings, never in a repository. The one exception is the medium baseline, which the maintainer measures and commits as `plugin/engine/baseline-medium.json` ("The medium baseline", below). Names are placeholders in braces. "The first day" at the end puts the steps in order.
 
 ## The engine's GitHub identity
 
@@ -152,6 +152,16 @@ A run's worktree is the one its `run-state.json` names, or for an archived run t
 `baseline.json` holds the counting rule it was computed under, and the report accepts it only while that matches the installed plugin's rule. A plugin update that changes the rule leaves an earlier `baseline.json` invalid: the report shows `baseline.json is not valid (rule must be the counting rule)` and no bar. Run the baseline again (above) after such an update.
 
 A result of fewer than ten records is thin: `baseline.json` says so, and the report shows the comparison as thin until the number is larger. `baseline.json` is written once, into the engine's folder on the maintainer's machine. It is never committed.
+
+### The medium baseline
+
+The medium route's bar needs the same measure for `size:medium` records: the median points per merged `size:medium` record of the session lane, counted by the same rule as above. Run it before the first switch-on, from the checkout that will carry the file:
+
+```
+node tools/engine-baseline.js --size medium
+```
+
+It takes the same `--archive`, `--config-dir` (once per account's config folder) and `--engine-dir` options and reads `weights.json` from the engine's folder, but it writes `plugin/engine/baseline-medium.json` into the checkout it runs from, and the maintainer commits that file. It exits 1 when no merged `size:medium` record qualifies. Only record and PR numbers, dates and points are kept in it, no session ids, transcript paths or token counts. A thin result (under ten records) is still committed; its `thin` field says so. If `weights.json` is rewritten before the switch-on, measure again, because the file records the weights' date and the engine's report, from the release that prints the medium route's bar, reads it only while that matches.
 
 ## Scoring the briefs on the replay set
 
