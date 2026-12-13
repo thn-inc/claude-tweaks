@@ -384,9 +384,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     ceilings += visit.ceilings;
     ({ trips, held, givenBack } = visit);
     handed = visit.material;
-    if (givenBack) { changed = []; break; }
-    // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
-    if (visit.empty) { changed = []; break; }
+    // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff; a give-back likewise
+    if (givenBack || visit.empty) { changed = []; break; }
     const { built, tree } = visit;
     changed = tree.changed;
     // tripBack: a trip within the limit hands the next visit `more` and starts it from the tested tree and the last
