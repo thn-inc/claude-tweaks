@@ -9,7 +9,7 @@ const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
-const { workerSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
+const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { replyText, launchReadOnly, launchResult } = require('./review');
 const judgeTry = require('./judge-try');
@@ -68,7 +68,7 @@ function keyFileTexts(workDir, paths) {
   return paths.map((p) => ({ path: p, text: held(workDir, p) }));
 }
 function held(workDir, p) {
-  if (typeof p !== 'string' || p === '' || path.isAbsolute(p) || /^[\\/]|^[A-Za-z]:/.test(p) || p.split(/[\\/]/).includes('..')) return null;
+  if (!isRepoRelative(p) || path.isAbsolute(p)) return null; // the plan's own files rule (shapes.js), and this platform's absolute form
   try {
     const real = resolveWithin(path.join(workDir, p), workDir);
     if (real === null || !fs.statSync(real).isFile()) return null;
