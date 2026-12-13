@@ -14,6 +14,8 @@
 
 ## Global Constraints
 
+- `plugin/bin/lib/engine/status.js` and `plugin/bin/lib/engine/loop.js` are deliberately unchanged: both print `baseState.failingBlock(...)` (status.js:295, loop.js:624, and `sayBlock` inside base-state), so the issue line lives in `failingBlock` once (Task 5) and their suites only verify it. The record's Key Files listed them as modified; the record body is corrected to this.
+
 - Labels: the module may add only `size:low` and `type:bug`, at filing, and may remove only `ready`, at a reopen. No call adds `ready`, `auto:build` or `auto:merge`.
 - The issue marker is `<!-- engine-base-failed {repoName} {sha7} {main|machine|cannot-tell} -->`, written only through `markerLine` (base-failed-marker.js) and always the body's last line. The comment marker is `<!-- engine-base-comment {repoName} {kind} {key hash} -->`, kind one of `changed`, `reopened`, `passed`, `still-failing`, always the comment's last line.
 - The body must pass `shapeGate` (plugin/bin/lib/issues/materialize-format.js) with `ok: true` in all six forms: `## Current State` (with `### Key Files` under it), `## Deliverables`, `## Acceptance Criteria`, `## Release Note`, none empty, no placeholder marker.
@@ -23,7 +25,7 @@
 - Claim rule: `claim.readClaim({ github, slug, number, host, machine, now })` is read once per action, just before its state change. It answers `own`, `foreign`, `absent`, `unreadable`. "Another lane's live claim" is `foreign` (the record says `claimed`: readClaim's real value is `foreign`), or `unreadable` while the issue carries `bot:in-progress` (claim.js `IN_PROGRESS_LABEL`). Then the engine comments only. `host` is `os.hostname()` and `machine` is `lock.readMachineId(dir)`, the values status.js passes.
 - A GitHub failure inside base-issue never throws into base-state: every entry point catches `claim.GithubError` and a `NoCredentialError`, prints one line through `say` (scrubbed with the caller's printer, cut with `files.collapse(…, 300)`) and returns. Nothing is written for the failed step, so the next call (onRetried, every hour) does it again. Any other error propagates.
 - Do not read `base-tests.json` (#6618's cache) to decide anything.
-- Proof(auth): the hub token's six permissions already hold every call this part makes. Each call name is a string literal at its call site and an existing key of `CALL_PERMISSIONS` (claim.js: `list issues`, `read an issue`, `file an issue`, `edit the body of an issue`, `comment on an issue`, `read the comments of an issue`, `close an issue`, `reopen an issue`, `remove a label`, `compare two commits`, `find the pull request of a commit`, `read the history of an issue`). No row is added, so `tests/bin-lib/engine/call-permissions.test.js` and `tests/engine-identity-proof.test.js` stay green unchanged, and Task 4's test asserts the fake saw no label add of `ready`, `auto:build` or `auto:merge`.
+- Auth: see Task 4 Step 3's `Proof(auth):` line.
 - Scope and edit discipline: "Commit tests only where the task asks for them or the repo already keeps tests for this kind of change, sized like the neighboring test files; scratch checks stay scratch. Touch only what the task requires — a pre-existing bug you notice is a follow-up to report, not a fix to fold in, unless the task cannot work without it. Don't reformat or "improve" adjacent code; edit in place rather than rewrite when the result is the same."
 
 Governing project skills (quoted verbatim; read each in full under `.claude/skills/` before editing):
@@ -151,6 +153,8 @@ Behaviour (record's decision table and deliverables):
   - Review Focus 3 and 5 tests.
 - [ ] **Step 2: Run** `node --test tests/bin-lib/engine/base-issue.test.js` — Expected: FAIL.
 - [ ] **Step 3: Implement** the entry points and `pullsBetween` (the PR list is read only at filing, for the main form).
+
+  Proof(auth): the hub token's six permissions already hold every call this part makes. Each call name is a string literal at its call site and an existing key of `CALL_PERMISSIONS` (claim.js: `list issues`, `read an issue`, `file an issue`, `edit the body of an issue`, `comment on an issue`, `read the comments of an issue`, `close an issue`, `reopen an issue`, `remove a label`, `compare two commits`, `find the pull request of a commit`, `read the history of an issue`). No row is added, so `tests/bin-lib/engine/call-permissions.test.js` and `tests/engine-identity-proof.test.js` stay green unchanged, and Task 4's test asserts the fake saw no label add of `ready`, `auto:build` or `auto:merge`.
 - [ ] **Step 4: Run** `node --test tests/bin-lib/engine/base-issue.test.js tests/bin-lib/engine/call-permissions.test.js tests/ready-gate-callers-conformance.test.js tests/bin-lib/engine/grant-reads.test.js` — Expected: PASS.
 - [ ] **Step 5: Commit** — `File and follow the failing-base issue — #7001`.
 
