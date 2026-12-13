@@ -8,8 +8,10 @@ const baseState = require(path.join(LIB, 'engine', 'base-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const { world, cardText, SLUG } = require('./engine-world');
-const { go, edit, kinds, waitingEvents } = require('./run-item-harness');
+const { go, edit, kinds, waitingEvents, failedOut } = require('./run-item-harness');
+const { readText } = require('../../helpers/read-skill');
 const { asked, AFTER } = require('./accept-fixture');
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
 const TEXT = `waits for the failing base of ${SLUG}: see engine status`;
@@ -201,4 +203,60 @@ test('AC6.2: at Accept with accept:approved on by an admin and accept:pending of
   w.queue.push(edit('after'));
   await go(w);
   assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'change'), `once a base passes the pass reads the answers as today: ${kinds(w).join(',')}`);
+});
+
+test('AC2.1: a bases.json holding {failure: tests, tests: []} loads and syncs without throwing, as one NO_TEST_LINE', (t) => {
+  const w = world(t);
+  baseState.recordFailing(w.dir, SLUG, { base: 'a'.repeat(40), failure: 'tests', tests: [], changed: 'cannot-tell', lastPassed: null });
+  const sync = () => baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' });
+  assert.deepStrictEqual(sync(), [SLUG]);
+  assert.deepStrictEqual(sync(), []); // the next start writes nothing new
+  assert.deepStrictEqual(baseState.failingOf(w.dir, SLUG).tests, [baseState.NO_TEST_LINE]);
+  const waits = waitingEvents(w).filter((e) => e.cause === 'base-failed');
+  assert.strictEqual(waits.length, 1);
+  assert.strictEqual(waits[0].failingTests, 1);
+  assert.deepStrictEqual(shapes.validateEvent(waits[0]).errors || [], []);
+});
+
+test('a saved tests failure whose tests field is missing or not an array reads as one NO_TEST_LINE; an install failure keeps tests []', (t) => {
+  const w = world(t);
+  baseState.recordFailing(w.dir, SLUG, { base: 'a'.repeat(40), failure: 'tests', changed: 'cannot-tell', lastPassed: null });
+  baseState.recordFailing(w.dir, 'acme/other', { base: 'b'.repeat(40), failure: 'install', tests: [], changed: 'cannot-tell', lastPassed: null });
+  assert.deepStrictEqual(baseState.failingOf(w.dir, SLUG).tests, [baseState.NO_TEST_LINE]);
+  assert.deepStrictEqual(baseState.failingOf(w.dir, 'acme/other').tests, []);
+  assert.deepStrictEqual(baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' }).sort(), [SLUG, 'acme/other'].sort());
+  const waits = waitingEvents(w).filter((e) => e.cause === 'base-failed');
+  assert.deepStrictEqual(waits.map((e) => [e.repo, e.failure, e.failingTests]), [[SLUG, 'tests', 1], ['acme/other', 'install', 0]]);
+  for (const e of waits) assert.deepStrictEqual(shapes.validateEvent(e).errors || [], []);
+  // a later update writes load()'s repair back: the file on disk holds the one NO_TEST_LINE
+  baseState.recordPass(w.dir, SLUG, { base: 'c'.repeat(40), endedAt: w.now, command: 'npm test', install: null, machine: null });
+  assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'bases.json'))).repos[SLUG].failing.tests, [baseState.NO_TEST_LINE]);
+  // a hand-edited file whose tests is not an array reads the same way
+  baseState.recordFailing(w.dir, 'acme/third', { base: 'd'.repeat(40), failure: 'tests', tests: 'not ok 1 - x', changed: 'cannot-tell', lastPassed: null });
+  assert.deepStrictEqual(baseState.failingOf(w.dir, 'acme/third').tests, [baseState.NO_TEST_LINE]);
+});
+
+test('AC1.1 AC1.2: a red base whose output names no failing test enters the failing state with one NO_TEST_LINE and a valid waiting event; the engine starts again', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('Error: Cannot find module ./setup\n'));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  const saved = JSON.parse(readText(path.join(w.dir, 'bases.json'))).repos[SLUG].failing; // on disk, not through load()
+  assert.deepStrictEqual([saved.failure, saved.tests], ['tests', [baseState.NO_TEST_LINE]]);
+  const waits = waitingEvents(w).filter((e) => e.cause === 'base-failed');
+  assert.strictEqual(waits.length, 1);
+  assert.strictEqual(waits[0].failingTests, 1);
+  assert.deepStrictEqual(shapes.validateEvent(waits[0]).errors || [], []);
+  // the engine's start: syncWaits neither throws nor writes again
+  assert.deepStrictEqual(baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' }), []);
+  // AC1.2: the next cycle re-runs the base, gets the same empty output, and reads it as the same verdict
+  const waitsBefore = waitingEvents(w).length;
+  w.tick(baseState.BASE_RETRY_MS);
+  w.baseQueue.push(failedOut('Error: Cannot find module ./setup\n'));
+  const ctx = { dir: w.dir, github: w.github, exec: w.exec, proc: shapes.loadProcess(), now: () => w.now, scrub: (x) => x, account: 'engine-bot', runTestCommand: w.testRunner, runInstallCommand: async () => { throw new Error('no install expected'); }, openPackages: (outDir) => ({ store: outDir, home: outDir, close: () => null }) };
+  const card = checkpoint.readAdmit(w.itemDir).projectCard;
+  assert.strictEqual(await baseState.retryFailing(ctx, { repo: SLUG, card }), 'same');
+  assert.strictEqual(waitingEvents(w).length, waitsBefore);
 });
