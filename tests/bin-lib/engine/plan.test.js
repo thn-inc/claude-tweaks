@@ -8,6 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const { loadProcess } = require(path.join(LIB, 'shapes'));
 const plan = require(path.join(LIB, 'plan'));
+const { readText } = require('../../helpers/read-skill');
 
 const proc = loadProcess();
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'plan-test-'));
@@ -284,7 +285,7 @@ test('planEnd: a dead process is card none, silence is silence, a fault or a sto
 });
 
 test('the shipped brief fills with turns and tasks, holds only those tokens, and fits its pin', () => {
-  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'plan.md'), 'utf8');
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
   const { fillBrief } = require(path.join(LIB, 'worker-material'));
   const filled = fillBrief(brief, { turns: 30, tasks: 8, titleMax: 120, wordsMax: 300, planChars: 16000 });
   assert.ok(filled.includes('30 turns') && filled.includes('at most 8 tasks'));
