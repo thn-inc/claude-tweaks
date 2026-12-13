@@ -1,41 +1,45 @@
-# Engine Test step (#6946): runs the project card's tests.baseline the way the
-# engine's Test step runs it, on every pull request.
+# engine sandbox (macOS) (#7004): runs the whole test set the way the engine's Test step runs it, on every pull request.
 #
-# What it proves: the card's baseline command passes under the engine's macOS
-# Seatbelt profile and reduced environment, in a standalone clone at an
-# engine-length item folder. The tool runs `engine sandbox`'s module, which runs
-# the card's baseline through the engine's own Test step (runTest). A change to
-# the profile or the Test step is picked up automatically, because the tool keeps
-# no copy of either.
+# What it proves: `engine sandbox` passes under the engine's macOS Seatbelt profile and reduced environment, in a standalone
+# clone at an engine-length item folder. This workflow only calls the command: it holds no test list and no sandbox rule, and
+# the shape test pins that. A change to the profile, the Test step or the list of tests the command skips is picked up
+# automatically, because the workflow keeps no copy of any of them.
 #
-# What it does not prove: the loopback and setuid-ps suites the card excludes
-# from its baseline. test.yml runs those.
+# The job's display name, engine sandbox (macOS), is the name of the required check. Renaming this workflow, the job id or the
+# display name orphans the branch rule: the required check then waits forever for a run that never reports.
 #
-# No paths filter on purpose: a skipped path-filtered workflow leaves a required
-# check waiting forever. Making engine-test-step a required check is a repository
-# setting a human makes once main is green under it. Every push cancels the run
-# in progress.
+# No paths filter on purpose: a skipped path-filtered workflow leaves a required check waiting forever. Every push to a pull
+# request cancels the run in progress; a run on main or on the schedule is never cancelled.
+#
+# Runs on main and daily: a green run on main uploads the release it ran as the engine-release artifact, and the next run
+# looks that artifact up and passes it to the command as --last-green. A missing, expired or junk artifact, or a failed
+# lookup (a fork's pull request has a read-restricted token), means no --last-green; the lookup never fails the job.
 name: engine-test-step
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'
   workflow_dispatch:
 
 concurrency:
-  group: engine-test-step-${{ github.ref }}
-  cancel-in-progress: true
+  group: engine-test-step-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   engine-test-step:
-    name: engine Test step (macos-latest)
+    name: engine sandbox (macOS)
     runs-on: macos-latest
     # The card's baseline took 3581 s on macos-latest (run 48972169923), so 60 minutes cancelled it.
     timeout-minutes: 120
     env:
-      # Kept for parity with macos-release-check.yml and for any git the tool itself runs outside the sandbox. It does not
+      # Kept for parity with macos-release-check.yml and for any git the command itself runs outside the sandbox. It does not
       # reach the sandboxed command: runTestCommand's testEnv passes on only PATH, HOME, USER and LANG.
       GIT_AUTHOR_NAME: ci
       GIT_AUTHOR_EMAIL: ci@invalid.example
@@ -49,9 +53,48 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Run the card's baseline under the engine's sandbox
+      - name: Read the release of main's last green run
+        id: last-green
         shell: bash
-        run: node tools/engine-test-step-ci.js --log "$RUNNER_TEMP/engine-test-step.log"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=""
+          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow engine-test-step.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null) || id=""
+          if [ -n "$id" ] && gh run download "$id" --repo "$GITHUB_REPOSITORY" --name engine-release --dir "$RUNNER_TEMP/last-green" >/dev/null 2>&1; then
+            first=$(head -n 1 "$RUNNER_TEMP/last-green/engine-release.txt" 2>/dev/null) || first=""
+            if printf '%s\n' "$first" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              release="$first"
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - name: Run the engine sandbox check
+        shell: bash
+        env:
+          LAST_GREEN: ${{ steps.last-green.outputs.release }}
+        run: |
+          args=()
+          if [ -n "$LAST_GREEN" ]; then
+            args+=(--last-green "$LAST_GREEN")
+          fi
+          node plugin/bin/engine.js sandbox --log "$RUNNER_TEMP/engine-test-step.log" "${args[@]}" | tee "$RUNNER_TEMP/engine-sandbox.out"
+      - name: Take the release this run used
+        id: release
+        if: success() && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          sed -n -E '1s/^engine sandbox \(macOS\) · engine ([^ ]+) - passed$/\1/p' "$RUNNER_TEMP/engine-sandbox.out" > "$RUNNER_TEMP/engine-release.txt"
+          if [ ! -s "$RUNNER_TEMP/engine-release.txt" ]; then
+            echo "the command's first line is not an engine sandbox (macOS) verdict, so there is no release to upload" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: success() && github.ref == 'refs/heads/main'
+        with:
+          name: engine-release
+          path: ${{ runner.temp }}/engine-release.txt
+          retention-days: 90
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()
         with:
