@@ -23,6 +23,7 @@ const MET = stampOf([10, 11]);
 const UNDER = stampOf([10, 8]);
 const NONE = readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] } } }));
 const BAR = { v: 1, medium: { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 } };
+const STAMPED = readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['plugin/engine/process.json', 'plugin/engine/briefs/implement.md'], files: {}, runs: [] } } }));
 const rel = (stamps, p = proc) => ({ process: p, stamps, bar: BAR, protectedNames: PROTECTED_NAMES });
 const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
 const base = (o = {}) => ({
@@ -98,7 +99,7 @@ const CARRY = {
   blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
   'failing-base': ['session', 'failing-base'], 'given-back': ['session', 'given-back'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
   'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
-  paths: ['session', 'screen-path'], 'conventions-too-long': ['session', 'conventions-too-long'],
+  paths: { off: ['session', 'screen-path'], on: ['session', 'no-write-path'] }, 'conventions-too-long': ['session', 'conventions-too-long'],
   'too-long': ['session', 'body-too-long'], 'too-large': ['session', 'large'], size: { on: ['engine', 'medium'] },
 };
 // Behind the line a length mark and a medium-only mark cannot be on one issue (Plan review decision 1): the line-on walk runs once on
@@ -111,7 +112,7 @@ const factsWith = (on, line) => {
   const labels = on.has('not-small') || on.has('size') || on.has('too-large') ? MEDIUM : ['ready', 'size:low', 'auto:build'];
   const body = `${on.has('body-too-long') || on.has('too-long') ? LONG : 'A body.'}\n${on.has('failing-base') ? `${MARKER}\n` : ''}`;
   return base({
-    ...(on.has('paths') ? SCREEN : {}), ...(on.has('conventions-too-long') ? OVER : {}),
+    ...(on.has('paths') ? (line === 'on' ? { keyFiles: ['.claude/skills/x/SKILL.md'] } : SCREEN) : {}), ...(on.has('conventions-too-long') ? OVER : {}),
     issue: { state: 'OPEN', labels, body, parent: null, subIssues: on.has('part-of-an-order') ? 2 : 0 },
     ...(on.has('claim') ? { claim: 'foreign', claimDetail: 'claimed by run r-1' } : {}),
     granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'),
@@ -131,6 +132,10 @@ test('#7015 mark 8 order: behind the line the path checks come before the length
   assert.deepStrictEqual(said(verdict(longScreen('off'), RELEASE)), ['session', 'body-too-long']);
   // a size:low issue with OVER conventions and a screen-path key file: screen-path either way (paths came first already)
   for (const line of ['on', 'off']) assert.deepStrictEqual(said(verdict(base({ ...SCREEN, ...OVER, setting: { small: line === 'on', wider: line === 'on' } }), RELEASE)), ['session', 'screen-path'], line);
+  // behind the line a no-write path or a scored file also comes before the length checks, in the order screen path, no-write path, scored file (pathReason)
+  const pathsOn = (keyFile, o) => base({ keyFiles: [keyFile], setting: WIDER.setting, ...o });
+  assert.deepStrictEqual(said(verdict(issue({ body: LONG }, { keyFiles: ['.claude/skills/x/SKILL.md'], setting: WIDER.setting }), rel(STAMPED))), ['session', 'no-write-path']);
+  assert.deepStrictEqual(said(verdict(pathsOn('plugin/engine/process.json', OVER), rel(STAMPED))), ['session', 'scored-file']);
   // behind the line the conventions limit is read after the body's, for a small item
   assert.deepStrictEqual(said(verdict(base({ ...OVER, ...WIDER }), RELEASE)), ['session', 'conventions-too-long']);
 });
@@ -574,7 +579,7 @@ const engineMedium = { verdict: 'engine', route: 'medium' };
 test('#7015 AC1.1 AC1.2: a medium item is the engine\'s on route medium only when the medium stamp met its bar', () => {
   assert.deepStrictEqual(verdict(MED(), rel(MET)), engineMedium);
   for (const s of [UNDER, NONE, { ok: false, error: 'x' }]) assert.deepStrictEqual(said(verdict(MED(), rel(s))), ['session', 'not-small']);
-  assert.deepStrictEqual(said(verdict(MED(), { process: proc })), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(MED(), { process: proc, protectedNames: PROTECTED_NAMES })), ['session', 'not-small']);
   assert.strictEqual(verdict(MED(), rel(UNDER)).text, 'acme/widgets#7 is labelled size:medium; the medium route of this release has not met its bar');
 });
 
@@ -644,6 +649,36 @@ test('#7015 AC2.1: with the line absent this task\'s fixtures keep today\'s verd
   for (const f of [MED(), MED({ keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), issue({ labels: ['ready', 'size:high', 'auto:build'] })]) {
     assert.deepStrictEqual(said(verdict(off(f), rel(MET))), ['session', 'not-small']);
   }
+});
+
+const at = (paths, screens = []) => door.pathReason(paths, { card: { screens }, release: rel(STAMPED) });
+test('#7015 AC7.1 AC7.2: a protected path is no-write-path and a scored file is scored-file; near misses are no hit', () => {
+  assert.deepStrictEqual(at(['.claude/skills/x/SKILL.md']), { path: '.claude/skills/x/SKILL.md', reason: 'no-write-path' });
+  for (const p of ['sub/.git/config', '.vscode']) assert.strictEqual(at([p]).reason, 'no-write-path', p);
+  assert.deepStrictEqual(at(['plugin/engine/briefs/implement.md']), { path: 'plugin/engine/briefs/implement.md', reason: 'scored-file' });
+  for (const p of ['.claudex/a', 'a.git/b', 'docs/.claude', 'src/a.js']) assert.strictEqual(at([p]), null, p);
+  assert.deepStrictEqual(at(['plugin/engine/process.json', 'src/ui/x.js', '.git/HEAD'], ['src/ui/**']), { path: 'src/ui/x.js', reason: 'screen-path' });
+  assert.throws(() => door.pathReason(['.git/x'], { card: { screens: [] }, release: { process: proc } }), TypeError);
+});
+test('#7015 AC7.1 AC7.2: behind the line the key files give no-write-path and scored-file; with the line absent the item is the engine\'s', () => {
+  const f = (k, wider = true) => base({ keyFiles: [k], setting: { small: true, wider } });
+  assert.deepStrictEqual(said(verdict(f('.claude/skills/x/SKILL.md'), rel(STAMPED))), ['session', 'no-write-path']);
+  assert.deepStrictEqual(said(verdict(f('plugin/engine/briefs/implement.md'), rel(STAMPED))), ['session', 'scored-file']);
+  assert.strictEqual(verdict(f('.claude/skills/x/SKILL.md'), rel(STAMPED)).text, 'acme/widgets#7 names .claude/skills/x/SKILL.md, a path no worker may write');
+  assert.strictEqual(verdict(f('plugin/engine/briefs/implement.md'), rel(STAMPED)).text, 'acme/widgets#7 names plugin/engine/briefs/implement.md, a scored file of this release');
+  for (const k of ['.claude/skills/x/SKILL.md', 'plugin/engine/briefs/implement.md']) assert.deepStrictEqual(verdict(f(k, false), rel(STAMPED)), { verdict: 'engine', route: 'small' });
+});
+test('#7015 AC5.1: set-aside comes before a screen path (mark 7 before mark 8)', () => {
+  assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...SCREEN, setAside: true }), rel(STAMPED))), ['session', 'set-aside']);
+});
+test('#7015 AC7.3: a key file not on main counts 0 and is no hit', () => {
+  const f = MED({ keyFiles: ['gone.js'], keyFileSizes: [{ path: 'gone.js', chars: 0 }] });
+  assert.deepStrictEqual(verdict(f, rel(MET)), engineMedium);
+});
+test('every reason has its words, and every door reason is a refused reason', () => {
+  assert.deepStrictEqual(Object.keys(REASON_WORDS).sort(), [...REASONS].sort());
+  for (const r of REASONS) assert.ok(shapes.REFUSED_REASONS.includes(r), r);
+  assert.deepStrictEqual(Object.keys(REASON_WORDS).slice(0, 4), ['screen-path', 'no-write-path', 'scored-file', 'large']);
 });
 
 test('large is a reason with words, a refused reason and a text of its own', () => {

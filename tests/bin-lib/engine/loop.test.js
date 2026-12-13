@@ -480,6 +480,13 @@ test('#7015 AC10.1: behind the line with a met medium stamp, a granted size:medi
   assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [1, 2]);
 });
 
+test('#7015 AC10.1: behind the line a size:medium single naming a scored file is not a candidate', (t) => {
+  const scored = readStamps(JSON.stringify({ v: 2, routes: { ...JSON.parse(JSON.stringify(MET_STAMPS.routes)), small: { hash: 'h', scored: ['plugin/engine/process.json'], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] } } }));
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)], bodies: { 'acme/widgets#2': '### Key Files\n\n- `plugin/engine/process.json`\n' } });
+  const r = w.list({ doorWho: () => ({ ...WHO(), release: { ...metRelease(), stamps: scored } }) });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+});
+
 test('#7015 AC10.2: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
   for (const policy of [null, 'engine-takes-small: on\n']) {
     const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 } });

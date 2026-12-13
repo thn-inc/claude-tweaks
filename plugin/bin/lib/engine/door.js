@@ -37,9 +37,11 @@ const { routeVerdict } = require('./stamps');
 const { sizeVisit } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const REASONS = Object.freeze(['blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long', 'large']);
+const REASONS = Object.freeze(['blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
+  'no-write-path': 'a path no worker may write',
+  'scored-file': 'a scored file',
   large: 'large',
   'body-too-long': 'too long',
   'conventions-too-long': 'too long',
@@ -159,10 +161,14 @@ const MARKS = Object.freeze([
   {
     name: 'paths', card: true,
     read: (facts, release, ctx) => {
-      for (const file of facts.keyFiles) {
-        if (matchesAny(file, facts.card.screens)) return session('screen-path', `${ctx.where} names ${oneLine(file)}, a screen path of the project card`);
+      if (!facts.setting.wider || release === null) { // the line absent: today's screen check
+        for (const file of facts.keyFiles) {
+          if (matchesAny(file, facts.card.screens)) return session('screen-path', `${ctx.where} names ${oneLine(file)}, a screen path of the project card`);
+        }
+        return null;
       }
-      return null;
+      const hit = pathReason(facts.keyFiles, { card: facts.card, release });
+      return hit === null ? null : session(hit.reason, `${ctx.where} names ${oneLine(hit.path)}, ${PATH_TEXT[hit.reason]}`);
     },
   },
   { name: 'conventions-too-long', line: 'off', card: true, read: (facts, release, ctx) => conventionsTooLong(facts, release, ctx) },
@@ -188,6 +194,33 @@ const MARKS = Object.freeze([
     },
   },
 ].map((m) => Object.freeze(m)));
+
+const PATH_TEXT = Object.freeze({ 'screen-path': 'a screen path of the project card', 'no-write-path': 'a path no worker may write', 'scored-file': 'a scored file of this release' });
+
+// Whether the `/`-separated segments of `name` appear as consecutive whole segments of `p`, at any depth (sandbox.js `anyDepth`).
+function hasSegments(p, name) {
+  const have = p.split('/');
+  const want = name.split('/');
+  for (let i = 0; i + want.length <= have.length; i++) if (want.every((s, k) => have[i + k] === s)) return true;
+  return false;
+}
+
+// The first key file the door cannot leave to the engine for its path: a reason is tried over every path before the next reason.
+// -> { path, reason } | null. `release.protectedNames` must be an array (TypeError); the scored lists count only when the stamp read.
+function pathReason(paths, { card, release }) {
+  if (!Array.isArray(release.protectedNames)) throw new TypeError('the release holds no protected names');
+  const screen = paths.find((p) => matchesAny(p, card.screens));
+  if (screen !== undefined) return { path: screen, reason: 'screen-path' };
+  const noWrite = paths.find((p) => release.protectedNames.some((n) => hasSegments(p, n)));
+  if (noWrite !== undefined) return { path: noWrite, reason: 'no-write-path' };
+  const { stamps } = release;
+  if (stamps && stamps.ok) {
+    const scored = new Set(Object.values(stamps.routes).flatMap((e) => e.scored));
+    const hit = paths.find((p) => scored.has(p));
+    if (hit !== undefined) return { path: hit, reason: 'scored-file' };
+  }
+  return null;
+}
 
 function bodyTooLong(facts, release, ctx) {
   const max = limits(release.process);
@@ -497,4 +530,4 @@ function cachedFiles(client) {
   return out;
 }
 
-module.exports = { verdict, MARKS, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
+module.exports = { verdict, pathReason, MARKS, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
