@@ -27,3 +27,4 @@
 | 23 | review/hindsight | [skill: engine-output-path-scrubbing] a step module's own say helper wired into a library say callback uses the event scrubber | deferred | staged staged/reflect-1.md (Destination: edit the skill's Anti-Patterns table) |
 | 24 | wrap-up | Friction: the gap-sweep log instruction plus log-decision.js's own prefix wrote a doubled STAGED prefix | accepted | below the materiality floor — digested at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7674315664 |
 | 25 | wrap-up | Near-miss: an un-redirected npm test lost its failure to output truncation; the impact run was repeated (12 min) | accepted | don't capture: already a saved memory (test-run-pitfalls: redirect npm test to a file); a lapse, not a new learning |
+| 26 | wrap-up | pr — PR #7106 — this run's own pr-first PR; disposition is Phase 4's merge decision | observation | — |
