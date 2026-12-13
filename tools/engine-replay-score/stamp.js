@@ -19,7 +19,7 @@ const SCORED_DIRS = ['plugin/engine/briefs', 'docs/workers'];
 // The scored-files table: each row also covers the route's part of plugin/engine/process.json. The medium route's parts
 // add their own briefs to its row.
 const ROUTE_ROWS = {
-  small: { files: ['plugin/engine/briefs/implement.md', 'plugin/engine/briefs/review.md'], dirs: ['docs/workers'] },
+  small: { files: ['plugin/engine/briefs/implement.md', 'plugin/engine/briefs/needs.md', 'plugin/engine/briefs/review.md'], dirs: ['docs/workers'] },
   medium: { files: [], dirs: [] },
 };
 const NOTE = 'Scored on the replay set, not judged acceptable: a ritual gate, not a regression check. Rewrite it only by running node tools/engine-replay-score.js <replay set>.';
