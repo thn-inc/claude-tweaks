@@ -177,6 +177,8 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
       calls.push(args);
       const claimRead = /^repos\/([^/]+\/[^/]+)\/contents\/claims\/issue-(\d+)\.json/.exec(String(args[0]));
       if (claimRead) return { stdout: null, failure: null, status: 404 };
+      // the door's given-back read (#7017): no part in these worlds carries an engine comment
+      if (/^repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(String(args[0]))) return { stdout: '', failure: null, status: null };
       const evRead = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/events$/.exec(String(args[0]));
       if (evRead) {
         const rows = rowsFor(evRead[1], Number(evRead[2]));

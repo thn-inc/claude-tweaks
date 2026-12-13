@@ -59,6 +59,7 @@ const identity = require('./identity');
 const events = require('./events');
 const admitMod = require('./admit');
 const endMod = require('./end');
+const giveBack = require('./give-back');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
@@ -191,8 +192,10 @@ function endUnheld(s, lacksGrant = null) {
 // nothing, so a Merge step is left to it. The exception is a HELD item at a Merge step before land: runMerge never runs for a
 // held item (its answers are carried instead), so the grant is read here, and a removal is a stop, never a hold.
 const BEFORE_LAND = ['open', 'ci', 'facts', 'land'];
+// An end begun earlier is finished: a give-back (#7017) by its own act, any other by end.js. Routed here so end.js and give-back.js never require each other.
+const endBegun = (s, reason) => (reason === 'given-back' ? giveBack.resumeGiveBack(s) : endMod.endFor(s, reason));
 function grantStep(s, cp) {
-  if (cp.ending) return endMod.endFor(s, cp.ending.reason);
+  if (cp.ending) return endBegun(s, cp.ending.reason);
   const mergePhase = merge.phaseOfMerge(cp);
   if (mergePhase !== null && !(cp.held && !cp.mergeCommit && BEFORE_LAND.includes(mergePhase))) return null;
   if (!buildGrantOf(s).on) return endMod.endFor(s, 'grant-removed');
@@ -1025,7 +1028,7 @@ async function drive(s) {
     if (cp.asking && !cp.held) { withdrawAsking(s, cp); continue; }
     // an end without a merge that did not finish (a failed release keeps the folder and `ending`): it is repeated, not held;
     // grantStep does it for a caller with a gate, so this is for one whose deps have no beforeStep
-    if (cp.ending) return { ...endMod.endFor(s, cp.ending.reason), taken: true };
+    if (cp.ending) return { ...endBegun(s, cp.ending.reason), taken: true };
     // a held item: its answers and the hand actions on it are carried out (answers.js); none, and it is said and left as it is
     if (cp.held) {
       const carried = await answers.carry(s, cp, { tripBack, materialOf });
