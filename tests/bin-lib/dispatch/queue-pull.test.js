@@ -4597,6 +4597,9 @@ test('#7015: doorReader hands the door the release it is given', () => {
   const read = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, release: loadRelease({ process: tiny }) }));
   const v = read(9101);
   assert.deepEqual([v.verdict, v.reason], ['session', 'body-too-long']);
+  // control: the default release lets the same body through
+  const dflt = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW }))(9101);
+  assert.deepEqual([dflt.verdict, dflt.route], ['engine', 'small']);
 });
 
 test('engine-small: the default doorClient reads through the pull\'s run with gh, the process data and the clock', () => {

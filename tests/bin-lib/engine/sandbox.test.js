@@ -7,13 +7,19 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   PROBED_PLATFORMS, SANDBOX_EXEC, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertNotHome, assertCommand, toolchainRoots, TEST_ENV,
-  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
+  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv, PROTECTED_NAMES,
 } = require(path.join(LIB, 'engine', 'sandbox'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
 const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
-const { PROTECTED_NAMES } = require(path.join(LIB, 'engine', 'sandbox'));
 
 const BUILD = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
+
+// The regex of the profile line that starts with `prefix (regex `, which must come after line index `after`.
+const regexIn = (lines, prefix, after = -1) => {
+  const at = lines.findIndex((l) => l.startsWith(prefix + ' (regex '));
+  assert.ok(at > after, prefix);
+  return new RegExp(JSON.parse(lines[at].slice((prefix + ' (regex ').length, -2)));
+};
 const REVIEW = ['Read', 'Grep', 'Glob'];
 // Not an account: a made-up home, kept off the real `/Users` tree so no test names one.
 const HOME = '/home/ann';
@@ -178,11 +184,7 @@ test('seatbeltProfile: the names the CLI protects, and .git, are denied at any d
   const wc = '/home/ann/a.b (c) [d] "e" \\f';
   const lines = profileOf({ workingCopy: wc }).split('\n');
   const writable = lines.findIndex((l) => l.startsWith('(allow file-write*'));
-  const regexOf = (prefix) => {
-    const at = lines.findIndex((l) => l.startsWith(prefix + ' (regex '));
-    assert.ok(at > writable, prefix);
-    return new RegExp(JSON.parse(lines[at].slice((prefix + ' (regex ').length, -2)));
-  };
+  const regexOf = (prefix) => regexIn(lines, prefix, writable);
   const names = ['.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json', '.vscode', '.idea',
     '.claude/commands', '.claude/agents', '.claude/skills', '.claude/hooks', '.claude/settings.json', '.claude/settings.local.json', '.git'];
   const denied = regexOf('(deny file-write*');
@@ -197,8 +199,7 @@ test('seatbeltProfile: the names the CLI protects, and .git, are denied at any d
 
 test('PROTECTED_NAMES is the one list the Seatbelt profile and the door read', () => {
   const wc = '/home/ann/work/copy';
-  const line = profileOf({ workingCopy: wc }).split('\n').find((l) => l.startsWith('(deny file-write* (regex '));
-  const denied = new RegExp(JSON.parse(line.slice('(deny file-write* (regex '.length, -2)));
+  const denied = regexIn(profileOf({ workingCopy: wc }).split('\n'), '(deny file-write*');
   for (const n of PROTECTED_NAMES) assert.match(wc + '/' + n, denied, n);
   assert.strictEqual(loadRelease().protectedNames, PROTECTED_NAMES);
 });

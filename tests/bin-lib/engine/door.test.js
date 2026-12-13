@@ -156,9 +156,6 @@ for (const line of ['off', 'on']) {
     });
   }
 }
-test('AC2.1: with the line absent every fixture keeps the verdict the door gave before MARKS', () => {
-  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict(facts, RELEASE)), want, id);
-});
 test('a card mark on facts with no card throws only when the walk reaches one; an early verdict needs no card', () => {
   const noCard = { card: null, keyFiles: null, conventionChars: null };
   assert.deepStrictEqual(said(verdict(base({ ...noCard, setAside: true }), RELEASE)), ['session', 'set-aside']);

@@ -897,11 +897,8 @@ test('#7015 AC14: behind the line every hold\'s question ends with the three set
   }
 });
 
-test('#7015 AC14: with the line absent the question is byte-identical to today\'s', () => {
-  for (const reason of Object.keys(HOLDS)) {
-    assert.strictEqual(questionText(input(reason, { wider: false })), questionText(input(reason)), reason);
-    assert.ok(!questionText(input(reason)).includes('set-aside'), reason);
-  }
+test('#7015 AC14: with the line absent no hold\'s question carries the set-aside lines (the guarded-file and ceiling goldens above pin today\'s text)', () => {
+  for (const reason of Object.keys(HOLDS)) assert.ok(!questionText(input(reason)).includes('set-aside'), reason);
 });
 
 test('#7015 AC14: with a deputy draft the three lines sit before the draft marker', () => {

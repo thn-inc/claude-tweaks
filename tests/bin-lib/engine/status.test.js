@@ -1299,7 +1299,7 @@ test('#7015: doorRows hands the door the release it is given', (t) => {
   const args = { github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() };
   assert.deepStrictEqual(status.doorRows(args)[0].items, [], 'the shipped process data takes the world\'s ready item');
   assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long', givenBack: undefined }]);
-  assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines.length, 1);
+  assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines, ['  acme/widgets #7   too long']);
 });
 
 test('AC12: a list that stopped at the cap says so in the count block and in --not-taken, and a complete list does not', (t) => {

@@ -389,11 +389,6 @@ test('the refused, paused and resumed kinds require their fields and pass as the
   assert.deepStrictEqual([resumedLine().repo, resumedLine().item, resumedLine().by], [null, null, 'maintainer']);
 });
 
-test('#7015: REFUSED_REASONS gains large, no-write-path and scored-file, add-only at the end', () => {
-  assert.deepStrictEqual(REFUSED_REASONS.slice(-3), ['large', 'no-write-path', 'scored-file']);
-  for (const reason of ['large', 'no-write-path', 'scored-file']) assert.ok(validateEvent({ ...copy(refusedLine()), reason }).ok, reason);
-});
-
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
