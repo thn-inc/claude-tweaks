@@ -373,6 +373,11 @@ test('AC5.4: two engine comments with the marker match once, the newest kept', (
   assert.deepStrictEqual([f.givenBack.id, verdict(f, RELEASE).reason], [300, 'given-back']);
 });
 
+test('mark 5 before mark 6: an issue with the failing-base body marker and a given-back comment is failing-base', () => {
+  const w = note(withIssue(world(), { body: `A body.\n${MARKER}\n` }), GB());
+  assert.deepStrictEqual(seen(w), ['session', 'failing-base']);
+});
+
 test('AC7.1: the marker comment and a set-aside give given-back (mark 6 before mark 7)', () => {
   const w = note(world({ events: [asideEvent] }), GB());
   assert.deepStrictEqual(seen(w), ['session', 'given-back']);
