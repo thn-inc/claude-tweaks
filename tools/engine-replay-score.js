@@ -240,7 +240,7 @@ async function run(argv, given = {}) {
         let got;
         try {
           got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub, route, weights, wider,
-            deps: {}, signal: controller.signal });
+            deps: { warn }, signal: controller.signal });
         } catch (err) {
           got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
         }

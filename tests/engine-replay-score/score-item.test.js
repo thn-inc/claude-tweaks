@@ -787,7 +787,8 @@ test("a failing Test whose base fails too holds the item with the engine's text,
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
 });
 
-const PS_NOTE = 'A test you changed needs \`ps\`, which the test sandbox refuses: write the test without it.';
+const limitsMod = require('../../plugin/bin/lib/engine/limits');
+const PS_NOTE = limitsMod.refusalsOf(limitsMod.loadLimits()).find((r) => r.name === 'ps').note;
 const PS_OUT = (at) => ['✔ fine (1ms)', `  test at ${at}:3:1`, '✖ uses ps (2ms)', '    Error: ps: operation not permitted', '  more'].join('\n') + '\n';
 const failsWith = (output) => withBase(fakeRunner((n) => (n === 1 ? { outcome: 'failed', reason: null, output } : PASSED)));
 
@@ -843,10 +844,12 @@ test('a refusal check that throws falls through to the base comparison (#7016)',
   limits.loadLimits = () => { throw new Error('table unreadable'); };
   try {
     const runner = failsWith(PS_OUT('src/a.js'));
-    const { r } = await score({ runner });
+    const warned = [];
+    const { r } = await score({ runner, deps: { warn: (s) => warned.push(s) } });
     assert.strictEqual(r.notRun, undefined, r.notRun);
     assert.strictEqual(runner.baseCalls.length, 1);
     assert.strictEqual(r.line.trips, 1);
+    assert.deepStrictEqual(warned, ['item 42: the sandbox-refusal check was skipped: table unreadable'], 'the skipped check is said on stderr');
   } finally { limits.loadLimits = loadLimits; }
 });
 
@@ -1072,6 +1075,30 @@ test('parity: an auth death is a launch fault to the engine and the harness alik
   assert.deepStrictEqual(engine.seen, [fault]);
   assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged the auth death as the engine did');
   assert.ok(String(line.notRun).includes('could not log in'), line.notRun);
+});
+
+test('parity: a changed test\'s sandbox refusal is one trip, no base comparison and the same limit-note, to the engine and the harness alike (#7016)', async (t) => {
+  const { go, edit } = require('../bin-lib/engine/run-item-harness');
+  const mkTest = (workDir) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'tests', 'a.test.js'), '// a test\n'); };
+  const OUT = PS_OUT('tests/a.test.js');
+  const w = engineWorld.world(t);
+  w.queue.push({ act: ({ workDir }) => mkTest(workDir), card: engineWorld.cardText('done') }, edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: OUT } });
+  await go(w);
+  const material = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'material.json'), 'utf8'));
+  const runner = failsWith(OUT);
+  const launcher = fakeLauncher({ act: (opts, n) => { if (n === 1) mkTest(opts.workingCopy); } });
+  const { r, handed } = await withHanded(() => score({ runner, launcher }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1);
+  assert.strictEqual(w.cp().roundTrips, 1);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(w.baseRuns.length, 0, 'the engine ran no base comparison');
+  assert.strictEqual(runner.baseCalls.length, 0, 'the harness ran no base comparison');
+  assert.strictEqual(material['limit-note'], PS_NOTE);
+  assert.strictEqual(handed.build[1]['limit-note'], material['limit-note'], 'the second Build is handed the same note');
+  assert.ok(w.launches[1].input.includes(PS_NOTE));
+  assert.ok(launcher.calls.filter((c) => c.name.startsWith('build-'))[1].input.includes(PS_NOTE));
 });
 
 // passOf: one closed rule over the printed line, five conditions in a fixed order.

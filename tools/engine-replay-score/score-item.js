@@ -416,7 +416,11 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     if (!passed && !held) {
       try {
         refusal = limits.sandboxRefusal({ output: tested.output, refusals: limits.refusalsOf(limits.loadLimits()), workDir, changed });
-      } catch (_) { refusal = null; }
+      } catch (err) {
+        // as the engine says it (run-item's testPhase), on the run's stderr: a skipped check is never silent
+        refusal = null;
+        deps.warn(`item ${n}: the sandbox-refusal check was skipped: ${firstLine(err)}`);
+      }
       if (refusal && tripBack('tests-failed', { 'failing-output': tested.output, 'limit-note': refusal.note })) continue;
     }
     if (!passed && !held && !refusal) {
@@ -499,6 +503,7 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
     runInstallCommand: deps.runInstallCommand || worker.runInstallCommand,
     openPackages: deps.openPackages || worker.openPackages,
     now: deps.now || (() => new Date()),
+    warn: deps.warn || (() => {}),
   };
   try {
     const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, wider, scrub });

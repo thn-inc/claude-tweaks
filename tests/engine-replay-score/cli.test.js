@@ -401,6 +401,14 @@ test('usage names --wider, and --wider reaches scoreItem as wider: true, once on
   assert.deepEqual(u.err, [USAGE]);
 });
 
+test('a warning from scoreItem reaches stderr through the path scrubber (#7016)', async () => {
+  const s = setup();
+  const set = replaySet([1]);
+  s.deps.scoreItem = async ({ item, deps }) => { deps.warn(`item ${item.name}: skipped under ${set}`); return { line: lineOf(item.name) }; };
+  assert.equal(await run([set], s.deps), 0);
+  assert.ok(s.err.some((l) => l.startsWith('item 1: skipped under <replay set>')), s.err.join('|'));
+});
+
 test('usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line', async () => {
   const s = setup();
   const set = replaySet([1]);
