@@ -58,7 +58,8 @@ function replyText(outputFile) {
 // The read-only launch both read-only steps share (Review's reviewer, the plan station's planner): the checkpoint read (none is a
 // setup fault), `starts` written to disk before the launch so a name `{prefix}-{number}-{starts}` is never used twice, the launch with
 // Read, Grep and Glob and no test command, and any throw as a setup fault. `input` is the text, or a function of no arguments that
-// returns it (called after the checkpoint read, inside the guard). `ctx` is as runReview's.
+// returns it (called after the checkpoint read, inside the guard). `ctx` is as runReview's. `label` (default `prefix`) only
+// words the no-checkpoint setup fault ("before a {label} launch"); `prefix` sets the launch name.
 // -> { launch, name, starts } | { setupFault: true, detail }
 async function launchReadOnly({ ctx, step, prefix, label = prefix, input, signal }) {
   const { itemDir, workDir } = ctx;
