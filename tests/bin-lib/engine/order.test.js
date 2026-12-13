@@ -249,6 +249,7 @@ test('a pull request read that fails is unreadable, and an endpoint-level 404 on
   assert.equal(at({ reply: { stdout: null, failure: null, status: 404, error: 'gh: Not Found (HTTP 404)' } }), 'unreadable', 'neither an issue nor a pull request');
   assert.equal(at({ reply: { stdout: 'not json', failure: null, status: null } }), 'unreadable');
   assert.equal(at({ number: 5, merged: true, base: { ref: 'main' } }), 'unreadable', 'no default branch');
+  assert.equal(at({ number: 5, merged: true }), 'unreadable', 'no base at all');
   const four04 = fake({ fail: { stdout: null, failure: null, status: 404, error: 'gh: Not Found (HTTP 404)' } });
   assert.equal(order.mergedState({ github: four04, ref: REF }), 'unreadable');
   assert.deepEqual(four04.calls.map((c) => c.call), ['read whether a blocking part is merged']);

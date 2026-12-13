@@ -124,7 +124,7 @@ function pullMergedState(client, ref) {
   try { pr = JSON.parse(r.stdout); } catch { return 'unreadable'; }
   const base = pr && pr.base;
   const main = base && base.repo && base.repo.default_branch;
-  if (!pr || typeof pr.merged !== 'boolean' || typeof base.ref !== 'string' || typeof main !== 'string' || main === '') return 'unreadable';
+  if (!pr || typeof pr.merged !== 'boolean' || !base || typeof base.ref !== 'string' || typeof main !== 'string' || main === '') return 'unreadable';
   return pr.merged && base.ref === main ? 'merged' : 'not-merged';
 }
 
