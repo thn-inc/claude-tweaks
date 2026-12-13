@@ -3653,6 +3653,17 @@ function redirectRawTargets(t, quoting) {
   const kindsOf = quoting && quoting.spanKinds && maskArithmetic(quoting.raw, quoting.spanKinds);
   // The span kinds of token k when they still describe t[k] (no substitution rewrote it), else null.
   const kindsAt = (k) => (kindsOf && t[k] === quoting.raw[k] ? kindsOf[k] : null);
+  // #4211: the first bare `>` after the start of word token k (-1 when none). When a substitution
+  // rewrote the token its kinds are gone, but a `>` before the reference sits at the same index in
+  // the source, so it is found there (f12: `/main/leak>$V` with a whitespace-valued V).
+  const cutAt = (k) => {
+    const kk = kindsAt(k);
+    if (kk) return bareGtAfterStart(t[k], kk);
+    const info = amb ? amb.get(k) : null;
+    if (!kindsOf || !info || typeof t[k] !== 'string') return -1;
+    const rc = bareGtAfterStart(quoting.raw[k], kindsOf[k]);
+    return rc > 0 && rc < info.at && t[k].slice(0, rc) === quoting.raw[k].slice(0, rc) ? rc : -1;
+  };
   // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
   let later = [];
   for (let i = compoundBodyEnd(t, quoting); i < t.length; i += 1) {
@@ -3775,9 +3786,9 @@ function redirectRawTargets(t, quoting) {
           let nk = kindsAt(i);
           let nTok = t[i];
           // `x>ok>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned.
-          const nCut = bareGtAfterStart(nTok, nk);
+          const nCut = cutAt(i);
           const nAmbig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], nCut) : null;
-          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk.slice(0, nCut); i -= 1; }
+          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk ? nk.slice(0, nCut) : null; i -= 1; }
           let nw = wordBeforeCloser(nTok, nk);
           if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
           const nParen = nk ? nk[0] === 'b' : false;
@@ -3814,9 +3825,9 @@ function redirectRawTargets(t, quoting) {
         targetKinds = kindsAt(i);
         let wTok = t[i];
         // `x>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned (#4211).
-        const wCut = wTok === undefined ? -1 : bareGtAfterStart(wTok, targetKinds);
+        const wCut = wTok === undefined ? -1 : cutAt(i);
         ambig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], wCut) : null;
-        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds.slice(0, wCut); i -= 1; }
+        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds ? targetKinds.slice(0, wCut) : null; i -= 1; }
         word = wTok === undefined ? undefined : wordBeforeCloser(wTok, targetKinds);
       } else if (targetKinds) targetKinds = targetKinds.slice(1);
       const stdout = plainFd === '' || Number(plainFd) === 1; // Number(null) is 0: not stdout
