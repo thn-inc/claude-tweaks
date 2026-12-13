@@ -11,6 +11,13 @@ const crypto = require('node:crypto');
 const { markerLine } = require('./base-failed-marker');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
+const { GithubError, IN_PROGRESS_LABEL, readClaim } = require('./claim');
+const pulls = require('./pulls');
+const period = require('./period');
+const { oneLine } = require('./files');
+const { LABELS } = require('../issues/record-vocabulary');
+const { parseBaseFailedMarker } = require('./base-failed-marker');
+
 const baseState = () => require('./base-state');
 
 const BODY_LIMIT = 65536;
@@ -177,7 +184,7 @@ function currentStateOf(failing, pulls) {
     let second;
     if (failing.lastPassed === failing.base) second = 'Main at ' + sha + ' passed on the engine\'s machine' + onDay + ' and fails now, so the machine changed.';
     else if (run && run.same === false) second = head + '. The last base that passed there, ' + lp + ', fails ' + run.tests + ' now, so the machine changed.';
-    else second = head + '. The last base that passed there, ' + lp + ', fails the same ' + (isInstall(failing) ? 'step' : countOf(failing)) + ' now, so the machine changed.';
+    else second = head + '. The last base that passed there, ' + lp + ', fails ' + (isInstall(failing) ? 'its install step' : 'the same ' + countOf(failing)) + ' now, so the machine changed.';
     return [second, diff.length ? 'Differs from the last pass' + onDay + ': ' + diff.join(', ') : 'No recorded fact differs from the last pass' + onDay + '.'];
   }
   return [lp
@@ -196,12 +203,12 @@ function doneWhenOf(failing) {
   return ['Done when: a base passes on the engine\'s machine, after the machine is repaired or after a change to these tests or to the refused-suites file has merged.'];
 }
 
-function renderBody(failing, { repoName, number, held, pulls, scrub }, { keyMax, lineMax }) {
-  const files = keyFiles(failing);
+// files: the Key Files paths, already published (scrubbed and redacted) and wrapped as code spans.
+function renderBody(failing, { repoName, number, held, pulls, scrub, files }, { keyMax, lineMax }) {
   const shownFiles = files.slice(0, keyMax);
   const keyBullets = files.length === 0
     ? ['- none named by the failing output']
-    : [...shownFiles.map((f) => '- ' + codeSpan(publish(f, scrub))), ...(files.length > shownFiles.length ? ['- ... ' + (files.length - shownFiles.length) + ' more'] : [])];
+    : [...shownFiles.map((f) => '- ' + f), ...(files.length > shownFiles.length ? ['- ... ' + (files.length - shownFiles.length) + ' more'] : [])];
   return [
     ...leadOf(failing, number),
     '',
@@ -237,7 +244,9 @@ function renderBody(failing, { repoName, number, held, pulls, scrub }, { keyMax,
 // pulls: { numbers, more, count } or null (the fallback sentence); number: the issue's number, or null before it exists.
 // Past GitHub's body limit the failing list's lines and the Key Files bullets shorten, never a section or the marker.
 function issueBody(failing, { repoName, number = null, held = 0, pulls = null, scrub = identity } = {}) {
-  const opts = { repoName, number, held, pulls, scrub };
+  // Published once: the ladder below renders up to twenty times, and a path is scrubbed and redacted each time otherwise.
+  const files = keyFiles(failing).map((f) => codeSpan(publish(f, scrub)));
+  const opts = { repoName, number, held, pulls, scrub, files };
   for (const keyMax of [Infinity, 200, 50, 10, 0]) {
     for (const lineMax of [Infinity, 1000, 300, 100]) {
       const body = renderBody(failing, opts, { keyMax, lineMax });
@@ -294,6 +303,202 @@ function commentText(kind, failing, { repoName, held = 0, scrub = identity, clai
   return lines.join('\n');
 }
 
+// ---- The GitHub half: filing, following the base, the claim rule ----
+//
+// ctx is base-state's (dir, github, now, scrub) plus machine and machineId, which readClaim takes as its other callers pass
+// them; ctx.readClaim replaces claim.readClaim (a test seam). repo is the repository's slug, record(patch) writes
+// { issue?, filedTests?, filedChanged? } into its failing entry, say prints one line. A GitHub failure prints one line and
+// throws nothing: the next call (the hour's retry) starts from what GitHub and the record then say.
+
+const FILING_LABELS = Object.freeze(['size:low', 'type:bug']);
+
+const slugOf = (repo) => String(repo);
+const nameOf = (repo) => slugOf(repo).split('/').pop();
+const scrubOf = (ctx) => (typeof ctx.scrub === 'function' ? ctx.scrub : identity);
+
+function readIssue(github, slug, n) {
+  const what = slug + '#' + n;
+  const j = pulls.json(what, pulls.must(github, what, ['repos/' + slug + '/issues/' + n], 'read an issue'));
+  if (!j || typeof j !== 'object' || (j.state !== 'open' && j.state !== 'closed')) throw new GithubError(what, 'GitHub answered without a state');
+  return {
+    open: j.state === 'open',
+    labels: (Array.isArray(j.labels) ? j.labels : []).map((l) => (typeof l === 'string' ? l : l && l.name)).filter((l) => typeof l === 'string'),
+    body: typeof j.body === 'string' ? j.body : '',
+  };
+}
+
+// The open issue the engine's own login filed whose body holds a failing-base marker for this repository, or null
+// (period.js's markedIssue, matching the marker's repository field rather than a whole line).
+function readBack(github, slug) {
+  const what = 'open issues of ' + slug;
+  const login = pulls.viewerLogin(github, slug);
+  const out = pulls.must(github, what, ['repos/' + slug + '/issues?state=open&creator=' + encodeURIComponent(login) + '&per_page=100', '--paginate', '-q', '.[]'], 'list issues');
+  for (const line of String(out).split('\n')) {
+    if (line.trim() === '') continue;
+    let i;
+    try { i = JSON.parse(line); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
+    if (!i || i.pull_request || !Number.isInteger(i.number)) continue;
+    const body = typeof i.body === 'string' ? i.body : '';
+    if (body.split(/\r?\n/).some((l) => { const m = parseBaseFailedMarker(l); return m !== null && m.repoName === nameOf(slug); })) return { number: i.number, body };
+  }
+  return null;
+}
+
+// True when another lane's claim, or one that cannot be read on an issue carrying bot:in-progress, leaves the issue's state
+// to its owner. Read just before each action that would change the state.
+function claimBlocks(ctx, slug, number, labels) {
+  let seen;
+  try {
+    seen = (ctx.readClaim || readClaim)({ github: ctx.github, slug, number, host: ctx.machine, machine: ctx.machineId, now: ctx.now });
+  } catch (err) {
+    if (!(err instanceof GithubError)) throw err;
+    seen = { state: 'unreadable' };
+  }
+  if (seen.state === 'foreign') return true;
+  return seen.state === 'unreadable' && labels.includes(IN_PROGRESS_LABEL);
+}
+
+// Posts a comment unless the engine's own last comment on the issue ends in the same marker. A refused post throws.
+function postOnce(ctx, slug, number, text) {
+  const marker = text.split('\n').pop();
+  const isMine = pulls.engineMatcher(ctx.github, slug);
+  const own = pulls.comments(ctx.github, slug, number).filter((c) => isMine({ login: c.login, type: c.type }));
+  const last = own[own.length - 1];
+  if (last && last.body.trimEnd().split('\n').pop().trim() === marker) return;
+  const r = pulls.postComment(ctx.github, slug, number, text);
+  if (!r.ok) throw new GithubError('comment on ' + slug + '#' + number, r.detail);
+}
+
+function editBody(ctx, slug, number, body) {
+  pulls.must(ctx.github, 'editing ' + slug + '#' + number, ['--method', 'PATCH', 'repos/' + slug + '/issues/' + number, '-f', 'body=' + body], 'edit the body of an issue');
+}
+
+function closeCompleted(ctx, slug, number) {
+  pulls.must(ctx.github, 'closing ' + slug + '#' + number, ['--method', 'PATCH', 'repos/' + slug + '/issues/' + number, '-f', 'state=closed', '-f', 'state_reason=completed'], 'close an issue');
+}
+
+// The distinct merged pull requests between two commits, in compare order, as { numbers, more, count }; null when the
+// commits are not ahead of one another in a line, the list is cut, or any read fails.
+function pullsBetween(github, slug, from, to) {
+  try {
+    const what = 'comparing ' + from + ' and ' + to + ' in ' + slug;
+    const c = pulls.json(what, pulls.must(github, what, ['repos/' + slug + '/compare/' + from + '...' + to], 'compare two commits'));
+    if (!c || c.status !== 'ahead' || !Array.isArray(c.commits) || !(c.total_commits <= c.commits.length)) return null;
+    const numbers = [];
+    for (const commit of c.commits) {
+      const sha = commit && commit.sha;
+      if (typeof sha !== 'string') return null;
+      const w = 'pull requests of commit ' + sha + ' in ' + slug;
+      const list = pulls.json(w, pulls.must(github, w, ['repos/' + slug + '/commits/' + sha + '/pulls'], 'find the pull request of a commit'));
+      if (!Array.isArray(list)) return null;
+      const hit = list.find((p) => p && p.merge_commit_sha === sha && Number.isInteger(p.number));
+      if (hit && !numbers.includes(hit.number)) numbers.push(hit.number);
+    }
+    return { numbers, more: 0, count: numbers.length };
+  } catch (err) {
+    if (err instanceof GithubError) return null;
+    throw err;
+  }
+}
+
+// An issue a killed run filed, or one this run just filed: record it, then give a body that still holds the pending
+// dispatch line its number.
+function adopt(ctx, slug, { number, body }, { failing, key, record }) {
+  record({ issue: number, filedTests: key, filedChanged: formOf(failing) });
+  if (body.includes(DISPATCH_PENDING)) editBody(ctx, slug, number, withNumber(body, number));
+}
+
+function fileNew(ctx, slug, { failing, held, key, record, say }) {
+  const found = readBack(ctx.github, slug);
+  if (found) return adopt(ctx, slug, found, { failing, key, record });
+  const text = issueBody(failing, {
+    repoName: nameOf(slug), number: null, held, scrub: scrubOf(ctx),
+    pulls: formOf(failing) === 'main' && failing.lastPassed ? pullsBetween(ctx.github, slug, failing.lastPassed, failing.base) : null,
+  });
+  const title = issueTitle(failing);
+  // Tried with both labels, then without type:bug, then without either, a read-back before each retry.
+  for (const labels of [FILING_LABELS, ['size:low'], []]) {
+    if (labels !== FILING_LABELS) {
+      const again = readBack(ctx.github, slug);
+      if (again) return adopt(ctx, slug, again, { failing, key, record });
+    }
+    let number;
+    try {
+      number = period.fileIssue(ctx.github, slug, { title, body: text, labels });
+    } catch (err) {
+      if (!(err instanceof GithubError) || err.status !== 422 || labels.length === 0) throw err;
+      continue;
+    }
+    record({ issue: number, filedTests: key, filedChanged: formOf(failing) });
+    for (const label of ['type:bug', 'size:low']) {
+      if (!labels.includes(label)) say(slug + ': the failing-base issue #' + number + ' is filed without the label ' + label + ', which GitHub refused');
+    }
+    editBody(ctx, slug, number, withNumber(text, number));
+    return undefined;
+  }
+  return undefined;
+}
+
+async function follow(ctx, { repo, failing, held = 0, record, say }) {
+  const slug = slugOf(repo);
+  const repoName = nameOf(slug);
+  const { verdictKey } = baseState();
+  const key = verdictKey(failing.failure, failing.tests);
+  const form = formOf(failing);
+  const o = { repoName, held, scrub: scrubOf(ctx) };
+  const n = failing.issue;
+  if (!Number.isInteger(n)) return fileNew(ctx, slug, { failing, held, key, record, say });
+  const issue = readIssue(ctx.github, slug, n);
+  if (issue.open) {
+    if (issue.body.includes(DISPATCH_PENDING)) editBody(ctx, slug, n, withNumber(issue.body, n));
+    if (failing.filedTests === key && failing.filedChanged === form) return undefined;
+    postOnce(ctx, slug, n, commentText('changed', failing, { ...o, sameSet: failing.filedTests === key }));
+    record({ filedTests: key, filedChanged: form });
+    return undefined;
+  }
+  if (failing.filedTests !== key) return fileNew(ctx, slug, { failing, held, key, record, say });
+  if (pulls.closingPull(ctx.github, slug, n) === null) {
+    postOnce(ctx, slug, n, commentText('still-failing', failing, o));
+    return undefined;
+  }
+  const claimed = claimBlocks(ctx, slug, n, issue.labels);
+  postOnce(ctx, slug, n, commentText('reopened', failing, { ...o, claimed }));
+  if (claimed) return undefined;
+  const r = pulls.reopenIssue(ctx.github, slug, n);
+  if (!r.ok) throw new GithubError('reopening ' + slug + '#' + n, r.detail);
+  if (issue.labels.includes(LABELS.READY)) {
+    const rm = pulls.removeLabel(ctx.github, slug, n, LABELS.READY);
+    if (!rm.ok) throw new GithubError('removing a label of ' + slug + '#' + n, rm.detail);
+  }
+  return undefined;
+}
+
+// failing: the entry whose base is the base that passed.
+async function onPassed(ctx, { repo, failing, held = 0, say }) {
+  const slug = slugOf(repo);
+  const n = failing.issue;
+  if (!Number.isInteger(n)) return;
+  const issue = readIssue(ctx.github, slug, n);
+  const claimed = issue.open && claimBlocks(ctx, slug, n, issue.labels);
+  postOnce(ctx, slug, n, commentText('passed', failing, { repoName: nameOf(slug), held, scrub: scrubOf(ctx), claimed }));
+  if (issue.open && !claimed) closeCompleted(ctx, slug, n);
+}
+
+// One line for a GitHub failure, and nothing thrown: the next call starts from what GitHub and the record then say.
+const guarded = (fn) => async (ctx, args) => {
+  try {
+    await fn(ctx, args);
+  } catch (err) {
+    if (!(err instanceof GithubError)) throw err;
+    args.say(slugOf(args.repo) + ': the failing-base issue: ' + oneLine(err.message));
+  }
+};
+
+const onFailing = guarded(follow);
+const onRetried = onFailing;
+const onPassedGuarded = guarded(onPassed);
+
 module.exports = {
   formOf, issueTitle, issueBody, DISPATCH_PENDING, withNumber, commentText, commentMarker, listLines, keyFiles,
+  onFailing, onRetried, onPassed: onPassedGuarded, pullsBetween,
 };

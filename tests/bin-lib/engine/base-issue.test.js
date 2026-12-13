@@ -137,6 +137,7 @@ test('the install forms', () => {
   const machine = forForm(['machine', 'install']);
   assert.equal(issue.issueTitle(machine), 'The engine\'s machine changed: the install step fails there at main and at the last base that passed');
   assert.equal(body(machine).split('\n')[0], 'The machine changed, not main: the install step fails.');
+  assert.ok(body(machine).includes('The last base that passed there, f3c2d10, fails its install step now, so the machine changed.'));
   assert.equal(issue.issueTitle(forForm(['cannot-tell', 'install'])), 'Main fails on the engine\'s machine: the install step, and no base has passed there yet');
 });
 
@@ -266,5 +267,425 @@ test('the comment marker\'s key hash follows the set and the verdict', () => {
 test('the marker comes from markerLine', () => {
   for (const form of ['main', 'machine', 'cannot-tell']) {
     assert.equal(body(entry(form)).split('\n').pop(), markerLine('claude-tweaks', BASE, form));
+  }
+});
+
+// ---- The GitHub half ----
+
+const SLUG = 'acme/widgets';
+const ME = 'engine-bot';
+const baseState = require(path.join(engine, 'base-state'));
+const KEY = (failing) => baseState.verdictKey(failing.failure, failing.tests);
+const ALL_ARGS = [];
+
+const ok = (stdout = '') => ({ stdout, status: null, failure: null, error: null });
+const bad = (status) => ({ stdout: '', status, failure: null, error: 'gh: HTTP ' + status });
+
+// An in-memory GitHub for the routes the module makes; log holds one "call method path" line per call.
+function world(extra = {}) {
+  const w = {
+    issues: new Map(), comments: [], events: {}, commitPulls: {}, compare: null, log: [], argsLog: [], next: 101, nextComment: 1,
+    refuseLabels: [], refuseComment: false, failRead: false, failFileAfterCreate: false, ...extra,
+  };
+  ALL_ARGS.push(w.argsLog);
+  const issue = (n) => {
+    const i = w.issues.get(n);
+    return { number: n, title: i.title, body: i.body, state: i.state, labels: i.labels.map((name) => ({ name })) };
+  };
+  const fieldsOf = (args) => {
+    const f = { labels: [] };
+    for (let k = 0; k < args.length; k++) {
+      if (args[k] !== '-f') continue;
+      const [name, ...rest] = args[++k].split('=');
+      if (name === 'labels[]') f.labels.push(rest.join('='));
+      else f[name] = rest.join('=');
+    }
+    return f;
+  };
+  w.api = (args, call) => {
+    const mi = args.indexOf('--method');
+    const method = mi >= 0 ? args[mi + 1] : 'GET';
+    const p = args.find((a, k) => !a.startsWith('-') && args[k - 1] !== '--method' && args[k - 1] !== '-f' && args[k - 1] !== '-q');
+    const route = p.split('?')[0];
+    w.log.push(call + ' ' + method + ' ' + route.replace('repos/' + SLUG, ''));
+    w.argsLog.push({ call, method, args });
+    const f = fieldsOf(args);
+    let m;
+    if (method === 'GET' && route === 'repos/' + SLUG + '/issues') {
+      return ok([...w.issues.keys()].filter((n) => w.issues.get(n).state === 'open').map((n) => JSON.stringify({ ...issue(n), user: { login: ME } })).join('\n'));
+    }
+    if (method === 'POST' && route === 'repos/' + SLUG + '/issues') {
+      if (f.labels.some((l) => w.refuseLabels.includes(l))) return bad(422);
+      const n = w.next++;
+      w.issues.set(n, { title: f.title, body: f.body, state: 'open', labels: f.labels });
+      return w.failFileAfterCreate ? { stdout: '', status: null, failure: 'timeout', error: 'timed out' } : ok(JSON.stringify({ number: n }));
+    }
+    if ((m = /^repos\/acme\/widgets\/issues\/(\d+)$/.exec(route))) {
+      const n = Number(m[1]);
+      if (method === 'GET') return w.failRead ? bad(500) : ok(JSON.stringify(issue(n)));
+      if (method === 'PATCH') {
+        if (f.body !== undefined) w.issues.get(n).body = f.body;
+        if (f.state !== undefined) w.issues.get(n).state = f.state;
+        return ok('{}');
+      }
+    }
+    if ((m = /^repos\/acme\/widgets\/issues\/(\d+)\/comments$/.exec(route))) {
+      const n = Number(m[1]);
+      if (method === 'GET') {
+        return ok(w.comments.filter((c) => c.number === n).map((c) => JSON.stringify({ id: c.id, user: { login: c.login, type: 'Bot' }, body: c.body })).join('\n'));
+      }
+      if (w.refuseComment) return bad(403);
+      const id = w.nextComment++;
+      w.comments.push({ number: n, id, login: ME, body: f.body });
+      return ok(JSON.stringify({ id }));
+    }
+    if ((m = /^repos\/acme\/widgets\/issues\/(\d+)\/labels\/(.+)$/.exec(route)) && method === 'DELETE') {
+      const i = w.issues.get(Number(m[1]));
+      i.labels = i.labels.filter((l) => l !== decodeURIComponent(m[2]));
+      return ok();
+    }
+    if ((m = /^repos\/acme\/widgets\/issues\/(\d+)\/events$/.exec(route))) return ok((w.events[Number(m[1])] || []).map((e) => JSON.stringify(e)).join('\n'));
+    if ((m = /^repos\/acme\/widgets\/commits\/(.+)\/pulls$/.exec(route))) {
+      const list = w.commitPulls[m[1]];
+      return list === 'fail' ? bad(500) : ok(JSON.stringify(list || []));
+    }
+    if (route.startsWith('repos/' + SLUG + '/compare/')) return w.compare === null ? bad(404) : ok(JSON.stringify(w.compare));
+    return bad(404);
+  };
+  w.login = () => ME;
+  w.engineMatcher = () => (a) => !!a && a.login === ME;
+  w.isEngine = (a) => !!a && a.login === ME;
+  return w;
+}
+
+const seed = (w, number, { state = 'open', labels = ['size:low', 'type:bug'], body = 'Body.' } = {}) => {
+  w.issues.set(number, { title: 't', body, state, labels });
+  w.next = Math.max(w.next, number + 1);
+};
+
+// One call of an entry point; patches are applied to the entry the way base-state's record would.
+async function call(fn, w, failing, { claim = 'absent', held = 7, onRecord = null } = {}) {
+  const said = [];
+  const patches = [];
+  const claimReads = [];
+  const ctx = {
+    github: w, now: () => Date.parse('2026-12-14T10:00:00Z'), machine: 'host', machineId: 'id', scrub: pathScrubber(os.tmpdir()),
+    readClaim: (a) => { claimReads.push(a.number); return { state: claim }; },
+  };
+  const record = (patch) => {
+    if (onRecord) onRecord(patch);
+    patches.push(patch);
+    Object.assign(failing, patch);
+  };
+  await fn(ctx, { repo: SLUG, failing, held, record, say: (l) => said.push(l) });
+  return { said, patches, claimReads };
+}
+const log = (w) => w.log.splice(0);
+const PATH = '/issues';
+const commentsOf = (w, n) => w.comments.filter((c) => c.number === n).map((c) => c.body);
+
+test('a create that failed after GitHub made the issue gives one issue: the next call finds it by read-back', async () => {
+  const w = world({ failFileAfterCreate: true });
+  const failing = entry('cannot-tell');
+  const first = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'file an issue POST /issues']);
+  assert.equal(first.said.length, 1);
+  assert.match(first.said[0], /^acme\/widgets: the failing-base issue: /);
+  assert.deepStrictEqual(first.patches, []);
+  assert.ok(w.issues.get(101).body.includes(issue.DISPATCH_PENDING));
+  const second = await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'edit the body of an issue PATCH /issues/101']);
+  assert.deepStrictEqual(second.said, []);
+  assert.deepStrictEqual(second.patches, [{ issue: 101, filedTests: KEY(failing), filedChanged: 'cannot-tell' }]);
+  assert.equal(w.issues.size, 1);
+  assert.ok(w.issues.get(101).body.includes('/claude-tweaks:dispatch #101'));
+  assert.ok(!w.issues.get(101).body.includes(issue.DISPATCH_PENDING));
+});
+
+test('filing twice with a crash before failing.issue is written gives one issue', async () => {
+  const w = world();
+  const failing = entry('cannot-tell');
+  let crashed = false;
+  await assert.rejects(call(issue.onFailing, w, failing, { onRecord: () => { if (!crashed) { crashed = true; throw new Error('crash'); } } }), /crash/);
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'file an issue POST /issues']);
+  assert.equal(failing.issue, undefined);
+  const second = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'edit the body of an issue PATCH /issues/101']);
+  assert.equal(w.issues.size, 1);
+  assert.equal(second.patches[0].issue, 101);
+  assert.equal(failing.issue, 101);
+  assert.deepStrictEqual(w.issues.get(101).labels, ['size:low', 'type:bug']);
+  assert.equal(w.issues.get(101).title, issue.issueTitle(failing));
+});
+
+test('filing a main form reads the pull requests between the last pass and the base once', async () => {
+  const w = world({ compare: { status: 'ahead', total_commits: 2, commits: [{ sha: 'c1' }, { sha: 'c2' }] }, commitPulls: { c1: [{ number: 6930, merge_commit_sha: 'c1' }], c2: [{ number: 6933, merge_commit_sha: 'c2' }] } });
+  const failing = entry('main');
+  await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), [
+    'list issues GET /issues',
+    'compare two commits GET /compare/' + LAST + '...' + BASE,
+    'find the pull request of a commit GET /commits/c1/pulls',
+    'find the pull request of a commit GET /commits/c2/pulls',
+    'file an issue POST /issues',
+    'edit the body of an issue PATCH /issues/101',
+  ]);
+  assert.ok(w.issues.get(101).body.includes('among the 2 pull requests merged between them:\n#6930, #6933.'));
+  assert.deepStrictEqual(shapeGate(w.issues.get(101).body), { ok: true, missing: [] });
+});
+
+test('an open issue and a new set give one comment and no new issue; the same set again gives nothing', async () => {
+  const w = world();
+  seed(w, 101);
+  const failing = entry('main', { issue: 101, filedTests: KEY(entry('main', { tests: tests(5) })), filedChanged: 'main' });
+  const r = await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments']);
+  assert.equal(w.issues.size, 1);
+  assert.deepStrictEqual(r.patches, [{ filedTests: KEY(failing), filedChanged: 'main' }]);
+  assert.equal(commentsOf(w, 101).length, 1);
+  assert.ok(commentsOf(w, 101)[0].startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n'));
+  const again = await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101']);
+  assert.deepStrictEqual(again.patches, []);
+  assert.equal(commentsOf(w, 101).length, 1);
+});
+
+test('a verdict change with the same set gives one comment and no edit', async () => {
+  const w = world();
+  seed(w, 101);
+  const failing = entry('machine', { issue: 101, filedTests: KEY(entry('main')), filedChanged: 'main' });
+  const r = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments']);
+  assert.equal(commentsOf(w, 101)[0].split('\n')[0], 'The engine now reads this as: the machine changed.');
+  assert.deepStrictEqual(r.patches, [{ filedTests: KEY(failing), filedChanged: 'machine' }]);
+  assert.equal(w.issues.get(101).body, 'Body.');
+});
+
+const MERGED = { 101: [{ id: 1, event: 'closed', commit_id: 'c1' }] };
+const MERGED_PULLS = { c1: [{ number: 55, merge_commit_sha: 'c1' }] };
+const closedWorld = (labels = ['size:low', 'type:bug', 'ready']) => {
+  const w = world({ events: MERGED, commitPulls: MERGED_PULLS });
+  seed(w, 101, { state: 'closed', labels });
+  return w;
+};
+const filedFor = (form = 'main') => { const f = entry(form); return { ...f, issue: 101, filedTests: KEY(f), filedChanged: form }; };
+const REOPEN_LOG = [
+  'read an issue GET /issues/101',
+  'read the history of an issue GET /issues/101/events',
+  'find the pull request of a commit GET /commits/c1/pulls',
+  'read the comments of an issue GET /issues/101/comments',
+  'comment on an issue POST /issues/101/comments',
+];
+
+test('a closed issue, same set, after a merge: reopened, comment holds the new output, ready removed', async () => {
+  const w = closedWorld();
+  const r = await call(issue.onRetried, w, filedFor(), { claim: 'absent' });
+  assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'reopen an issue PATCH /issues/101', 'remove a label DELETE /issues/101/labels/ready']);
+  assert.equal(w.issues.get(101).state, 'open');
+  assert.deepStrictEqual(w.issues.get(101).labels, ['size:low', 'type:bug']);
+  assert.ok(commentsOf(w, 101)[0].startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. This issue is open again and ready is off.\n'));
+  assert.ok(commentsOf(w, 101)[0].includes('run-liveness.test.js'));
+  assert.deepStrictEqual(r.patches, []);
+  assert.deepStrictEqual(r.claimReads, [101]);
+});
+
+test('a closed issue with no ready label is reopened with no label call', async () => {
+  const w = closedWorld(['size:low']);
+  await call(issue.onRetried, w, filedFor());
+  assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'reopen an issue PATCH /issues/101']);
+});
+
+test('a closed issue, same set, after a merge, with a foreign claim: comment only, still closed, labels unchanged', async () => {
+  const w = closedWorld();
+  const r = await call(issue.onRetried, w, filedFor(), { claim: 'foreign' });
+  assert.deepStrictEqual(log(w), REOPEN_LOG);
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.deepStrictEqual(w.issues.get(101).labels, ['size:low', 'type:bug', 'ready']);
+  assert.ok(commentsOf(w, 101)[0].startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. A session holds a claim on this issue, so the engine leaves its state to that session and you.\n'));
+  assert.ok(!commentsOf(w, 101)[0].includes('open again'));
+  assert.deepStrictEqual(r.patches, []);
+});
+
+test('a base that passes: one comment and closed', async () => {
+  const w = world();
+  seed(w, 101);
+  const failing = { ...filedFor(), base: 'b'.repeat(40) };
+  const r = await call(issue.onPassed, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments', 'close an issue PATCH /issues/101']);
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.equal(commentsOf(w, 101)[0].split('\n')[0], 'Main at bbbbbbb passes on the engine\'s machine. The engine goes on with the 7 items of this repository.');
+  assert.ok(!commentsOf(w, 101)[0].includes('claim'));
+  assert.deepStrictEqual(r.patches, []);
+  const closing = w.argsLog.find((c) => c.call === 'close an issue').args;
+  assert.ok(closing.includes('state_reason=completed') && closing.includes('state=closed'));
+  await call(issue.onPassed, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments'], 'a closed issue gets no second comment and no close');
+});
+
+test('a base that passes, with a foreign claim: one comment naming the claim, still open', async () => {
+  const w = world();
+  seed(w, 101);
+  await call(issue.onPassed, w, filedFor(), { claim: 'foreign' });
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments']);
+  assert.equal(w.issues.get(101).state, 'open');
+  assert.equal(commentsOf(w, 101)[0].split('\n')[1], 'A session holds a claim on this issue, so the engine leaves its state to that session and you.');
+});
+
+test('a base that passes with no issue recorded does nothing', async () => {
+  const w = world();
+  await call(issue.onPassed, w, entry('main'));
+  assert.deepStrictEqual(log(w), []);
+});
+
+test('hand-closed, same set: one still-failing comment, twice gives one; no reopen, no filing', async () => {
+  const w = world();
+  seed(w, 101, { state: 'closed', labels: ['ready'] });
+  const failing = filedFor();
+  await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the history of an issue GET /issues/101/events', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments']);
+  await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the history of an issue GET /issues/101/events', 'read the comments of an issue GET /issues/101/comments']);
+  assert.equal(commentsOf(w, 101).length, 1);
+  assert.equal(commentsOf(w, 101)[0].split('\n')[0], 'Main at a0f99e6 still fails these tests on the engine\'s machine. This issue was closed by hand, so the engine leaves it closed.');
+  assert.equal(w.issues.size, 1);
+  assert.equal(w.issues.get(101).state, 'closed');
+});
+
+test('closed, other set: a new issue', async () => {
+  const w = closedWorld();
+  const failing = { ...filedFor(), filedTests: KEY(entry('main', { tests: tests(5) })) };
+  const r = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'list issues GET /issues', 'compare two commits GET /compare/' + LAST + '...' + BASE, 'file an issue POST /issues', 'edit the body of an issue PATCH /issues/101'.replace('101', '102')]);
+  assert.equal(w.issues.size, 2);
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.deepStrictEqual(r.patches, [{ issue: 102, filedTests: KEY(failing), filedChanged: 'main' }]);
+});
+
+test('the claim rule on an unreadable claim: with bot:in-progress a comment only; without it the engine acts; own and absent act', async () => {
+  const withLabel = closedWorld(['bot:in-progress', 'ready']);
+  await call(issue.onRetried, withLabel, filedFor(), { claim: 'unreadable' });
+  assert.deepStrictEqual(log(withLabel), REOPEN_LOG);
+  assert.equal(withLabel.issues.get(101).state, 'closed');
+  const without = closedWorld(['ready']);
+  await call(issue.onRetried, without, filedFor(), { claim: 'unreadable' });
+  assert.equal(without.issues.get(101).state, 'open');
+  for (const claim of ['own', 'absent']) {
+    const w = closedWorld(['ready']);
+    await call(issue.onRetried, w, filedFor(), { claim });
+    assert.equal(w.issues.get(101).state, 'open', claim);
+    assert.deepStrictEqual(w.issues.get(101).labels, [], claim);
+  }
+  const passing = world();
+  seed(passing, 101, { labels: ['bot:in-progress'] });
+  await call(issue.onPassed, passing, filedFor(), { claim: 'unreadable' });
+  assert.equal(passing.issues.get(101).state, 'open');
+});
+
+test('a claim read that throws a GitHub error reads as unreadable', async () => {
+  const w = closedWorld(['bot:in-progress']);
+  const failing = filedFor();
+  const said = [];
+  const { GithubError } = require(path.join(engine, 'claim'));
+  const ctx = { github: w, now: () => 0, machine: 'h', machineId: 'i', readClaim: () => { throw new GithubError('claim', 'down'); } };
+  await issue.onRetried(ctx, { repo: SLUG, failing, held: 1, record: () => {}, say: (l) => said.push(l) });
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.deepStrictEqual(said, []);
+});
+
+test('a refused type:bug files without it and prints the line; both refused files bare with two lines', async () => {
+  const w = world({ refuseLabels: ['type:bug'] });
+  const failing = entry('cannot-tell');
+  const r = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'file an issue POST /issues', 'list issues GET /issues', 'file an issue POST /issues', 'edit the body of an issue PATCH /issues/101']);
+  assert.deepStrictEqual(w.issues.get(101).labels, ['size:low']);
+  assert.deepStrictEqual(r.said, ['acme/widgets: the failing-base issue #101 is filed without the label type:bug, which GitHub refused']);
+  assert.equal(r.patches[0].issue, 101);
+
+  const both = world({ refuseLabels: ['type:bug', 'size:low'] });
+  const b = await call(issue.onFailing, both, entry('cannot-tell'));
+  assert.deepStrictEqual(both.issues.get(101).labels, []);
+  assert.deepStrictEqual(b.said, [
+    'acme/widgets: the failing-base issue #101 is filed without the label type:bug, which GitHub refused',
+    'acme/widgets: the failing-base issue #101 is filed without the label size:low, which GitHub refused',
+  ]);
+});
+
+test('pullsBetween: ahead lists distinct merged pulls; diverged, truncated or a failed read give null', () => {
+  const commits = [{ sha: 'c1' }, { sha: 'c2' }, { sha: 'c3' }, { sha: 'c4' }];
+  const pullsOf = { c1: [{ number: 7, merge_commit_sha: 'c1' }], c2: [{ number: 7, merge_commit_sha: 'c1' }, { number: 9, merge_commit_sha: 'other' }], c3: [], c4: [{ number: 8, merge_commit_sha: 'c4' }] };
+  const w = world({ compare: { status: 'ahead', total_commits: 4, commits }, commitPulls: pullsOf });
+  assert.deepStrictEqual(issue.pullsBetween(w, SLUG, LAST, BASE), { numbers: [7, 8], more: 0, count: 2 });
+  assert.equal(w.log[0], 'compare two commits GET /compare/' + LAST + '...' + BASE);
+  for (const compare of [{ status: 'diverged', total_commits: 4, commits }, { status: 'behind', total_commits: 4, commits }, { status: 'ahead', total_commits: 300, commits }, null]) {
+    assert.equal(issue.pullsBetween(world({ compare, commitPulls: pullsOf }), SLUG, LAST, BASE), null);
+  }
+  assert.equal(issue.pullsBetween(world({ compare: { status: 'ahead', total_commits: 4, commits }, commitPulls: { ...pullsOf, c3: 'fail' } }), SLUG, LAST, BASE), null);
+});
+
+test('a GitHub failure prints one line and throws nothing', async () => {
+  const w = world({ failRead: true });
+  seed(w, 101);
+  const r = await call(issue.onRetried, w, filedFor());
+  assert.equal(r.said.length, 1);
+  assert.match(r.said[0], /^acme\/widgets: the failing-base issue: /);
+  assert.deepStrictEqual(r.patches, []);
+  const passed = await call(issue.onPassed, w, filedFor());
+  assert.equal(passed.said.length, 1);
+});
+
+test('a refused comment stops the action: no reopen, no close, no label change, nothing recorded', async () => {
+  const w = closedWorld();
+  w.refuseComment = true;
+  const r = await call(issue.onRetried, w, filedFor());
+  assert.deepStrictEqual(log(w), REOPEN_LOG);
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.deepStrictEqual(w.issues.get(101).labels, ['size:low', 'type:bug', 'ready']);
+  assert.equal(r.said.length, 1);
+
+  const open = world({ refuseComment: true });
+  seed(open, 101);
+  const passed = await call(issue.onPassed, open, filedFor());
+  assert.equal(open.issues.get(101).state, 'open');
+  assert.equal(passed.said.length, 1);
+
+  const changed = world({ refuseComment: true });
+  seed(changed, 101);
+  const failing = entry('main', { issue: 101, filedTests: 'older', filedChanged: 'main' });
+  const c = await call(issue.onFailing, changed, failing);
+  assert.deepStrictEqual(c.patches, []);
+  assert.equal(failing.filedTests, 'older');
+  assert.equal(c.said.length, 1);
+});
+
+test('a human comment between does not unblock a repeat, and a human quoting the marker blocks nothing', async () => {
+  const w = world();
+  seed(w, 101);
+  const failing = entry('main', { issue: 101, filedTests: 'older', filedChanged: 'main' });
+  const marker = issue.commentMarker('claude-tweaks', 'changed', failing);
+  w.comments.push({ number: 101, id: 50, login: 'maintainer', body: 'I saw this\n' + marker });
+  await call(issue.onFailing, w, failing);
+  assert.equal(commentsOf(w, 101).length, 2, 'a human\'s marker line is not the engine\'s comment');
+  w.comments.push({ number: 101, id: 51, login: 'maintainer', body: 'on it' });
+  failing.filedTests = 'older';
+  log(w);
+  await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the comments of an issue GET /issues/101/comments']);
+  assert.equal(commentsOf(w, 101).length, 3);
+  assert.deepStrictEqual(failing.filedTests, KEY(failing), 'the state change still runs');
+});
+
+test('a body whose pending dispatch line survived a failed edit is healed on the next read', async () => {
+  const w = world();
+  const failing = entry('cannot-tell');
+  seed(w, 101, { body: issue.issueBody(failing, { repoName: 'widgets', held: 0 }) });
+  await call(issue.onRetried, w, { ...failing, issue: 101, filedTests: KEY(failing), filedChanged: 'cannot-tell' });
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'edit the body of an issue PATCH /issues/101']);
+});
+
+test('no call adds ready, auto:build or auto:merge', () => {
+  assert.ok(ALL_ARGS.flat().length > 20);
+  for (const c of ALL_ARGS.flat()) {
+    assert.notEqual(c.call, 'add a label');
+    assert.ok(!c.args.some((a) => /^labels\[\]=(ready|auto:build|auto:merge)$/.test(a)), c.call);
   }
 });
