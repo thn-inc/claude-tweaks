@@ -50,8 +50,8 @@ function closePull(github, slug, pr) {
 
 // Closes an issue as completed (state_reason: completed); the endpoint and flags period.js's closeIssue and the identity proof's
 // closeProofIssue send, with completed in place of not_planned. -> { ok: true } | { ok: false, detail }
-function closeIssue(github, slug, number, reason = 'completed') {
-  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', `state_reason=${reason}`], 'close an issue');
+function closeIssue(github, slug, number) {
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', 'state_reason=completed'], 'close an issue');
   return failed(r) ? { ok: false, detail: `closing #${number}: ${why(r)}` } : { ok: true };
 }
 

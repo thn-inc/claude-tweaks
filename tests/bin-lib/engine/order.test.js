@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const order = require(path.join(LIB, 'order'));
-const { GithubError } = require(path.join(LIB, 'claim'));
+const { GithubError, NoCredentialError } = require(path.join(LIB, 'claim'));
 
 const ok = (data) => ({ stdout: JSON.stringify({ data }), failure: null, status: null });
 // a GraphQL NOT_FOUND at repository.issue as the real client (claim.js api) returns it: gh exits 1, stdout null, gh's stdout at the end of `error`
@@ -283,6 +283,8 @@ test('#7027: mergedClosing names the merged closing pull request and its reposit
   assert.deepEqual(at({ 'acme/widgets#5': { state: 'CLOSED', stateReason: 'NOT_PLANNED', pages: [[]] } }), { state: 'not-merged', pr: null, prRepo: null });
   assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true, 'other')]] } }), { state: 'not-merged', pr: null, prRepo: null });
   assert.deepEqual(order.mergedClosing({ github: fake({ fail: 'throw' }), ref: REF }), { state: 'unreadable', pr: null, prRepo: null });
+  const refused = { api() { throw new NoCredentialError('no token'); } };
+  assert.deepEqual(order.mergedClosing({ github: refused, ref: REF }), { state: 'unreadable', pr: null, prRepo: null }, 'a refused token on a part is unreadable, not thrown');
   assert.deepEqual(order.mergedClosing({ github: fake({ prs: { 'acme/widgets#5': { merged: true, base: { ref: 'main', repo: { default_branch: 'main' } } } } }), ref: REF }), { state: 'merged', pr: 5, prRepo: W });
   assert.strictEqual(order.mergedState({ github: fake({ issues: { 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true)]] } } }), ref: REF }), 'merged');
   const unplaced = { number: 9, merged: true, baseRefName: 'main' };

@@ -327,10 +327,17 @@ test('a post that fails is retried at the next look: post, then close', (t) => {
   assert.equal(onParent(w).length, 1);
 });
 
-test('a parent closed between the reads and the writes is left alone', (t) => {
-  const w = fakeWorld({ issues: fiveMerged({ 7000: { state: 'CLOSED', parent: null } }) });
+test('a parent closed between the reads and the writes is left alone: its state is read last, just before the first write', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() });
+  const api = w.github.api;
+  w.github.api = (args, call) => {
+    const r = api(args, call);
+    if (call === 'read the comments of an issue') w.issues[7000] = { ...w.issues[7000], state: 'CLOSED' }; // closed meanwhile
+    return r;
+  };
   assert.deepEqual(look(w, tmpDir(t)), { outcome: 'already-closed' });
   assert.deepEqual(w.writes, []);
+  assert.equal(w.calls[w.calls.length - 1], 'read an issue', 'the state read is the last call');
 });
 
 test('a failed read of the parent issue means no close', (t) => {
@@ -420,5 +427,16 @@ test('lookRepo lets a GithubError from the list propagate', (t) => {
   const w = fakeWorld({ issues: fiveMerged() });
   w.down['list open issues'] = true;
   assert.throws(() => orderClose.lookRepo({ github: w.github, slug: SLUG, dir: tmpDir(t), now: () => new Date(w.clock) }), claim.GithubError);
+});
+test('the hourly look waits an hour between looks', () => {
   assert.equal(orderClose.ORDER_LOOK_MS, 3600000);
+});
+test('lookAfterLand says and reads as unreadable a GithubError thrown out of the look', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() });
+  const api = w.github.api;
+  w.github.api = (args, call) => { if (call === 'close an issue') throw new claim.GithubError('close an issue', 'gh could not be started'); return api(args, call); };
+  const r = orderClose.lookAfterLand({ github: w.github, slug: SLUG, parent: 7000, dir: tmpDir(t), now: () => new Date(w.clock), say: (l) => w.lines.push(l) });
+  assert.deepEqual(r, { outcome: 'unreadable' });
+  assert.equal(w.lines.length, 1);
+  assert.match(w.lines[0], /^thn-inc\/claude-tweaks: order #7000 was not looked at after the land \(.+\); the hourly look reads it$/);
 });

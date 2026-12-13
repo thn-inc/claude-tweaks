@@ -9,9 +9,10 @@
 //    isGithubFault, so a refused token there is unreadable too. No parts and a missing parent are { close: false }.
 //    pr/prRepo are the merged closing pull request's number and its own repository; both null for a part closed by hand as completed.
 //  - commentText({ repo, parent, parts }) -> the closing comment: the fixed sentence frame, a newline, the marker line.
-//  - Every call is made through order.js and named in claim.js's CALL_PERMISSIONS; this file makes no call of its own and no
-//    write (the comment and the close are issues.js's postComment and closeIssue). It requires nothing that spawns at load:
-//    order.js loads its GitHub modules lazily, and this file loads order.js through lib() so status.js can require it.
+//  - Its calls are order.js's listParts and mergedClosing, pulls.js's engineMatcher, comments and issueEvents, the client's
+//    issue read, door.js's readSetting, issues.js's listOpenIssues, and its two writes, issues.js's postComment and closeIssue;
+//    each is named in claim.js's CALL_PERMISSIONS, and it builds no gh call of its own. It requires nothing that spawns at load:
+//    every module is loaded through lib(), so status.js can require it.
 const path = require('node:path');
 
 let loaded = null;

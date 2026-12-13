@@ -378,7 +378,7 @@ async function landStep(s, cp) {
   let plan = null;
   try { plan = checkpoint.readAdmit(s.itemDir); } catch { /* a damaged admit plan names no order */ }
   if (plan && plan.order && Number.isInteger(plan.order.number)) {
-    orderClose.lookAfterLand({ github: s.github, slug: s.slug, parent: plan.order.number, dir: s.dir, now: s.now, say: (l) => say(s, l) });
+    orderClose.lookAfterLand({ github: s.github, slug: s.slug, parent: plan.order.number, dir: s.dir, now: s.now, say: (l) => s.say(s.sayScrub(l)) }); // no event beside these lines: the terminal scrubber
   }
   return null;
 }
