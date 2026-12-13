@@ -129,7 +129,7 @@ test('AC1.1 AC1.2: a red base whose output names no failing test enters the fail
   // AC1.2 and Review Focus 3: the next cycle re-runs the base, gets the same empty output, and reads it as the same verdict
   const waitsBefore = waitingEvents(w).length;
   w.tick(baseState.BASE_RETRY_MS);
-  w.baseQueue.push(failedOut('Error: Cannot find module ./setup\\n'));
+  w.baseQueue.push(failedOut('Error: Cannot find module ./setup\n'));
   assert.strictEqual(await baseState.retryFailing(ctx, { repo: SLUG, card }), 'same');
   assert.strictEqual(waitingEvents(w).length, waitsBefore);
 });
