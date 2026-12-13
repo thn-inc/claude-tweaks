@@ -12,3 +12,4 @@
 | 8 | build | SDD ruling (procedural) carried as audit, not staged: Task 2: the journey step 3 sentence fix folded into Task 3 dispatch | observation | — |
 | 9 | build | SDD ruling (procedural) carried as audit, not staged: Controller: Tasks 2-3 not pushed until the first CI run of the changed workflow completes | observation | — |
 | 10 | build | SDD ruling (procedural) carried as audit, not staged: Controller: final whole-branch review ran over Tasks 1-3 while Task 4 waits on CI; Task 4 edits get their own scoped review | observation | — |
+| 11 | ops | CI/CD pipeline change: .github/workflows/engine-test-step.yml (triggers, permissions actions: read, concurrency, job renamed engine sandbox (macOS), release lookup and upload) — surface the diff for the maintainer's review at merge (reason-not-auto: requires-signoff) | open | — |
