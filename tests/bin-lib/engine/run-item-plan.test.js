@@ -278,9 +278,17 @@ test('a change answer to the no-valid-card hold at plan · write starts the plan
   assert.strictEqual((await go(w)).end, 'held');
   w.permissions.boss = 'admin';
   w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change plan the parser first' });
+  // the held checkpoint holds the plan station's record (planInput and planSize ride on each started move; planState seeded)
+  const held = w.cp();
+  assert.ok(held.planInput && held.planSize);
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(held, { planState: 'ceiling' }), new Date(w.now));
   w.queue.push(reply());
-  const r = await go(w);
+  let restarted = null; // the checkpoint the restart move left, read before the next started move
+  const r = await go(w, { deps: { beforeStep: (s, cp) => { if (!restarted && cp.last.step === 'write' && cp.last.try === 0) restarted = cp; return null; } } });
   unknownStep(r);
+  assert.ok(restarted, 'the loop passed the restart move');
+  for (const k of ['planState', 'planInput', 'planSize']) assert.strictEqual(restarted[k], undefined, k);
+  assert.deepStrictEqual(restarted.ends, []);
   assert.strictEqual(w.launches.length, 3);
   assert.deepStrictEqual(w.launches.map((l) => l.name), ['plan-7-1', 'plan-7-2', 'plan-7-3']);
   assert.ok(w.launches[2].input.endsWith("\n\n## The maintainer's note\nplan the parser first"), w.launches[2].input);

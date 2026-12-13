@@ -561,6 +561,13 @@ test('trips back by reason, in the report\'s order, zeros left out', () => {
   assert.strictEqual(f.guards.dearestItem.tripsBack, 4);
 });
 
+test('a change at a Plan hold (sent-back to plan) restarts the plan visit and is no trip back, as the checkpoint counts none', () => {
+  const back = (reason, minutes, to = 'build') => ev('sent-back', { item: 1, station: 'plan', step: 'write', to, reason, at: at(minutes) });
+  const f = fig([planned(1, 0), back('change', 1, 'plan'), back('finding', 2)]);
+  assert.deepStrictEqual(f.guards.tripsBack, [['finding', 1]]);
+  assert.strictEqual(f.guards.dearestItem.tripsBack, 1);
+});
+
 test('accepted without a change', () => {
   const decide = (item, decision, minutes) => ev('decided', { item, station: 'accept', decision, at: at(minutes) });
   const f = fig([

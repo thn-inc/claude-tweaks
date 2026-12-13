@@ -180,6 +180,9 @@ function readInputs(dir, { readText = files.readText } = {}) {
 
 const TRIP_ORDER = ['tests-failed', 'ci-red', 'convention-not-read', 'finding', 'change', 'conflict'];
 const QUESTION_ENDS = new Set(['decided', 'stopped']);
+// A trip back is a sent-back event to Build; one to plan (a change at a Plan hold, #7021) restarts the plan visit and, as the
+// checkpoint's roundTrips, counts no trip.
+const isTripBack = (e) => e.kind === 'sent-back' && e.to !== 'plan';
 const WORK_ENDS = new Set(['finished', 'interrupted', 'sent-back', 'held', 'stopped']);
 const TOKEN_WAITS = new Set(['tokens', 'no-allowance']);
 const ms = (e) => Date.parse(e.at);
@@ -387,7 +390,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   for (const f of loop) {
     const points = totalOf(f);
     if (dearestItem === null || points > dearestItem.points) {
-      dearestItem = { key: f.key, points, tripsBack: f.events.filter((e) => e.kind === 'sent-back').length };
+      dearestItem = { key: f.key, points, tripsBack: f.events.filter(isTripBack).length };
     }
   }
   // Dearest step: one station.step of one item, summed over all its tries.
@@ -400,7 +403,7 @@ function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, 
   }
   const stepValues = [...stepTotals.values()];
   const startsPer = merged.map((f) => f.events.filter((e) => e.kind === 'started' && workers.has(stepOf(e))).length);
-  const trips = countBy(loopEvents.filter((e) => e.kind === 'sent-back').map((e) => e.reason));
+  const trips = countBy(loopEvents.filter(isTripBack).map((e) => e.reason));
 
   const byKind = [...workers.keys()].map((step) => {
     const kinds = {};

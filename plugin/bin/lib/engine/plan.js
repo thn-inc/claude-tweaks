@@ -26,7 +26,8 @@ const PLAN_MATERIAL_OVER = 'PLAN_MATERIAL_OVER';
 // A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is
 // detail of the item above it, or code. A list item indented at or past the content column of the item above it is a
 // sub-bullet, detail of that item, never a line of its own. A criterion that wraps keeps its whole text: each line that
-// goes on its paragraph (no blank line, fence, heading or list item between) is joined to it with one space.
+// goes on its paragraph (no blank line, fence, list item, thematic break or setext underline between) is joined to it with
+// one space. The section holds no heading: findSection stops at the next one.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
@@ -38,6 +39,8 @@ function doneWhenLines(body) {
   for (const [i, line] of lines.entries()) {
     if (fenced[i] || line.trim() === '') { open = false; continue; }
     const indent = line.length - line.trimStart().length;
+    // a thematic break or a setext underline ends the item: never wrapped text, never a list item
+    if (/^ {0,3}([-*_=])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) { item = null; open = false; continue; }
     const m = /^( *)([-*+]|\d+[.)])(?:([ \t]+)(.*))?$/.exec(line);
     if (m !== null) {
       open = false;
@@ -49,7 +52,6 @@ function doneWhenLines(body) {
       open = true;
       continue;
     }
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) { item = null; open = false; continue; }
     if (item === null) continue;
     if (open) item.entry.text = `${item.entry.text} ${line.trim()}`.trim();
     else if (indent < item.col) item = null; // a paragraph outside the list ends it

@@ -34,6 +34,20 @@ test('doneWhenLines takes items indented 0 to 3 spaces, not 4 or more, and a bar
   );
 });
 
+test('doneWhenLines: a list item indented 4 or more before any item is code, not a done-when line', () => {
+  assert.deepStrictEqual(plan.doneWhenLines('## Acceptance Criteria\n\n    - code\n- a\n'), [{ n: 1, text: 'a' }]);
+});
+
+test('doneWhenLines: a paragraph outside the list ends the item, so a later shallow list item is a done-when line again', () => {
+  assert.deepStrictEqual(plan.doneWhenLines('## Acceptance Criteria\n\n- a\n\nOutside the list.\n  - b\n'), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }]);
+});
+
+test('doneWhenLines: a thematic break or setext underline right after an item ends it, never joined as wrapped text', () => {
+  for (const rule of ['---', '***', '___', '===', ' - - -', '* * *']) {
+    assert.deepStrictEqual(plan.doneWhenLines(`## Acceptance Criteria\n\n- a\n${rule}\n  more\n`), [{ n: 1, text: 'a' }], rule);
+  }
+});
+
 test("doneWhenLines: a sub-bullet at or past its item's content column is no done-when line of its own", () => {
   const body = '## Acceptance Criteria\n\n- a\n  - a detail\n  * another\n- b\n   1. b detail\n1. c\n   - c detail\n  2. d\n- [ ] e\n      - e detail\n';
   assert.deepStrictEqual(plan.doneWhenLines(body), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }, { n: 4, text: 'd' }, { n: 5, text: 'e' }]);
