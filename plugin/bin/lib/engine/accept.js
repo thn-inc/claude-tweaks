@@ -304,7 +304,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 
@@ -391,10 +391,13 @@ function standInComment(s, facts, n, markText) {
 function answerForMaintainer(s, cp, standIn) {
   const n = (cp.asked || 0) + 1;
   // the stand-in asks no question, so it records the edits it carries out itself, before its comment (#7019): a kill after the
-  // put finds the record on the next pass and keeps it. A read that throws here (gather's own read worked) records none.
+  // put finds the record on the next pass and keeps it. A read that throws here is a fault of the setup before the record and the
+  // comment: the next pass reads the edits again, and the decision already recorded is never decided again.
   let askedEdits = cp.askedEdits;
   if (!Array.isArray(askedEdits)) {
-    try { askedEdits = editsLeftOf(s); } catch { askedEdits = []; }
+    try { askedEdits = editsLeftOf(s); } catch (e) {
+      throw new SetupFault(`the edits left for you could not be read: ${e && e.message ? e.message : String(e)}`, ASK);
+    }
     put(s, { askedEdits });
   }
   const marker = standInModule.markerLine(s.slug.split('/')[1], s.number, n);
@@ -441,6 +444,9 @@ function askAccept(s, cp) {
   let id;
   let asked = text;
   if (mine) { id = mine.id; asked = mine.body; } else {
+    // a question asked without the edits left for the maintainer would accept with none, and the edit would be lost unsaid: it is
+    // not asked until they read (#7019), and the next pass reads them again
+    if (facts.editsUnread) throw new SetupFault('the edits left for you could not be read, so the acceptance question is not asked yet', ASK);
     const posted = pulls.postComment(s.github, s.slug, s.number, text);
     if (!posted.ok) throw new SetupFault(`the acceptance question could not be posted: ${posted.detail}`, ASK);
     if (!Number.isInteger(posted.id)) throw new SetupFault('the acceptance question could not be posted: GitHub reported no comment id', ASK);
@@ -448,6 +454,8 @@ function askAccept(s, cp) {
   }
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
+  // a question found posted records the edits its own body shows (leftForYouOf), so the record matches what was asked; a fresh
+  // question records the edits gathered for it
   mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, askedEdits: mine ? leftForYouOf(mine.body) : facts.edits },
     about.withAbout({ kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) },
       about.aboutOf(s, { notes: facts.noteTexts })));

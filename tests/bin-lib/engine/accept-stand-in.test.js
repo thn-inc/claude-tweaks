@@ -730,3 +730,28 @@ test('AC7.2: when "Clean accepts" gives the accept, its own comment is unchanged
   assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts')[0].editsLeft, 1);
   assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS], 'recorded before the comment');
 });
+
+test('#7019: an edits read that throws on a resumed stand-in pass is a fault at accept · ask: no comment, no askedEdits, and the recorded decision is not made again', async (t) => {
+  useSettings(t);
+  const { w } = await toAcceptWithEdit(t);
+  // a kill between the decision's write and the askedEdits write: the decision is recorded, the edits are not
+  const real = checkpoint.writeCheckpoint;
+  const kill = t.mock.method(checkpoint, 'writeCheckpoint', (...args) => {
+    if (args[1] && Array.isArray(args[1].askedEdits)) throw new Error('killed here');
+    return real(...args);
+  });
+  await run(w).catch(() => null);
+  kill.mock.restore();
+  const decided = w.cp().standIn;
+  assert.strictEqual(decided.answer, true, 'the decision is recorded');
+  assert.ok(!Array.isArray(w.cp().askedEdits), 'the edits are not');
+  const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask' && err.message.includes('the edits left for you could not be read: unreadable'));
+  m.mock.restore();
+  assert.strictEqual(standIns(w).length, 0, 'no stand-in comment is posted');
+  assert.ok(!Array.isArray(w.cp().askedEdits), 'no askedEdits is recorded');
+  assert.deepStrictEqual(w.cp().standIn, decided, 'the decision stands');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
+  assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts')[0].editsLeft, 1);
+});

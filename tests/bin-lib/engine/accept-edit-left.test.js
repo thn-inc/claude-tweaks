@@ -11,7 +11,7 @@ const claim = require(path.join(LIB, 'engine', 'claim'));
 const fs = require('node:fs');
 const { readText } = require('../../helpers/read-skill');
 const { cardText, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
-const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp, answer, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite, untilOf } = require('./accept-fixture');
+const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, writeCp, answer, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite, untilOf } = require('./accept-fixture');
 
 const EXPLAIN = '  No done-when line depends on it. After accept this issue stays open, labelled `edit-left`, until you close it.';
 
@@ -51,16 +51,20 @@ test('the Left-for-you words keep their issue references and make an @ mention i
   assert.ok(w.cp().askedEdits[0].includes('#1426') && w.cp().askedEdits[0].includes('@\u200Bsomeone'), JSON.stringify(w.cp().askedEdits));
 });
 
-test('a failed read of the edits at ask time shows no Left-for-you line, records none and marks the question as needing a reading', async (t) => {
+test('a failed read of the edits at ask time is a fault at accept · ask: nothing is posted or recorded, and the next pass asks with its Left-for-you line', async (t) => {
   const { w } = await toAcceptWithEdit(t);
+  const comments = w.comments.length;
   // editsLeftOf's first read; the question's other reads of admit.json (about.js) already tolerate a throw, so only the edits read fails
   const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
-  await run(w);
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask' && err.message.includes('the edits left for you could not be read, so the acceptance question is not asked yet'));
   m.mock.restore();
-  const body = questions(w)[0].body;
-  assert.ok(!body.includes('Left for you'), body);
-  assert.deepStrictEqual(w.cp().askedEdits, []);
-  assert.strictEqual(helds(w).pop().question.needsReading, true);
+  assert.strictEqual(w.comments.length, comments, 'nothing is posted');
+  assert.ok(!w.cp().question, 'no question is recorded');
+  assert.ok(!Array.isArray(w.cp().askedEdits), 'no askedEdits is recorded');
+  await run(w);
+  assert.strictEqual(questions(w).length, 1);
+  assert.ok(questions(w)[0].body.split('\n').includes(`Left for you, which no worker may do: ${EDIT_WORDS} (an edit on GitHub).`), questions(w)[0].body);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
 });
 
 test('AC3.1: two different github edits, one named twice, give two Left-for-you lines and one explanation line; other needs give none', () => {
@@ -172,19 +176,17 @@ test('Planning Decision 4: the accept carries out the edits the question showed,
   assert.deepStrictEqual(w.cp().editLeft.edits, [EDIT_WORDS]);
 });
 
-test('Planning Decision 4: a failed read of the edits at ask time carries out no edit-left step: the issue stays closed and the reply is today\'s', async (t) => {
+test('Planning Decision 4: an edits read that failed at ask time loses no edit: the question the next pass asks carries it out at the accept', async (t) => {
   const { w } = await toAcceptWithEdit(t);
   const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
-  await run(w);
+  await run(w).catch(() => null);
   m.mock.restore();
-  assert.deepStrictEqual(w.cp().askedEdits, []);
+  await run(w);
   answer(w, '/answer accept');
   assert.deepStrictEqual(await run(w), ACCEPTED_END);
-  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
-  assert.deepStrictEqual([w.writes.filter(isEditLeftPost).length, w.writes.filter(isReopen).length], [0, 0]);
-  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
-  assert.ok(!w.cp().editLeft);
-  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 0);
+  assert.strictEqual(w.issues.get(7).state, 'OPEN');
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 1);
 });
 
 test('Planning Decision 3: a plain accept\'s decided event carries editsLeft 0', async (t) => {
