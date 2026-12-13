@@ -358,7 +358,9 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, installTail
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
   if (pending) recordClosePending(ctx.dir, repo, null, { say });
   const written = syncOf(ctx, say);
-  await callIssue(ctx, 'onFailing', repo, failingOf(ctx.dir, repo, { say }) || failing, say);
+  // a provisional verdict (the rerun of the last pass was interrupted) calls no issue: the rejudge's settle makes the call once the
+  // verdict is real, so the issue is never filed in the cannot-tell form for a repository the engine can tell about
+  if (!failing.rejudge) await callIssue(ctx, 'onFailing', repo, failingOf(ctx.dir, repo, { say }) || failing, say);
   sayBlock(ctx, repo, written, say);
   return { started: true };
 }

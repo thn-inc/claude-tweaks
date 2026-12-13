@@ -936,6 +936,24 @@ test('enterFailing calls onFailing once, before the block prints, and record wri
   assert.strictEqual(w.calls.length, 1, 'the same verdict calls nothing');
 });
 
+test('an enterFailing whose rerun of the last pass is interrupted calls no issue; the retry that settles it files it in the settled form', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  w.pass(c1);
+  w.interrupt.on = true;
+  await w.enter(c2, 'tests', ls);
+  assert.strictEqual(w.failing().rejudge, true);
+  assert.deepStrictEqual(w.calls, [], 'a provisional verdict files nothing');
+  w.interrupt.on = false;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'changed');
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing']);
+  assert.deepStrictEqual([w.calls[0].args.failing.changed, w.calls[0].args.failing.rejudge], ['main', false]);
+});
+
 test('a changed verdict found by a retry keeps the issue the earlier failing state filed', async (t) => {
   const w = world(t);
   const c2 = w.commit(failStatus(lines(2)));
