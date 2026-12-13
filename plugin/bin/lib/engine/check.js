@@ -463,4 +463,4 @@ function blockLines(head, entries) {
   return { lines, code: entries.some((e) => e.state !== 'ok' && e.state !== 'not-proven') ? 1 : 0 };
 }
 
-module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, keychainWiring, identityBlock, blockLines, USAGE_CHECK };
+module.exports = { checkRepository, checkItem, compareAdmissions, tokenReadDenied, keychainWiring, identityBlock, blockLines, listOf, USAGE_CHECK };

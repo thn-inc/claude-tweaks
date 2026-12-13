@@ -199,6 +199,9 @@ const STEPS = Object.freeze(Object.fromEntries(Object.entries({
 
 const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 
+// The fragments a step's brief gets appended when its input is built (#7016): each is pinned in fit.briefs and counted by checkFit.
+const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
+
 // A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
 // kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
 // the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
@@ -214,6 +217,10 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
     }
     const briefTokens = Math.max(briefs[step.brief], measuredBriefs[step.brief] ?? 0);
     let sum = fixedLoad + briefTokens + cardTokens;
+    for (const f of BRIEF_FRAGMENTS[step.brief] || []) {
+      if (!isPosInt(briefs[f])) throw new Error(`${name}: brief fragment ${JSON.stringify(f)} has no pinned size in fit.briefs`);
+      sum += Math.max(briefs[f], measuredBriefs[f] ?? 0);
+    }
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
     const limit = step.context / 2;
     out.push({ step: name, sum, limit, ok: sum < limit });
@@ -290,10 +297,38 @@ const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
+// The three words code compares against (#7016); NEEDS_WORDS below spells them once.
+const NEED_GITHUB = 'github';
+const NEED_SANDBOX = 'sandbox';
+const NEED_OTHER = 'other';
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
 // Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
-const NEEDS_WORDS = Object.freeze(['github', 'sandbox', 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
+// The three NEED_* constants above name the words code compares against (#7016).
+const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', NEED_OTHER]);
+// The Needs: line a builder writes to name a limit (#7016): { ok, need, words, doneWhen } or { ok: false, error }. Pure.
+const NEEDS_PREFIX = 'Needs: ';
+const DONE_WHEN = '; done-when: ';
+function parseNeeds(line) {
+  const text = typeof line === 'string' ? line.replace(/\r?\n$/, '') : '';
+  if (!text.startsWith(NEEDS_PREFIX)) return { ok: false, error: 'A Needs line starts with "Needs: " and a word.' };
+  const rest = text.slice(NEEDS_PREFIX.length);
+  const space = rest.indexOf(' ');
+  const need = space === -1 ? rest : rest.slice(0, space);
+  if (!NEEDS_WORDS.includes(need)) return { ok: false, error: 'Needs: "' + need + '" is not one of ' + NEEDS_WORDS.join(', ') + '.' };
+  let words = space === -1 ? '' : rest.slice(space + 1).trim();
+  let doneWhen = null;
+  if (need === NEED_GITHUB) {
+    const at = words.lastIndexOf(DONE_WHEN);
+    if (at === -1) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
+    const value = words.slice(at + DONE_WHEN.length);
+    if (value !== 'yes' && value !== 'no') return { ok: false, error: 'Needs: github done-when is yes or no, not "' + value + '".' };
+    doneWhen = value === 'yes';
+    words = words.slice(0, at).trim();
+  }
+  if (words === '') return { ok: false, error: 'Needs: ' + need + ' says what it needs in words.' };
+  return { ok: true, need, words, doneWhen };
+}
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
 // What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
@@ -785,6 +820,8 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
     }
   }
   if (event.kind === 'waiting' && 'agent' in event && !('cause' in event)) errors.push('agent is allowed only beside cause');
+  // a sent-back event's note (#7016) names the limit the engine's note came from
+  if (event.kind === 'sent-back' && 'note' in event && !(typeof event.note === 'string' && event.note !== '')) errors.push('note must be a non-empty string');
   errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
   // task rides on visit events only; tasks is the plan's count after a plan step that writes or splits. task.of against the
@@ -894,17 +931,38 @@ function validateHandoffCard(text, { limit = shippedProcessOnce().handoffCard } 
       if (!CARD_STATUSES.includes(status)) errors.push(`STATUS must be one of ${CARD_STATUSES.join(', ')}`);
     }
   }
+  const needs = [];
+  // Any line starting `Needs:` is read as the card's one Needs line, so a `Needs:` line inside the Open text makes the card invalid
+  // unless it parses: the spec's rule, kept on purpose (a second Needs line read as prose would let a malformed need pass).
+  lines.forEach((l, i) => { if (l.startsWith('Needs:')) needs.push(i); });
+  if (needs.length > 1) errors.push('Needs: appears more than once');
+  if (needs.length > 0) {
+    const open = lines.findIndex((l) => l.startsWith('Open:'));
+    const status = lines.findIndex((l) => l.startsWith('STATUS:'));
+    if (open >= 0 && status >= 0 && (needs[0] < open || needs[0] > status)) errors.push('Needs: must come between Open: and STATUS:');
+    const parsed = parseNeeds(lines[needs[0]]);
+    if (!parsed.ok) errors.push(parsed.error);
+  }
   if (norm.length > limit) errors.push(`card is ${norm.length} characters; the limit is ${limit}`);
   return result(errors);
 }
 
+// The parsed Needs: line of a card's text as { need, words, doneWhen }, or null when it has none or it does not parse.
+function cardNeed(text) {
+  if (typeof text !== 'string') return null;
+  const line = text.replace(BOM, '').replace(/\r\n/g, '\n').split('\n').find((l) => l.startsWith('Needs:'));
+  if (line === undefined) return null;
+  const parsed = parseNeeds(line);
+  return parsed.ok ? { need: parsed.need, words: parsed.words, doneWhen: parsed.doneWhen } : null;
+}
+
 // The Open: section of a card's lines (split on \n, \r\n already normalised), pure: [the Open: line's rest, ...the lines after it
-// up to the first STATUS: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
+// up to the first STATUS: or Needs: line after it], and `at`, the index in it of the Reading: line, or -1. null when there is no Open: line.
 // build.js (the gap question and the reading cut short) and about.js (the reading whole) both read the card through it.
 function cardOpenReading(lines) {
   const open = lines.findIndex((l) => l.startsWith('Open:'));
   if (open < 0) return null;
-  let end = lines.findIndex((l, i) => i > open && l.startsWith('STATUS:'));
+  let end = lines.findIndex((l, i) => i > open && (l.startsWith('STATUS:') || l.startsWith('Needs:')));
   if (end < 0) end = lines.length;
   const section = [lines[open].slice('Open:'.length), ...lines.slice(open + 1, end)];
   return { section, at: section.findIndex((l) => /^\s*Reading:/i.test(l)) };
@@ -1291,16 +1349,16 @@ function validateProjectCard(card) {
 
 module.exports = {
   result, checkVersion, isIsoTime, isSlug, timeErrors,
-  PROCESS_PATH, BRIEFS_DIR, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
+  PROCESS_PATH, BRIEFS_DIR, BRIEF_FRAGMENTS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
   loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
-  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardOpenReading,
+  CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardNeed, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
   WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,

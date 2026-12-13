@@ -15,6 +15,7 @@ const { run } = require('../../tools/engine-replay-score');
 const { renderBlock } = require('../../tools/engine-replay-score/block');
 const { scoreItem } = require('../../tools/engine-replay-score/score-item');
 const { checkStamp, STAMP_PATH } = require('../../tools/engine-replay-score/stamp');
+const { readStamps, readBar } = require('../../plugin/bin/lib/engine/stamps');
 const { PROBED_PLATFORMS } = require('../../plugin/bin/lib/engine/sandbox');
 
 const REPO = path.join(__dirname, '..', '..');
@@ -30,6 +31,7 @@ function copyTree(from, to) {
 function checkout() {
   const root = scratchDir('replay-cli-root-', { realpath: true });
   copyTree(path.join(REPO, 'plugin', 'engine', 'process.json'), path.join(root, 'plugin', 'engine', 'process.json'));
+  copyTree(path.join(REPO, 'plugin', 'engine', 'bar.json'), path.join(root, 'plugin', 'engine', 'bar.json'));
   copyTree(path.join(REPO, 'plugin', 'engine', 'briefs'), path.join(root, 'plugin', 'engine', 'briefs'));
   copyTree(path.join(REPO, 'docs', 'workers'), path.join(root, 'docs', 'workers'));
   copyTree(path.join(REPO, '.claude-tweaks', 'project-card.yml'), path.join(root, '.claude-tweaks', 'project-card.yml'));
@@ -121,9 +123,6 @@ test('AC2.1: a run in which every item ran writes the stamp', async () => {
   const code = await run([replaySet([1, 2, 3])], s.deps);
   assert.equal(code, 0);
   assert.ok(checkStamp(s.root).ok);
-  const stamp = JSON.parse(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'));
-  assert.equal(stamp.items, 3);
-  assert.equal(stamp.date, '2026-12-02');
   assert.match(s.err.join('\n'), /scored 3 of 3 items; stamp written to plugin\/engine\/scored\.json/);
 });
 
@@ -210,7 +209,7 @@ test('AC4.1: a scoreItem that throws is reported and the next item still runs', 
   assert.ok(!stamped(s.root));
 });
 
-const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]';
 
 test('usage: no argument is exit 2, --help is exit 0, a flag or a second argument is exit 2', async () => {
   const s = setup();
@@ -386,6 +385,29 @@ test('AC13.1: every stdout line parses and starts with {"item":', async () => {
   for (const l of s.out) { JSON.parse(l); assert.ok(l.startsWith('{"item":')); }
 });
 
+test('usage names --wider, and --wider reaches scoreItem as wider: true, once only (#7016)', async () => {
+  const s = setup();
+  assert.equal(await run(['--help'], s.deps), 0);
+  assert.ok(s.out[0].includes('[--wider]'));
+  const seen = [];
+  const t = setup({ scoreItem: async (a) => { seen.push(a.wider); return { line: lineOf(a.item.name) }; } });
+  assert.equal(await run([replaySet([1]), '--wider'], t.deps), 0);
+  assert.equal(await run([replaySet([1])], t.deps), 0);
+  assert.deepEqual(seen, [true, false]);
+  assert.ok(stamped(t.root), 'the default route and items write the stamp with --wider too');
+  const u = setup();
+  assert.equal(await run([replaySet([1]), '--wider', '--wider'], u.deps), 2);
+  assert.deepEqual(u.err, [USAGE]);
+});
+
+test('a warning from scoreItem reaches stderr through the path scrubber (#7016)', async () => {
+  const s = setup();
+  const set = replaySet([1]);
+  s.deps.scoreItem = async ({ item, deps }) => { deps.warn(`item ${item.name}: skipped under ${set}`); return { line: lineOf(item.name) }; };
+  assert.equal(await run([set], s.deps), 0);
+  assert.ok(s.err.some((l) => l.startsWith('item 1: skipped under <replay set>')), s.err.join('|'));
+});
+
 test('usage: --route twice, --route with no value, or an unknown flag is exit 2 with the usage line', async () => {
   const s = setup();
   const set = replaySet([1]);
@@ -441,18 +463,168 @@ test('AC14.1: no flag behaves as today and writes the stamp when every item ran'
   assert.equal(s.err[s.err.length - 1], 'scored 2 of 2 items; stamp written to plugin/engine/scored.json');
 });
 
-test('a run other than small items on the small route writes no stamp', async () => {
+const stampOf = (root) => JSON.parse(fs.readFileSync(path.join(root, STAMP_PATH), 'utf8'));
+const REFUSAL = 'The medium route has had its 2 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.';
+const mrun = (passes) => ({ date: '2026-12-12', items: 'medium', of: 12, passes, points: 6.1 });
+const under = (attempt, hash) => ({ hash: hash.repeat(64), scored: [], files: {}, runs: [mrun(10), mrun(8)], attempt, against: { route: 'small', hash: 'a'.repeat(64), passes: 3 } });
+const MEDIUM = ['schedule', 'build', 'test', 'review', 'merge', 'accept'];
+function seedStamp(root, stamp) {
+  fs.writeFileSync(path.join(root, STAMP_PATH), `${JSON.stringify({ note: 'n', v: 2, ...stamp }, null, 2)}\n`);
+  return fs.readFileSync(path.join(root, STAMP_PATH));
+}
+
+test('AC16.1: the refusal of a third attempt happens before the fake scoreItem is called once', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  withRoutes(s.root, { medium: MEDIUM });
+  const before = seedStamp(s.root, { routes: {}, history: { medium: [under(1, 'c'), under(2, 'd')] } });
+  assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.ok(s.err.includes(REFUSAL));
+  assert.ok(fs.readFileSync(path.join(s.root, STAMP_PATH)).equals(before));
+  assert.deepEqual(fs.readdirSync(s.homeDir), []);
+  assert.equal(s.out.length, 0);
+});
+
+test('AC16.2: the real third attempt is refused before scoring', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  withRoutes(s.root, { medium: MEDIUM });
+  const before = seedStamp(s.root, { routes: { medium: under(2, 'd') }, history: { medium: [under(1, 'c')] } });
+  assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.ok(s.err.includes(REFUSAL));
+  assert.ok(fs.readFileSync(path.join(s.root, STAMP_PATH)).equals(before));
+});
+
+test('a medium run on the files of the current entry is not refused and adds a run', async () => {
+  const s = setup();
+  withRoutes(s.root, { medium: MEDIUM });
+  const set = replaySet([1], { sizes: { 1: 'medium' } });
+  assert.equal(await run([set, '--route', 'medium'], s.deps), 0);
+  assert.equal(await run([set, '--route', 'medium'], s.deps), 0);
+  const entry = stampOf(s.root).routes.medium;
+  assert.equal(entry.runs.length, 2);
+  assert.equal(entry.attempt, 1);
+});
+
+test('a bar.json that does not parse stops the run before scoring', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  fs.writeFileSync(path.join(s.root, 'plugin', 'engine', 'bar.json'), '{ not json');
+  const before = seedStamp(s.root, { routes: {}, history: {} });
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.deepEqual(s.err, ['engine-replay-score.js: plugin/engine/bar.json cannot be read; no stamp written']);
+  assert.ok(fs.readFileSync(path.join(s.root, STAMP_PATH)).equals(before));
+});
+
+test('a stamp file that does not parse stops the run before scoring', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  fs.writeFileSync(path.join(s.root, STAMP_PATH), '{ not json');
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(scored, 0);
+  assert.deepEqual(s.err, ['engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written. Restore it from git (git checkout -- plugin/engine/scored.json), then score.']);
+  assert.equal(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'), '{ not json');
+});
+
+test('--route small --items medium keeps the run in the small route\'s entry', async () => {
   const s = setup();
   assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--items', 'medium'], s.deps), 0);
+  assert.equal(stampOf(s.root).routes.small.runs[0].items, 'medium');
+});
+
+test('a default run writes a v2 stamp with one small run', async () => {
+  const s = setup();
+  assert.equal(await run([replaySet([1, 2, 3])], s.deps), 0);
+  assert.ok(checkStamp(s.root).ok);
+  const stamp = stampOf(s.root);
+  assert.equal(stamp.v, 2);
+  assert.equal(stamp.routes.small.runs.length, 1);
+  assert.equal(stamp.routes.small.runs[0].of, 3);
+  assert.equal(stamp.routes.small.runs[0].passes, 3);
+  assert.equal(stamp.routes.small.runs[0].date, '2026-12-02');
+});
+
+test('a second default run on unchanged files keeps two runs', async () => {
+  const s = setup();
+  const set = replaySet([1, 2, 3]);
+  assert.equal(await run([set], s.deps), 0);
+  assert.equal(await run([set], s.deps), 0);
+  const stamp = stampOf(s.root);
+  assert.equal(stamp.routes.small.runs.length, 2);
+  assert.deepEqual(stamp.history.small, []);
+});
+
+test('a stamp file that stops parsing during the run writes nothing, exits 1 and prints the block without stamp lines', async () => {
+  const s = setup();
+  s.deps.scoreItem = async ({ item }) => { fs.writeFileSync(path.join(s.root, STAMP_PATH), '{ not json'); return { line: lineOf(item.name) }; };
+  assert.equal(await run([replaySet([1])], s.deps), 1);
+  assert.equal(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8'), '{ not json');
+  assert.ok(s.err.includes('engine-replay-score.js: plugin/engine/scored.json cannot be read; no stamp written. Restore it from git (git checkout -- plugin/engine/scored.json), then score.'));
+  assert.ok(s.err.some((l) => l.startsWith('replay score · ')));
+  assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
+});
+
+test('a stamp that was written but cannot be read back says so, exits 1 and prints the block without stamp lines', async () => {
+  const s = setup();
+  // Every read of the stamp file after the tool wrote it gets corrupt text, however many reads came before the write.
+  const stampFile = path.join(s.root, STAMP_PATH);
+  const realRead = fs.readFileSync;
+  const realWrite = fs.writeFileSync;
+  let wrote = false;
+  let corrupted = 0;
+  fs.writeFileSync = function patchedWrite(p, ...rest) {
+    const out = realWrite.call(this, p, ...rest);
+    if (p === stampFile) wrote = true;
+    return out;
+  };
+  fs.readFileSync = function patchedRead(p, ...rest) {
+    if (wrote && p === stampFile) { corrupted += 1; return '{ not json'; }
+    return realRead.call(this, p, ...rest);
+  };
+  let code;
+  try {
+    code = await run([replaySet([1])], s.deps);
+  } finally {
+    fs.readFileSync = realRead;
+    fs.writeFileSync = realWrite;
+  }
+  assert.ok(wrote);
+  assert.ok(corrupted >= 1);
+  assert.equal(code, 1);
+  assert.equal(stampOf(s.root).routes.small.runs.length, 1);
+  assert.ok(s.err.includes('engine-replay-score.js: the stamp was written to plugin/engine/scored.json but could not be read back'));
+  assert.ok(s.err.some((l) => l.startsWith('replay score · ')));
+  assert.ok(!s.err.some((l) => l.startsWith('stamps in the release')));
+  assert.ok(!s.err.some((l) => l.includes('stamp written to plugin')));
+});
+
+test('the stored run date is the block date even when the clock passes midnight during the run', async () => {
+  const s = setup();
+  const times = ['2026-12-02T23:59:59Z', '2026-12-03T00:00:05Z', '2026-12-03T00:00:06Z'];
+  let n = 0;
+  s.deps.now = () => new Date(times[Math.min(n++, times.length - 1)]);
+  assert.equal(await run([replaySet([1])], s.deps), 0);
+  assert.equal(stampOf(s.root).routes.small.runs[0].date, '2026-12-02');
+  assert.ok(s.err[0].startsWith('replay score · 2026-12-02 '));
+});
+
+test('a route with no row writes no stamp and says so', async () => {
+  const s = setup();
+  withRoutes(s.root, { other: ['schedule', 'build', 'test', 'review', 'merge', 'accept'] });
+  assert.equal(await run([replaySet([1]), '--route', 'other', '--items', 'small'], s.deps), 0);
   assert.ok(!stamped(s.root));
-  assert.ok(s.err.includes('no stamp written: one stamp for each route is not in this release'));
+  assert.ok(s.err.includes('no stamp written: the route other has no row in tools/engine-replay-score/stamp.js'));
 });
 
 test("AC12.1: the block prints on stderr after the last item line", async () => {
   const s = setup();
   assert.equal(await run([replaySet([1, 2])], s.deps), 0);
+  const bar = readBar(fs.readFileSync(path.join(s.root, 'plugin', 'engine', 'bar.json'), 'utf8')).bar;
   const block = renderBlock({ date: '2026-12-02', route: 'small', size: 'small', lines: [lineOf('1'), lineOf('2')], selected: 2, weightsRead: false,
-    set: { total: 2, small: 2, medium: 0, underGit: false } });
+    set: { total: 2, small: 2, medium: 0, underGit: false }, stamps: readStamps(fs.readFileSync(path.join(s.root, STAMP_PATH), 'utf8')), bar });
   assert.deepEqual(s.err.slice(0, block.length), block);
   assert.equal(s.err[block.length], 'scored 2 of 2 items; stamp written to plugin/engine/scored.json');
   assert.equal(s.out.length, 2);

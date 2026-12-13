@@ -491,4 +491,4 @@ function leadWithFailures(text, limit) {
 // never a line of the output: what a reader quoting the output must not count.
 const isBannerLine = (line) => { const l = String(line).trim(); return HEADER_LINE.test(l) || MORE_LINE.test(l) || TAIL_LINE.test(l); };
 
-module.exports = { createFailureCollector, composeFailingOutput, leadWithFailures, isBannerLine };
+module.exports = { createFailureCollector, composeFailingOutput, leadWithFailures, isBannerLine, MAX_NAME };

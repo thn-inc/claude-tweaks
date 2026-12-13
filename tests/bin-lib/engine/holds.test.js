@@ -821,3 +821,67 @@ test('#6956 AC6.1: the draft lines follow the worker\'s account and precede the 
   assert.strictEqual(lines[lines.length - 2], deputyRule.draftMarkerLine('widgets', 7, 1, 'gap'));
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-question widgets#7 q1 gap -->');
 });
+
+// ---- #7016: the builder's words after Needs: other ----
+
+const BUILDER_PREFIX = 'The builder says, not checked: ';
+// A valid card with a Needs line in the item's folder.
+function withNeedsCard(w, needs) {
+  const lines = ['CARD 1', 'Item: widgets#7', 'Did: a change.', 'Changed: src/a.js (1 line)', 'Decided: the smallest one.', 'For the next step: nothing.', 'Open: which one?', ...(needs === null ? [] : [`Needs: ${needs}`]), 'STATUS: gap'];
+  checkpoint.writeCard(w.itemDir, `${lines.join('\n')}\n`);
+}
+
+test('a hold after a Needs: other card shows the builder\'s words above the rule line', async (t) => {
+  const { w, s } = seeded(t);
+  withNeedsCard(w, 'other needs `jq`, which is not on this machine');
+  await hold(s, desc());
+  const lines = questions(w)[0].body.split('\n');
+  const at = lines.indexOf(`${BUILDER_PREFIX}needs 'jq', which is not on this machine`); // the model-words path turns a backtick into a quote
+  assert.ok(at >= 0, lines.join('\n'));
+  assert.ok(at > lines.findIndex((l) => l.startsWith('Checked by code: ')), lines.join('\n'));
+  assert.ok(at < lines.findIndex((l) => l.startsWith(RULE_PREFIX)), lines.join('\n'));
+});
+
+test('no builder line for another need, no card, or a card without a Needs line', async (t) => {
+  for (const needs of ['tool jq', null, undefined]) {
+    const { w, s } = seeded(t);
+    if (needs !== undefined) withNeedsCard(w, needs);
+    await hold(s, desc());
+    assert.ok(!questions(w)[0].body.includes('The builder says'), `${needs}`);
+  }
+});
+
+test("the builder's words take the model-words path", async (t) => {
+  const long = seeded(t);
+  withNeedsCard(long.w, `other ${'x'.repeat(300)}`);
+  await hold(long.s, desc());
+  assert.ok(questions(long.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(200)}`));
+  const refs = seeded(t);
+  withNeedsCard(refs.w, 'other #12 and @someone');
+  await hold(refs.s, desc());
+  const line = questions(refs.w)[0].body.split('\n').find((l) => l.startsWith(BUILDER_PREFIX));
+  assert.ok(line && !line.includes('#12') && line.includes('@\u200Bsomeone'), line);
+  const only = seeded(t);
+  withNeedsCard(only.w, 'other #12');
+  await hold(only.s, desc());
+  assert.ok(!questions(only.w)[0].body.includes('The builder says'));
+});
+
+test("a secret-shaped value in the builder's words never reaches the hold line", async (t) => {
+  const secret = `ghp_${'a1B2c3D4e5'.repeat(4)}`;
+  const { w, s } = seeded(t);
+  withNeedsCard(w, `other needs ${secret} to run`);
+  await hold(s, desc());
+  assert.ok(!questions(w)[0].body.includes(secret), questions(w)[0].body);
+});
+
+test('the 200-character cut keeps a code point and an escape whole', async (t) => {
+  const emoji = seeded(t);
+  withNeedsCard(emoji.w, `other ${'x'.repeat(199)}\u{1F600}\u{1F600}`);
+  await hold(emoji.s, desc());
+  assert.ok(questions(emoji.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(199)}\u{1F600}`));
+  const lt = seeded(t);
+  withNeedsCard(lt.w, `other ${'x'.repeat(199)}<b>`);
+  await hold(lt.s, desc());
+  assert.ok(questions(lt.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(199)}`));
+});

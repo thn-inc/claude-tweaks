@@ -572,6 +572,109 @@ test('a trip back keeps the edits and takes a new start tree and start card; the
   assert.ok(w.launches[1].input.includes('Item: acme/widgets#7'), 'the card of visit 1 is the next worker\'s card');
 });
 
+// #7016: a changed test's own sandbox refusal goes back to Build with the table's note, with no base comparison
+const PS_OUT = (at) => ['✔ fine (1ms)', ...(at ? [`  test at ${at}:3:1`] : []), '✖ uses ps (2ms)', '    Error: ps: operation not permitted', '  more'].join('\n') + '\n';
+const addTest = (file) => ({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, file), "// a test\n"); }, card: cardText('done') });
+const psNote = () => {
+  const limits = require(path.join(LIB, 'engine', 'limits'));
+  return limits.refusalsOf(limits.loadLimits()).find((r) => r.name === 'ps').note;
+};
+
+test('a changed test\'s sandbox refusal sends the item back with the engine\'s note', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.deepStrictEqual([sent[0].reason, sent[0].note], ['tests-failed', 'ps']);
+  assert.strictEqual(w.cp().roundTrips, 1);
+  const material = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.strictEqual(material['limit-note'], psNote());
+  assert.ok(!('note' in material));
+  assert.ok(w.launches[1].input.includes(psNote()), 'the builder is handed the table\'s note');
+  assert.strictEqual(w.baseRuns.length, 0);
+});
+
+test('a change note survives a sandbox trip, and the limit note rides no later trip', async (t) => {
+  const w = world(t);
+  const keepNote = { act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'tests', 'a.test.js'), '// a test\n'); checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), note: 'MAINTAINER NOTE' }); }, card: cardText('done') };
+  w.queue.push(keepNote, edit('more'), edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: 'not ok 1 - plain\n' } });
+  await go(w, { deps: { beforeStep: (s, cp) => (w.events().filter((e) => e.kind === 'sent-back').length === 2 ? { end: 'stop', reason: null } : null) } });
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => e.note), ['ps', undefined]);
+  assert.ok(w.launches[1].input.includes('MAINTAINER NOTE') && w.launches[1].input.includes(psNote()));
+  const later = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.strictEqual(later.note, 'MAINTAINER NOTE');
+  assert.ok(!('limit-note' in later));
+});
+
+test('a convention-not-read trip after a sandbox trip carries no limit-note', async (t) => {
+  const w = world(t);
+  const skill = { act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v2\n'), card: cardText('done') };
+  w.queue.push(addTest('tests/a.test.js'), skill, edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w, { deps: { beforeStep: () => (w.events().filter((e) => e.kind === 'sent-back').length === 2 ? { end: 'stop', reason: null } : null) } });
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back').map((e) => e.reason), ['tests-failed', 'convention-not-read']);
+  assert.ok(w.launches[1].input.includes(psNote()), 'the visit after the sandbox trip was handed the note');
+  const later = JSON.parse(readText(path.join(w.itemDir, 'material.json')));
+  assert.ok(!('limit-note' in later));
+  assert.ok(later.convention.some((d) => d.read === SKILL_DOC));
+});
+
+test('a sandbox-refusal check that throws is said as skipped, and the base comparison still runs', async (t) => {
+  const w = world(t);
+  t.mock.method(require(path.join(LIB, 'engine', 'limits')), 'loadLimits', () => { throw new Error('LIMITS TABLE DOWN'); });
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  await go(w);
+  assert.ok(w.lines.some((l) => l.includes('the sandbox-refusal check was skipped: LIMITS TABLE DOWN')), w.lines.join(' | '));
+  assert.strictEqual(w.baseRuns.length, 1, 'the base comparison ran');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+});
+
+test('a refusal named by an absolute path under the working copy still fires', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT(w.workDir + '/tests/a.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual([sent.length, sent[0].note], [1, 'ps']);
+});
+
+test('the same output in a file the item did not change trips as today', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/other.test.js') } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+  assert.strictEqual(w.baseRuns.length, 1);
+});
+
+test('a block with no file trips as today', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT(null) } });
+  await go(w);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!('note' in sent[0]));
+});
+
+test('after the trips are used the refusal ends in today\'s hold', async (t) => {
+  const w = world(t);
+  w.queue.push(addTest('tests/a.test.js'), edit('more'), edit('again'));
+  w.testQueue.push({ result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } }, { result: { outcome: 'failed', output: PS_OUT('tests/a.test.js') } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back').map((e) => e.note), ['ps', 'ps']);
+});
+
 test('a hard kill during visit 2 after a convention trip resumes with the same material, the card and visit 1\'s edits', async (t) => {
   const w = world(t);
   w.queue.push({ act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'v1\n'), card: cardText('done', { tag: ' VISIT-ONE' }) });
@@ -2371,4 +2474,19 @@ test('the review read\'s no-valid-card hold still carries the saved card, though
   assert.strictEqual(heldEvent(w).about.card.status, 'done');
   assert.strictEqual(w.cp().startCard, cardText('done'));
   assert.ok(questionBody(w).split('\n').includes(PASSAGE));
+});
+
+test('#7016: the Build launch carries the Needs fragment only when the admitted plan says wider', async (t) => {
+  const first = readText(path.join(shapes.BRIEFS_DIR, 'needs.md')).split('\n').find((l) => l.startsWith('- Needs: other'));
+  assert.ok(first);
+  const inputWith = async (wider) => {
+    const w = world(t);
+    w.queue.push(edit('first'));
+    await go(w, { deps: { onTaken: () => { const a = checkpointMod.readAdmit(w.itemDir); checkpointMod.writeAdmit(w.itemDir, wider === undefined ? a : { ...a, wider }); } } });
+    assert.ok(w.launches.length >= 1);
+    return w.launches[0].input.split('\n');
+  };
+  assert.ok((await inputWith(true)).includes(first));
+  assert.ok(!(await inputWith(false)).includes(first));
+  assert.ok(!(await inputWith(undefined)).includes(first));
 });
