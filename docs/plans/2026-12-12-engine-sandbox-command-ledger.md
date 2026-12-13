@@ -17,3 +17,4 @@
 | 13 | build | SDD ruling — no rerun time/file budget: ratify or reverse at the Review Console (staged/sdd-ruling-10.md) | open | — |
 | 14 | build | SDD ruling — node --test output naming no failing test keeps the bare heading without the 20-line tail: ratify or reverse at the Review Console (staged/sdd-ruling-11.md) | open | — |
 | 15 | build/skill | engine-output-path-scrubbing extends: a caller that receives text the engine already cut (runTest's 400-char setup detail) cannot scrub first, so sandbox-check.js scrubs, then rewrites a trailing proper prefix of a root (after a non-path-name character, or a colour code) to the root's label — worth documenting as the after-the-cut case | observation | — |
+| 16 | build/ops | Review the .github/workflows/engine-test-step.yml diff — header comments only (they now say the tool runs engine sandbox's module through runTest); the workflow's steps are unchanged (reason-not-auto: requires-signoff) | open | — |
