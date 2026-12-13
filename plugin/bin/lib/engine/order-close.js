@@ -10,11 +10,21 @@
 //  - Every call is made through order.js and named in claim.js's CALL_PERMISSIONS; this file makes no call of its own and no
 //    write (the comment and the close are issues.js's postComment and closeIssue). It requires nothing that spawns at load:
 //    order.js loads its GitHub modules lazily, and this file loads order.js through lib() so status.js can require it.
+const path = require('node:path');
+
 let loaded = null;
 function lib() {
-  if (loaded === null) loaded = { order: require('./order'), GithubError: require('./claim').GithubError };
+  if (loaded === null) {
+    loaded = {
+      order: require('./order'), GithubError: require('./claim').GithubError, issues: require('./issues'), pulls: require('./pulls'),
+      files: require('./files'), shapes: require('./shapes'),
+    };
+  }
   return loaded;
 }
+
+const CLOSED_ORDERS_FILE = 'closed-orders.json';
+const KEEP_PER_REPO = 20;
 
 const markerOf = (repo, parent) => `<!-- engine-order-closed ${repo}#${parent} -->`;
 
@@ -44,4 +54,82 @@ function commentText({ repo, parent, parts }) {
   return `Every part of this order is merged: ${list.join(', ')}. The engine closes this issue. Reopen it if the order is not finished.\n${markerOf(repo, parent)}`;
 }
 
-module.exports = { markerOf, orderToClose, commentText };
+// One look at a parent -> { outcome, detail? }, outcome 'closed' | 'not-merged' | 'unreadable' | 'reopened' | 'already-closed' |
+// 'post-failed' | 'close-failed'. The parts are read first (orderToClose: the reading stops at the first part not merged), so a
+// close-only retry also needs every part still merged. The engine's marker counts only in a comment whose author the engine
+// matcher accepts; with it, a `reopened` event later than that comment stops the look (a reopen by anyone only stops the
+// engine closing again), and without a reopen the look closes only, posting no second comment. The parent's state is read
+// last, just before the first write: a parent closed meanwhile (v6's reconciler) gets nothing. A GithubError from a read is
+// 'unreadable' (the next look reads again); a NoCredentialError passes through. The two writes are issues.js's postComment
+// and closeIssue; a failed one is retried at the next look. A close that closed-orders.json cannot record stays 'closed'.
+function closeOrder({ github, slug, parent, dir, now, say = () => {} }) {
+  const { issues, pulls, files, GithubError } = lib();
+  const o = orderToClose({ github, slug, parent });
+  if (!o.close) return { outcome: o.unreadable ? 'unreadable' : 'not-merged' };
+  const marker = markerOf(slug, parent);
+  try {
+    const isMine = pulls.engineMatcher(github, slug);
+    const mine = pulls.comments(github, slug, parent)
+      .filter((c) => isMine(c.login) && String(c.body).split(/\r?\n/).some((l) => l.trim() === marker)).pop();
+    if (mine) {
+      // a marker comment with no time, or a reopen with none, reads as a reopen after the marker (the side that does not close)
+      const at = mine.createdAt === null ? NaN : Date.parse(mine.createdAt);
+      if (pulls.issueEvents(github, slug, parent).some((e) => e.event === 'reopened' && !(Date.parse(e.createdAt) <= at))) return { outcome: 'reopened' };
+    }
+    const state = github.issue(slug, parent);
+    if (!state || state.state !== 'OPEN') return { outcome: 'already-closed' };
+    if (!mine) {
+      const p = issues.postComment(github, slug, parent, commentText({ repo: slug, parent, parts: o.parts }));
+      if (!p.ok) {
+        say(`${slug}: order #${parent}: the closing comment could not be posted (${p.detail}); tried again at the next look`);
+        return { outcome: 'post-failed', detail: p.detail };
+      }
+    }
+  } catch (err) {
+    if (!(err instanceof GithubError)) throw err;
+    say(`${slug}: order #${parent} could not be read (${err.message}); read again at the next look`);
+    return { outcome: 'unreadable', detail: err.message };
+  }
+  const c = issues.closeIssue(github, slug, parent);
+  if (!c.ok) {
+    say(`${slug}: order #${parent}: commented, but the issue could not be closed (${c.detail}); closed at the next look`);
+    return { outcome: 'close-failed', detail: c.detail };
+  }
+  say(`${slug}: order #${parent} is closed: every part is merged`);
+  try {
+    recordClosed(dir, { repo: slug, number: parent, parts: o.parts.length, closedAt: files.isoOf(now) });
+  } catch (err) {
+    say(`${slug}: order #${parent} is closed, but engine status cannot list it (${err.message})`);
+  }
+  return { outcome: 'closed' };
+}
+
+// The orders the engine closed, from closed-orders.json ({ v: 1, orders: [{ repo, number, parts, closedAt }] }), in file
+// order. A missing file, a directory or a link in its place, text that is not JSON, another version, or any row that is not a
+// slug, a positive number and part count and an ISO time reads as none.
+const posInt = (v) => Number.isInteger(v) && v > 0;
+function readClosedOrders(dir) {
+  const { files, shapes } = lib();
+  let v;
+  try {
+    const text = files.readText(path.join(dir, CLOSED_ORDERS_FILE));
+    if (text === null) return [];
+    v = JSON.parse(text);
+  } catch { return []; }
+  if (!v || typeof v !== 'object' || v.v !== 1 || !Array.isArray(v.orders)) return [];
+  const ok = (r) => r && typeof r === 'object' && shapes.isSlug(r.repo) && posInt(r.number) && posInt(r.parts) && shapes.isIsoTime(r.closedAt);
+  if (!v.orders.every(ok)) return [];
+  return v.orders.map(({ repo, number, parts, closedAt }) => ({ repo, number, parts, closedAt }));
+}
+
+// Appends one closed order and keeps the newest KEEP_PER_REPO of its repository (the oldest, first in file order, dropped);
+// written through a temporary file and a rename. An fs error throws.
+function recordClosed(dir, { repo, number, parts, closedAt }) {
+  const { files } = lib();
+  const orders = [...readClosedOrders(dir), { repo, number, parts, closedAt }];
+  let drop = orders.filter((r) => r.repo === repo).length - KEEP_PER_REPO;
+  const kept = orders.filter((r) => !(r.repo === repo && drop-- > 0));
+  files.writeJsonAtomic(path.join(dir, CLOSED_ORDERS_FILE), { v: 1, orders: kept });
+}
+
+module.exports = { CLOSED_ORDERS_FILE, KEEP_PER_REPO, markerOf, orderToClose, commentText, closeOrder, readClosedOrders, recordClosed };

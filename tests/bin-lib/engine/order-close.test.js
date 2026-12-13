@@ -3,6 +3,8 @@
 // an order tree; every call name is recorded in w.calls, every write in w.writes, and w.down[call] answers that call 502.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const orderClose = require(path.join(LIB, 'order-close'));
@@ -73,6 +75,11 @@ function fakeWorld({ issues: list = {}, comments = [], events = [], policy = WID
     for: () => w.github,
   };
   return w;
+}
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-order-close-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
 }
 const fiveMerged = (extra = {}) => ({ 7000: { state: 'OPEN', parent: null }, ...Object.fromEntries([0, 1, 2, 3, 4].map((i) => [7001 + i, { ...merged(7040 + i), parent: 7000 }])), ...extra });
 
@@ -159,4 +166,171 @@ test('closeIssue sends PATCH repos/{slug}/issues/{n} with state=closed and state
   const r = issues.closeIssue(no, SLUG, 7000);
   assert.equal(r.ok, false);
   assert.match(r.detail, /^closing #7000: /);
+});
+
+// closeOrder (Task 3): one look at a parent, over the fake world; w.clock is the look's clock.
+const look = (w, dir) => orderClose.closeOrder({ github: w.github, slug: SLUG, parent: 7000, dir, now: () => new Date(w.clock), say: (l) => w.lines.push(l) });
+const markerComment = (login, type, body = `${FRAME}\n${MARKER}`) => ({ number: 7000, id: 8001, user: { login, type }, body, created_at: '2026-12-14T10:00:00Z', updated_at: '2026-12-14T10:00:00Z' });
+const closedThenReopened = () => [
+  { number: 7000, id: 1, event: 'closed', actor: { login: ENGINE, type: 'Bot' }, created_at: '2026-12-14T10:00:05Z' },
+  { number: 7000, id: 2, event: 'reopened', actor: { login: 'maintainer', type: 'User' }, created_at: '2026-12-14T12:00:00Z' },
+];
+const onParent = (w) => w.comments.filter((c) => c.number === 7000);
+
+test('AC1.3: closeOrder posts the one comment, then closes the issue as completed, then records the close', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+  assert.deepEqual(onParent(w).map((c) => [c.user.login, c.body]), [[ENGINE, `${FRAME}\n${MARKER}`]]);
+  assert.deepEqual(w.writes.map((x) => x.call), ['comment on an issue', 'close an issue'], 'the comment before the close');
+  assert.ok(w.writes[1].args.includes('state_reason=completed'));
+  assert.equal(w.issues[7000].state, 'CLOSED');
+  assert.deepEqual(orderClose.readClosedOrders(dir), [{ repo: SLUG, number: 7000, parts: 5, closedAt: new Date(w.clock).toISOString() }]);
+  assert.deepEqual(w.lines, [`${SLUG}: order #7000 is closed: every part is merged`]);
+});
+
+test('AC4.1: an unreadable part means no comment and no close; the next look, readable, closes', (t) => {
+  const unreadable = [7003];
+  const w = fakeWorld({ issues: fiveMerged(), unreadable }); const dir = tmpDir(t);
+  assert.equal(look(w, dir).outcome, 'unreadable');
+  assert.deepEqual(w.writes, []);
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  unreadable.length = 0;
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+  assert.equal(onParent(w).length, 1);
+});
+
+test('a part that is not merged means no comment and no close', (t) => {
+  const w = fakeWorld({ issues: fiveMerged({ 7003: { state: 'OPEN', parent: 7000, closing: [] } }) });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'not-merged' });
+  assert.deepEqual(w.writes, []);
+  assert.deepEqual(w.lines, []);
+});
+
+test('AC5.1: a parent the maintainer reopened after the engine\'s marker is neither commented on nor closed', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment(ENGINE, 'Bot')], events: closedThenReopened() });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'reopened' });
+  assert.deepEqual(w.writes, []);
+  assert.equal(w.issues[7000].state, 'OPEN');
+});
+
+test('AC5.2: the marker in a comment by another login does not count: the engine posts its own comment and closes', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment('someone', 'User')], events: closedThenReopened() });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });
+  assert.deepEqual(onParent(w).filter((c) => c.user.login === ENGINE).length, 1);
+  assert.ok(!w.calls.includes('read the history of an issue'));
+  assert.equal(w.issues[7000].state, 'CLOSED');
+});
+
+test('AC6.1: a close that failed after the comment is completed at the next look with no second comment', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
+  w.down['close an issue'] = true;
+  assert.equal(look(w, dir).outcome, 'close-failed');
+  assert.equal(onParent(w).length, 1);
+  assert.equal(w.issues[7000].state, 'OPEN');
+  assert.match(w.lines[0], /^thn-inc\/claude-tweaks: order #7000: commented, but the issue could not be closed \(.+\); closed at the next look$/);
+  delete w.down['close an issue'];
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+  assert.equal(onParent(w).length, 1);
+  assert.equal(w.issues[7000].state, 'CLOSED');
+});
+
+test('AC6.1: the marker line ending in CRLF still counts', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment(ENGINE, 'Bot', `${FRAME}\n${MARKER}\n`.replace(/\n/g, '\r\n'))] });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });
+  assert.equal(onParent(w).length, 1);
+  assert.deepEqual(w.writes.map((x) => x.call), ['close an issue']);
+});
+
+test('the close-only retry also needs every part still merged', (t) => {
+  const w = fakeWorld({ issues: fiveMerged({ 7003: { state: 'OPEN', parent: 7000, closing: [] } }), comments: [markerComment(ENGINE, 'Bot')] });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'not-merged' });
+  assert.deepEqual(w.writes, []);
+});
+
+test('AC7.1: a parent above the risk floor carrying parent-issue is closed like any other, with no label read', (t) => {
+  const w = fakeWorld({ issues: fiveMerged({ 7000: { state: 'OPEN', parent: null, labels: ['parent-issue', 'risk:high'] } }) });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });
+  assert.ok(!w.calls.includes('read the labels of an issue'));
+  assert.ok(!w.calls.includes('read the grant history'));
+});
+
+test('AC8.1: a failed comments read means no comment and no close; the next look closes', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
+  w.down['read the comments of an issue'] = true;
+  assert.equal(look(w, dir).outcome, 'unreadable');
+  assert.deepEqual(w.writes, []);
+  assert.equal(w.lines.length, 1);
+  assert.match(w.lines[0], /^thn-inc\/claude-tweaks: order #7000 could not be read \(.+\); read again at the next look$/);
+  delete w.down['read the comments of an issue'];
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+});
+
+test('a post that fails is retried at the next look: post, then close', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
+  w.down['comment on an issue'] = true;
+  assert.equal(look(w, dir).outcome, 'post-failed');
+  assert.ok(!w.calls.includes('close an issue'));
+  assert.match(w.lines[0], /^thn-inc\/claude-tweaks: order #7000: the closing comment could not be posted \(.+\); tried again at the next look$/);
+  delete w.down['comment on an issue'];
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+  assert.equal(onParent(w).length, 1);
+});
+
+test('a parent closed between the reads and the writes is left alone', (t) => {
+  const w = fakeWorld({ issues: fiveMerged({ 7000: { state: 'CLOSED', parent: null } }) });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'already-closed' });
+  assert.deepEqual(w.writes, []);
+});
+
+test('a failed read of the parent issue means no close', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() });
+  w.down['read an issue'] = true;
+  assert.equal(look(w, tmpDir(t)).outcome, 'unreadable');
+  assert.deepEqual(w.writes, []);
+});
+
+test('a failed events read after the marker means no close', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment(ENGINE, 'Bot')] });
+  w.down['read the history of an issue'] = true;
+  assert.equal(look(w, tmpDir(t)).outcome, 'unreadable');
+  assert.deepEqual(w.writes, []);
+});
+
+test('a NoCredentialError from a read passes through', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() });
+  const api = w.github.api;
+  w.github.api = (args, call) => { if (call === 'read the comments of an issue') throw new claim.NoCredentialError('no token'); return api(args, call); };
+  assert.throws(() => look(w, tmpDir(t)), claim.NoCredentialError);
+  assert.deepEqual(w.writes, []);
+});
+
+test('a close the engine status cannot list stays closed and says so', (t) => {
+  const dir = tmpDir(t);
+  fs.mkdirSync(path.join(dir, orderClose.CLOSED_ORDERS_FILE));
+  const w = fakeWorld({ issues: fiveMerged() });
+  assert.deepEqual(look(w, dir), { outcome: 'closed' });
+  assert.ok(w.lines.some((l) => /^thn-inc\/claude-tweaks: order #7000 is closed, but engine status cannot list it \(.+\)$/.test(l)));
+});
+
+test('closed-orders.json: a missing, broken or foreign-version file reads as none; at most 20 per repository, its oldest dropped', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, orderClose.CLOSED_ORDERS_FILE);
+  assert.equal(orderClose.CLOSED_ORDERS_FILE, 'closed-orders.json');
+  assert.equal(orderClose.KEEP_PER_REPO, 20);
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  fs.writeFileSync(file, 'not json');
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  fs.writeFileSync(file, JSON.stringify({ v: 2, orders: [] }));
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  fs.writeFileSync(file, JSON.stringify({ v: 1, orders: [{ repo: SLUG, number: 0, parts: 1, closedAt: '2026-12-15T10:00:00.000Z' }] }));
+  assert.deepEqual(orderClose.readClosedOrders(dir), []);
+  fs.rmSync(file);
+  const at = (i) => new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60000).toISOString();
+  orderClose.recordClosed(dir, { repo: 'acme/other', number: 5, parts: 2, closedAt: at(0) });
+  for (let i = 1; i <= 21; i += 1) orderClose.recordClosed(dir, { repo: SLUG, number: i, parts: 3, closedAt: at(i) });
+  const rows = orderClose.readClosedOrders(dir);
+  assert.deepEqual(rows.filter((r) => r.repo === SLUG).map((r) => r.number), Array.from({ length: 20 }, (_, i) => i + 2));
+  assert.deepEqual(rows.filter((r) => r.repo === 'acme/other'), [{ repo: 'acme/other', number: 5, parts: 2, closedAt: at(0) }]);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).v, 1);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.tmp-')), []);
 });
