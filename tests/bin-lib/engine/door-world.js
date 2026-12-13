@@ -56,6 +56,16 @@ function world(opts = {}) {
       if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
       return f || null;
     },
+    // as claim.js's fileSizeAtMain: the contents API size ({ size } from the entry's own size, else its text's bytes), null for an absent file
+    fileSizeAtMain: (slug, p) => {
+      w.reads.push(`size ${p}`);
+      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new GithubError(`${p} at ${slug}`, 'is not a path inside the repository');
+      const f = w.files.get(p);
+      if (f && f.dir) throw new GithubError(`${p} at ${slug}`, 'is not a file');
+      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      if (!f) return null;
+      return { size: f.size !== undefined ? f.size : Buffer.byteLength(f.text) };
+    },
     api: (args, call) => {
       w.apiCalls.push(args);
       const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);

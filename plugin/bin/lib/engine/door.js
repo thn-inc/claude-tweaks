@@ -26,17 +26,20 @@
 //    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
-const { routeWorkerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
+const { routeWorkerSteps, routeSteps, parseProjectCard, validateProjectCard } = require('./shapes');
 const { matchesAny, conventionsFor } = require('./paths');
 const { oneLine } = require('./files');
 const { hasBaseFailedMarker } = require('./base-failed-marker');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
+const { routeVerdict } = require('./stamps');
+const { sizeVisit } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const REASONS = Object.freeze(['blocked', 'part-not-merged', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
+const REASONS = Object.freeze(['blocked', 'part-not-merged', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long', 'large']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
+  large: 'large',
   'body-too-long': 'too long',
   'conventions-too-long': 'too long',
   'set-aside': 'set aside',
@@ -82,6 +85,18 @@ function limits(proc) {
   const step = [...routeWorkerSteps(proc, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue) && Number.isInteger(s.material.convention));
   if (!step) throw new Error('the process data has no worker step with an issue and a convention material limit');
   return step.material;
+}
+
+// The route the size label gives an item, read by the marks behind the setting line: 'small', 'medium' (size:medium, once the release's
+// medium stamp met its bar), or null. With the line absent every item is read on the small route. `release` null (no process) gives no medium.
+const MEDIUM_SIZE = 'size:medium';
+const LARGE = 'size:high';
+function routeOf(facts, release) {
+  if (!facts.setting.wider) return 'small';
+  const { labels } = facts.issue;
+  if (labels.includes(SMALL)) return 'small';
+  if (labels.includes(MEDIUM_SIZE) && release && routeVerdict(release.stamps, release.bar, 'medium').verdict === 'met') return 'medium';
+  return null;
 }
 
 const session = (reason, text) => ({ verdict: 'session', reason, text });
@@ -144,11 +159,23 @@ const MARKS = Object.freeze([
   {
     name: 'too-long', line: 'on', card: true,
     read: (facts, release, ctx) => {
-      if (release === null || !facts.issue.labels.includes(SMALL)) return null;
+      if (release === null || routeOf(facts, release) !== 'small') return null;
       return bodyTooLong(facts, release, ctx) || conventionsTooLong(facts, release, ctx);
     },
   },
-  { name: 'size', line: 'on', card: true, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : session('not-small', `${ctx.where} is not labelled ${SMALL}`)) }, // behind the setting line size is read last
+  // the medium route's own limit (#7015): a key file, or the plan visit, too large to plan
+  { name: 'too-large', line: 'on', card: true, read: (facts, release, ctx) => (release === null || routeOf(facts, release) !== 'medium' ? null : tooLarge(facts, release, ctx)) },
+  {
+    name: 'size', line: 'on', card: true, // behind the setting line size is read last, and gives the route
+    read: (facts, release, ctx) => {
+      const route = routeOf(facts, release);
+      if (route !== null) return { verdict: 'engine', route };
+      const { labels } = facts.issue;
+      if (labels.includes(LARGE)) return session('large', `${ctx.where} is labelled ${LARGE}`);
+      if (labels.includes(MEDIUM_SIZE)) return session('not-small', `${ctx.where} is labelled ${MEDIUM_SIZE}; the medium route of this release has not met its bar`);
+      return session('not-small', `${ctx.where} is not labelled ${SMALL}`);
+    },
+  },
 ].map((m) => Object.freeze(m)));
 
 function bodyTooLong(facts, release, ctx) {
@@ -158,6 +185,28 @@ function bodyTooLong(facts, release, ctx) {
 function conventionsTooLong(facts, release, ctx) {
   const max = limits(release.process);
   return facts.conventionChars > max.convention ? session('conventions-too-long', `${ctx.where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`) : null;
+}
+
+// The medium route's limit: a key file alone is sent in a build visit, and the plan visit sends the brief, the conventions, the body and every key
+// file. Each is sized by visit-size from the process data, so no number lives here. A file GitHub gave no size for is too large as well.
+function tooLarge(facts, release, ctx) {
+  const sizes = facts.keyFileSizes;
+  if (!Array.isArray(sizes)) throw new TypeError('the facts hold no key-file sizes: the reader reads them for a medium item behind the setting line');
+  const proc = release.process;
+  for (const { path: file, chars } of sizes) {
+    if (chars === null) return session('large', `${ctx.where} names ${oneLine(file)}, a file GitHub gives no size for`);
+    const alone = sizeVisit({ proc, route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] });
+    if (!alone.fits) return session('large', `${ctx.where} names ${oneLine(file)}, ${alone.tokens} tokens alone; a build visit may be sent ${alone.may}`);
+  }
+  const brief = routeSteps(proc, 'medium').get('plan.write').brief;
+  const plan = sizeVisit({
+    proc, route: 'medium', step: 'plan.write',
+    parts: [
+      { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
+      { kind: 'issue', chars: facts.issue.body.length }, ...sizes.map((s) => ({ kind: 'key-file', chars: s.chars })),
+    ],
+  });
+  return plan.fits ? null : session('large', `${ctx.where}'s plan visit would be sent ${plan.tokens} tokens (the brief, the conventions, the body and ${sizes.length} key file(s)); it may be sent ${plan.may}`);
 }
 
 // Walk the marks read under the facts' setting line; the first that matches decides, else null. `cardOk` false stops at the first card mark.
@@ -226,6 +275,19 @@ function readMain(github, slug, p) {
   const { GithubError } = lib();
   try { return { file: github.fileAtMain(slug, p) }; } catch (err) {
     if (err instanceof GithubError && err.status === null && err.failure === null) return { bad: oneLine(err.message) };
+    throw err;
+  }
+}
+
+// The size of a file at the head of main, in characters: 0 for a file that is not there and for a path GitHub refuses as a path or as a
+// file (readMain's rule: a GithubError with neither status nor failure is the path's form), null when GitHub gives no size.
+function sizeAtMain(github, slug, p) {
+  const { GithubError } = lib();
+  try {
+    const got = github.fileSizeAtMain(slug, p);
+    return got === null ? 0 : got.size;
+  } catch (err) {
+    if (err instanceof GithubError && err.status === null && err.failure === null) return 0;
     throw err;
   }
 }
@@ -350,7 +412,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     issue: { state: issue.state, labels: [...issue.labels], body: issue.body, parent: issue.parent, subIssues: issue.subIssues },
     claim, claimDetail: claim === 'foreign' ? oneLine(seen.detail) : null,
     granted: grant.on, setAside: aside.on, blockedBy,
-    card: null, keyFiles: null, conventionChars: null,
+    card: null, keyFiles: null, keyFileSizes: null, conventionChars: null,
     setting: setting.setting, settingUnread: setting.settingUnread,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits };
@@ -381,6 +443,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   }
   facts.card = { screens: [...card.screens], conventions: (card.conventions || []).map((c) => ({ paths: c.paths, read: c.read })) };
   facts.keyFiles = keyFiles;
+  if (setting.setting.wider && issue.labels.includes(MEDIUM_SIZE)) facts.keyFileSizes = keyFiles.map((p) => ({ path: p, chars: sizeAtMain(github, slug, p) }));
   facts.conventionChars = total;
   out.card = card;
   out.cardSha7 = found.sha7;
@@ -394,7 +457,11 @@ const readDoorFacts = (args) => gatherDoor(args).facts;
 // for every item of a call or a pass. A failed read throws and is not kept. A new call or pass wraps the client again.
 function cachedFiles(client) {
   const files = new Map();
-  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
+  const sizes = new Map();
+  const cached = (map, read) => (slug, p) => { const key = `${slug}\0${p}`; if (!map.has(key)) map.set(key, read(slug, p)); return map.get(key); };
+  const out = { ...client, fileAtMain: cached(files, (slug, p) => client.fileAtMain(slug, p)) };
+  if (client.fileSizeAtMain) out.fileSizeAtMain = cached(sizes, (slug, p) => client.fileSizeAtMain(slug, p));
+  return out;
 }
 
 module.exports = { verdict, MARKS, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };

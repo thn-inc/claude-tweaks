@@ -71,10 +71,11 @@ function alreadyRefused(dir, slug, number, reason) {
   return parseEventLines(text).some((l) => l.event && l.event.kind === 'refused' && l.event.repo === slug && l.event.item === number && l.event.reason === reason);
 }
 
-function refusedEvent({ slug, number }, reason) {
-  return { kind: 'refused', repo: slug, item: number, ...STEPS.ADMIT, reason };
+// `text` rides only on a `large` refusal: its numbers are the reason's evidence (the others' text is in the refusal, not the event)
+function refusedEvent({ slug, number }, reason, text) {
+  return { kind: 'refused', repo: slug, item: number, ...STEPS.ADMIT, reason, ...(reason === 'large' ? { text } : {}) };
 }
-const refusal = (item, reason, text) => ({ ok: false, refused: reason, text, event: refusedEvent(item, reason) });
+const refusal = (item, reason, text) => ({ ok: false, refused: reason, text, event: refusedEvent(item, reason, text) });
 
 // Appends a refusal's event, unless this repository, item and reason has one.
 function recordRefusal({ dir, event, now, account }) {

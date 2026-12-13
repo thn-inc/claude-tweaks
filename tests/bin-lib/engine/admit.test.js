@@ -818,3 +818,15 @@ test('AC5: with the setting line on, a part\'s plan carries its order; a single 
   assert.deepStrictEqual([parent.ok, parent.refused, parent.plan], [false, 'part-of-an-order', undefined], 'a parent that has sub-issues of its own is no part: refused, so no plan carries an order');
   assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
 });
+
+test('#7015: a size:high item behind the line is refused large, and the refused event carries the text; a not-small refusal\'s event carries none', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:high', LABELS.AUTO_BUILD] });
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual(refusedOf(r), [false, 'large']);
+  assert.strictEqual(r.text, 'acme/widgets#7 is labelled size:high');
+  assert.strictEqual(eventLines(w)[0].text, 'acme/widgets#7 is labelled size:high', 'the written event carries it');
+  assert.deepStrictEqual(r.event, { kind: 'refused', repo: SLUG, item: 7, station: 'schedule', step: 'admit', reason: 'large', text: 'acme/widgets#7 is labelled size:high' });
+  const plain = run(withIssue(world(), { labels: ['ready', 'size:medium', LABELS.AUTO_BUILD] }));
+  assert.deepStrictEqual(refusedOf(plain), [false, 'not-small']);
+  assert.ok(!('text' in plain.event), JSON.stringify(plain.event));
+});
