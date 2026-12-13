@@ -360,7 +360,7 @@ function standInAnswers(events, nowMs) {
 }
 
 function guardFigures({ facts, weighed, loop, merged, startMs, nowMs, inWindow, valueOf, workerEvents, totalOf }, proc, verdictOf) {
-  const workers = shapes.workerSteps(proc);
+  const workers = shapes.routeWorkerSteps(proc, 'small');
   const loopEvents = loop.flatMap((f) => f.events);
   const loopWorker = loop.flatMap(workerEvents);
   // the deputy's own calls are spend of the item (totalOf, dearestItem) but no step's: they are out of the step figures
