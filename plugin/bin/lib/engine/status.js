@@ -204,8 +204,7 @@ function yoursRows({ github, dir, repos, now, checkpoints }) {
         }
         if (edits.length === 0) {
           const mine = pulls.comments(github, repo, issue.number).filter((c) => isMine(c.login)).reverse();
-          const found = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0);
-          edits = found || [];
+          edits = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0) || [];
         }
         const words = edits.length ? edits.map(forTerminal).join('; ') : WORDS_NOT_KEPT;
         const at = state.at === null ? NaN : Date.parse(state.at);

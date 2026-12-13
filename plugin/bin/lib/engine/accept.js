@@ -208,7 +208,7 @@ function leftForYouLines(edits) {
   if (edits.length === 0) return [];
   return [
     ...edits.map((words) => `${LEFT_FOR_YOU}${words}${EDIT_ON_GITHUB}`),
-    `  No done-when line depends on it. After accept this issue stays open, labelled \`${LABELS.EDIT_LEFT}\`, until you close it.`,
+    `  No done-when line depends on it. After accept this issue stays open, labelled \`${EDIT_LEFT}\`, until you close it.`,
   ];
 }
 
@@ -509,7 +509,9 @@ function labelVerdict(github, slug, number, cp, all, mine) {
 // The edits an accept left, kept on this machine past the item's folder (#7019): edits-left.jsonl in the engine's folder, one
 // line { repo, item, edits, at } per item whose window closed with edits left, appended (files.appendLine). The words are the
 // checkpoint's editLeft.edits, as the question showed them. `engine status` reads the newest line of an item once its folder is gone.
-const editsLeftFile = (dir) => path.join(dir, 'edits-left.jsonl');
+function editsLeftFile(dir) {
+  return path.join(dir, 'edits-left.jsonl');
+}
 function keepEditsLeft(s) {
   const cp = checkpoint.readCheckpoint(s.itemDir);
   const edits = cp && cp.editLeft && Array.isArray(cp.editLeft.edits) ? cp.editLeft.edits : [];
