@@ -549,7 +549,7 @@ test('the blocked text is one printable line whatever the body holds', () => {
 // ---- the policy: read from main, like the project card ----
 
 const fromMain = (w, extra = {}) => run(w, { policy: undefined, ...extra });
-const modelsWith = (stance) => Object.fromEntries([...shapes.workerSteps(proc).values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
+const modelsWith = (stance) => Object.fromEntries([...shapes.routeWorkerSteps(proc, 'small').values()].map((s) => { const r = resolve(s.tier, { policy: { 'model-stance': stance } }); return [s.step, r.effort ? `${r.model}/${r.effort}` : r.model]; }));
 
 test('a policy on main with a non-default model stance changes the models written on the plan; an absent file is the defaults', () => {
   const w = world();
@@ -762,6 +762,10 @@ test('#7019: an issue whose edit-left the engine put on is refused with reason e
     const r = run(w, extra);
     assert.deepStrictEqual([r.ok, r.refused, r.event.kind, r.event.reason], [false, 'edit-left', 'refused', 'edit-left'], JSON.stringify(extra));
   }
+});
+
+test('AC10.1: modelsFor names the small route\'s worker steps only', () => {
+  assert.deepStrictEqual(Object.keys(require(path.join(LIB, 'engine', 'admit')).modelsFor(proc, {})).sort(), ['implement', 'read']);
 });
 
 // #7026: behind the setting line a blocking part holds the item until it is merged, not until it is closed.
