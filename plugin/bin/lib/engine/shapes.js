@@ -247,13 +247,13 @@ const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
 // The steps of one route, in route order then file order, less any step tagged for other routes only (#7014).
 function routeSteps(proc, route) {
   if (!isObject(proc.routes) || !hasOwn(proc.routes, route)) throw new Error(`unknown route ${JSON.stringify(route)}`);
-  const all = stepsWhere(proc, () => true);
+  if (!Array.isArray(proc.routes[route])) throw new Error(`routes.${route} is not a list of stations`);
+  stepsWhere(proc, () => true); // throws on a malformed station or a duplicate step
   const out = new Map();
   for (const station of proc.routes[route]) {
-    for (const [key, step] of all) {
-      if (!key.startsWith(`${station}.`) || !proc.stations[station].includes(step)) continue;
+    for (const step of proc.stations[station] || []) {
       if (Array.isArray(step.routes) && !step.routes.includes(route)) continue;
-      out.set(key, step);
+      out.set(`${station}.${step.step}`, step);
     }
   }
   return out;

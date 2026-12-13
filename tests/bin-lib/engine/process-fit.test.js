@@ -263,6 +263,12 @@ test('routeSteps / routeWorkerSteps over a medium copy', () => {
   assert.deepStrictEqual([...routeWorkerSteps(p, 'medium').keys()], ['build.task', 'review.read']);
 });
 
+test('RF2b: routeSteps throws when a route is not a list of stations', () => {
+  const p = copy(base());
+  p.routes.small = 'build';
+  assert.throws(() => routeSteps(p, 'small'), /routes\.small is not a list of stations/);
+});
+
 test('RF2: routeSteps throws naming an unknown route', () => {
   assert.throws(() => routeSteps(base(), 'large'), /unknown route "large"/);
   assert.throws(() => routeWorkerSteps(base(), 'toString'), /unknown route "toString"/);
