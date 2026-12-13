@@ -1,6 +1,8 @@
 {
-  "released": true,
-  "runId": "2026-11-02T213357-record-4265",
-  "reason": "failed: plan-review-needs-human",
-  "releasedAt": "2026-11-02T21:44:03.103Z"
+  "runId": "2026-12-13T065022-engine-4265",
+  "claimedAt": "2026-12-13T06:50:26.927Z",
+  "ttlHours": 8760,
+  "host": "Thomass-MacBook-Pro-3376.local",
+  "machine": "00ddebc5-27b9-45e0-8549-e5bf32c73643",
+  "release": "6.196.0"
 }
