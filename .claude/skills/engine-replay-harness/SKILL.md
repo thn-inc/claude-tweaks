@@ -59,6 +59,7 @@ Judge a re-score on the measure the change targets, by its totals. Between singl
 | Hand-writing `scored.json` to clear a red stamp test | The stamp then says a scoring ran that never did |
 | Reporting a Build that changed nothing as not run | A worker that produced nothing is a measurement; the not-run also blocks the stamp |
 | Planning a change whose Key Files name `docs/hooks.md` or `docs/skill-authoring.md` with no scoring task | The edit stales a `docs/workers/*.md` source hash, refreshing it changes a scored file, and `scored-stamp.test.js` turns red mid-build: #6729 hit it in Task 11 and again when a review fix wave edited `docs/hooks.md`. Put the scoring run in the plan up front, and re-score after any later fix that edits either document |
+| Planning a change to a phase `score-item.js` mirrors (`implementPhase`, `checksPhase`, `conventionTrip`, `testPhase`, `routePhase`, `tripBack`) with no task for its mirror | A record's Key Files name the engine module, not the harness, so the plan leaves the mirror out: #7016's plan added the sandbox-refusal trip to `testPhase` with no `score-item.js` task, and only `/build`'s plan alignment step caught it. Put the mirror's task, with its case in `tests/engine-replay-score/score-item.test.js`, in the plan beside the engine task |
 
 ## Reference
 
