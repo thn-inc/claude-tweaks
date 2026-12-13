@@ -119,6 +119,12 @@ const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').
 // modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
 // a caller chooses its fallback from what neutralize left, not from the raw text.
 const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
+// modelWords, keeping a bare #N: the Left-for-you words (#7019, Planning Decision 1) name the issue an edit is on, and the maintainer needs
+// it. Every other reference, the closing keyword and the mentions are treated as modelWords does.
+const modelWordsKeepingRefs = (text) => {
+  const t = neutralize(String(text), { keepBareRefs: true }).replace(/\]\s*\(/g, '] (').replace(/</g, '&lt;');
+  return /[\p{L}\p{N}]/u.test(t) ? t : null;
+};
 // The builder's words from a `Needs: other` line, as the model-words path leaves them: one line, cut to 200 characters. null when none is left.
 const BUILDER_WORDS_MAX = 200;
 // Cut on code points, and never inside an `&…;` entity the path produced (back up to before the `&`).
@@ -251,4 +257,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, modelWordsKeepingRefs, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };

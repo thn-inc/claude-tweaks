@@ -138,13 +138,15 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
   };
 }
 
-function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offers = ACCEPT_OFFERS, changedOnce = false, block = null, ...rest }) {
+function questionText({ repoName, number, ask, host, slug, pr, mergeCommit, offers = ACCEPT_OFFERS, changedOnce = false, block = null, edits = [], ...rest }) {
   const { head, tail } = factLines(rest);
   // the worker's open note and status, after the What changed line (the stand-in's comment shares factLines and has neither)
   const card = rest.card || {};
   const workerLines = [...(card.open ? [`Left open, in the worker's words: "${card.open}"`] : []), ...(card.status ? [`The worker's status: ${card.status}`] : [])];
   // factLines always emits a What changed: line, on both card branches
   tail.splice(tail.findIndex((l) => l.startsWith('What changed:')) + 1, 0, ...workerLines);
+  // the edits left for the maintainer (#7019), directly after the Review line factLines always emits
+  tail.splice(tail.findIndex((l) => l.startsWith('Review:')) + 1, 0, ...leftForYouLines(edits));
   const indent = `\n${' '.repeat(USAGE_WIDTH + 2)}`;
   const answerWords = block === null ? offers : block.answers.map((r) => r.word);
   const answerLines = answerWords.map((w) => `  ${WORDS[w].usage.padEnd(USAGE_WIDTH)}${WORDS[w].accepting.split('\n').join(indent)}`);
@@ -180,6 +182,53 @@ function modelLine(s, text) {
   return words === null ? null : files.collapse(words, 200);
 }
 
+// ---- the edit left for the maintainer (#7019) ----
+
+const LEFT_FOR_YOU = 'Left for you, which no worker may do: ';
+const EDIT_ON_GITHUB = ' (an edit on GitHub).';
+const EDIT_UNSHOWN = 'an edit whose words cannot be shown';
+
+// The edits a set of cards names for the maintainer: every card's parsed need that is a github edit and that no done-when
+// line depends on, its words, identical words collapsed, first seen first. Pure. The contract is the parsed shape
+// { need, words, doneWhen } of "Limits table and the Needs line" (#7016); the plan's tasks ({ word, words, doneWhen: [] }) join
+// the list once "Planner visit and its plan" writes them, not before.
+function collectEdits(cardTexts) {
+  const out = [];
+  for (const text of cardTexts) {
+    const parsed = shapes.cardNeed(text);
+    if (parsed !== null && parsed.need === shapes.NEED_GITHUB && parsed.doneWhen === false && !out.includes(parsed.words)) out.push(parsed.words);
+  }
+  return out;
+}
+
+// One line per edit, then once the explanation; nothing when there is no edit.
+function leftForYouLines(edits) {
+  if (edits.length === 0) return [];
+  return [
+    ...edits.map((words) => `${LEFT_FOR_YOU}${words}${EDIT_ON_GITHUB}`),
+    `  No done-when line depends on it. After accept this issue stays open, labelled \`${LABELS.EDIT_LEFT}\`, until you close it.`,
+  ];
+}
+
+// The words of every Left-for-you line of a body (the question the engine posted).
+function leftForYouOf(body) {
+  return String(body).split(/\r?\n/).filter((l) => l.startsWith(LEFT_FOR_YOU) && l.endsWith(EDIT_ON_GITHUB)).map((l) => l.slice(LEFT_FOR_YOU.length, l.length - EDIT_ON_GITHUB.length));
+}
+
+// An edit's words as the question shows them: scrub, redact, the reference-keeping model-words path, cut at 200. A bare #N stays
+// (the maintainer needs the issue the edit is on); mentions are still neutralized.
+function editWords(s, words) {
+  const kept = holds.modelWordsKeepingRefs(redactOrWithhold(s.scrub(words)).text);
+  return kept === null ? EDIT_UNSHOWN : files.collapse(kept, 200);
+}
+
+// The edits to list at this item's Accept: none unless the admitted plan was wider (the setting line as it was at admission,
+// never as it is now). A failed read throws; its callers decide.
+function editsLeftOf(s) {
+  if (checkpoint.readAdmit(s.itemDir).wider !== true) return [];
+  return collectEdits([checkpoint.readCard(s.itemDir)]).map((words) => editWords(s, words));
+}
+
 // Everything the question is made of, read from the item's folder and the checkpoint (never the card on main as it is now:
 // the merged change may itself have edited its guarded list).
 function gather(s, cp, ask) {
@@ -202,6 +251,7 @@ function gather(s, cp, ask) {
       status: shapes.CARD_STATUSES.includes(sections.status) ? sections.status : null,
     };
   }
+  const edits = readOr(() => editsLeftOf(s), [], 'edits');
   const doc = readOr(() => findings.readFindings(s.itemDir), null, 'findings');
   const all = (doc && doc.findings) || [];
   // every listed inside finding is a note, one whose text cannot be shown included: the mark fails closed on the count
@@ -250,7 +300,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 
@@ -387,7 +437,7 @@ function askAccept(s, cp) {
   }
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
-  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null },
+  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, askedEdits: facts.edits },
     about.withAbout({ kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) },
       about.aboutOf(s, { notes: facts.noteTexts })));
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);
@@ -753,5 +803,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };
