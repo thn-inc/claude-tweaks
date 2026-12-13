@@ -142,6 +142,7 @@ test('keyFileTexts returns a held file and null for every path it does not hold'
   try { fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'link.txt')); } catch { linked = false; }
   const paths = ['held.js', '../x', path.join(outside, 'secret.txt'), 'missing.js', 'dir', 'a/../held.js'];
   if (linked) paths.push('link.txt');
+  else t.diagnostic('no symlink on this host: the link-out-of-the-copy case is not run');
   const got = plan.keyFileTexts(work, paths);
   assert.deepStrictEqual(got.map((k) => k.path), paths);
   assert.strictEqual(got[0].text, 'HELD');
