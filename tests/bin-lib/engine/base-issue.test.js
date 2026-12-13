@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -315,7 +316,7 @@ function world(extra = {}) {
       return ok([...w.issues.keys()].filter((n) => w.issues.get(n).state === 'open').map((n) => JSON.stringify({ ...issue(n), user: { login: ME } })).join('\n'));
     }
     if (method === 'POST' && route === 'repos/' + SLUG + '/issues') {
-      if (f.labels.some((l) => w.refuseLabels.includes(l))) return bad(422);
+      if (f.labels.some((l) => w.refuseLabels.includes(l))) return bad(w.refuseStatus || 422);
       const n = w.next++;
       w.issues.set(n, { title: f.title, body: f.body, state: 'open', labels: f.labels });
       return w.failFileAfterCreate ? { stdout: '', status: null, failure: 'timeout', error: 'timed out' } : ok(JSON.stringify({ number: n }));
@@ -586,7 +587,7 @@ test('a claim read that throws a GitHub error reads as unreadable', async () => 
   const failing = filedFor();
   const said = [];
   const { GithubError } = require(path.join(engine, 'claim'));
-  const ctx = { github: w, now: () => 0, machine: 'h', machineId: 'i', readClaim: () => { throw new GithubError('claim', 'down'); } };
+  const ctx = { github: w, dir: os.tmpdir(), now: () => 0, machine: 'h', machineId: 'i', readClaim: () => { throw new GithubError('claim', 'down'); } };
   await issue.onRetried(ctx, { repo: SLUG, failing, held: 1, record: () => {}, say: (l) => said.push(l) });
   assert.equal(w.issues.get(101).state, 'closed');
   assert.deepStrictEqual(said, []);
@@ -688,4 +689,51 @@ test('no call adds ready, auto:build or auto:merge', () => {
     assert.notEqual(c.call, 'add a label');
     assert.ok(!c.args.some((a) => /^labels\[\]=(ready|auto:build|auto:merge)$/.test(a)), c.call);
   }
+});
+
+test('a NoCredentialError from any call prints one line and throws nothing', async () => {
+  const w = world();
+  seed(w, 101);
+  const api = w.api;
+  w.api = () => { throw Object.assign(new Error('the hub holds no token'), { name: 'NoCredentialError' }); };
+  const r = await call(issue.onRetried, w, filedFor());
+  assert.deepStrictEqual(r.said, ['acme/widgets: the failing-base issue: the hub holds no token']);
+  w.api = api;
+});
+
+test('an own claim acts when ctx carries neither host nor machine id: both are derived', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-'));
+  const id = '11111111-2222-4333-8444-555555555555';
+  fs.writeFileSync(path.join(dir, 'machine-id'), id + '\n');
+  const w = closedWorld(['ready']);
+  const asked = [];
+  const ctx = {
+    github: w, dir, now: () => 0,
+    readClaim: (a) => { asked.push([a.host, a.machine]); return { state: a.host === os.hostname() && a.machine === id ? 'own' : 'foreign' }; },
+  };
+  await issue.onRetried(ctx, { repo: SLUG, failing: filedFor(), held: 1, record: () => {}, say: () => {} });
+  assert.deepStrictEqual(asked, [[os.hostname(), id]]);
+  assert.equal(w.issues.get(101).state, 'open');
+});
+
+test('with no ctx.scrub the filed body shows the engine folder and the home directory scrubbed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-'));
+  const home = os.homedir();
+  const w = world();
+  const failing = entry('cannot-tell', { tests: ['not ok 1 - tests/a.test.js › wrote ' + path.join(dir, 'x') + ' and ' + path.join(home, 'y')] });
+  await issue.onFailing({ github: w, dir, now: () => 0 }, { repo: SLUG, failing, held: 1, record: () => {}, say: () => {} });
+  const text = w.issues.get(101).body;
+  assert.ok(text.includes('<engine folder>'));
+  assert.ok(text.includes('~'));
+  assert.ok(!text.includes(dir) && !text.includes(home));
+});
+
+test('a refusal of the filing that is not a 422 does not retry without labels', async () => {
+  const w = world({ refuseLabels: ['type:bug'], refuseStatus: 500 });
+  const r = await call(issue.onFailing, w, entry('cannot-tell'));
+  assert.deepStrictEqual(log(w), ['list issues GET /issues', 'file an issue POST /issues']);
+  assert.equal(r.said.length, 1);
+  assert.match(r.said[0], /^acme\/widgets: the failing-base issue: /);
+  assert.equal(w.issues.size, 0);
+  assert.deepStrictEqual(r.patches, []);
 });

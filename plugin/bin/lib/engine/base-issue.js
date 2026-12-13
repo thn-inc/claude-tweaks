@@ -14,7 +14,9 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 const { GithubError, IN_PROGRESS_LABEL, readClaim } = require('./claim');
 const pulls = require('./pulls');
 const period = require('./period');
-const { oneLine } = require('./files');
+const os = require('node:os');
+const { collapse } = require('./files');
+const lock = require('./lock');
 const { LABELS } = require('../issues/record-vocabulary');
 const { parseBaseFailedMarker } = require('./base-failed-marker');
 
@@ -314,7 +316,8 @@ const FILING_LABELS = Object.freeze(['size:low', 'type:bug']);
 
 const slugOf = (repo) => String(repo);
 const nameOf = (repo) => slugOf(repo).split('/').pop();
-const scrubOf = (ctx) => (typeof ctx.scrub === 'function' ? ctx.scrub : identity);
+// Everything published leaves the machine: with no scrubber given, the engine's own (the folder reads <engine folder>, home ~).
+const scrubOf = (ctx) => (typeof ctx.scrub === 'function' ? ctx.scrub : require('./item-state').pathScrubber(ctx.dir));
 
 function readIssue(github, slug, n) {
   const what = slug + '#' + n;
@@ -349,7 +352,7 @@ function readBack(github, slug) {
 function claimBlocks(ctx, slug, number, labels) {
   let seen;
   try {
-    seen = (ctx.readClaim || readClaim)({ github: ctx.github, slug, number, host: ctx.machine, machine: ctx.machineId, now: ctx.now });
+    seen = (ctx.readClaim || readClaim)({ github: ctx.github, slug, number, host: ctx.machine || os.hostname(), machine: ctx.machineId || lock.readMachineId(ctx.dir), now: ctx.now });
   } catch (err) {
     if (!(err instanceof GithubError)) throw err;
     seen = { state: 'unreadable' };
@@ -489,8 +492,8 @@ const guarded = (fn) => async (ctx, args) => {
   try {
     await fn(ctx, args);
   } catch (err) {
-    if (!(err instanceof GithubError)) throw err;
-    args.say(slugOf(args.repo) + ': the failing-base issue: ' + oneLine(err.message));
+    if (!(err instanceof GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+    args.say(slugOf(args.repo) + ': the failing-base issue: ' + collapse(err.message, 300));
   }
 };
 
