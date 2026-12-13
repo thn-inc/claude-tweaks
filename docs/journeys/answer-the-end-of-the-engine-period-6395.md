@@ -7,6 +7,8 @@ files:
   - plugin/bin/lib/engine/loop.js
   - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/dispatch/engine-small.js
+  - plugin/bin/lib/dispatch/door-github.js
+  - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/base-failed-marker.js
   - docs/driver.md
   - tests/bin-lib/engine/period.test.js

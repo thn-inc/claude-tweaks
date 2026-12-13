@@ -10,3 +10,4 @@
 | 6 | build | SDD ruling (procedural) carried as audit, not staged: Task 4 fix re-review on the Fast tier | observation | — |
 | 7 | build | SDD ruling — Final reviewer's declined-to-judge lines set aside: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 8 | build | SDD ruling (procedural) carried as audit, not staged: One targeted fix for two residual fix-wave minors | observation | — |
+| 9 | build/skill | dispatch-queue-exclusion-addition extends: a pass may now ask the door per record (engine-small, #7013) through plugin/bin/lib/dispatch/door-github.js over deps.run, with the fence's runFence sharing the same code; the skill does not yet mention a pass that makes per-record GitHub reads | open | — |
