@@ -318,3 +318,19 @@ test('every claim commit message a writer builds matches CLAIM_COMMIT_MESSAGE an
   }
   for (const msg of ['Release claim on issue #42', 'Release #42 for run-1', 'Release claim issue-42.json — x']) assert.strictEqual(CLAIM_COMMIT_MESSAGE.exec(msg), null, msg);
 });
+
+test('the claim and release commit messages _shared/issue-claims.md prescribes are the ones the code writers build', () => {
+  const prose = readText(path.join(__dirname, '../../../plugin/skills/_shared/issue-claims.md'));
+  const claimLiterals = [...prose.matchAll(/message(?:=|` = `")(Claim issue #\$\{ISSUE\})/g)].map((m) => m[1]);
+  assert.strictEqual(claimLiterals.length, 2, 'the gh CLI and the MCP claim write each prescribe the claim message');
+  for (const literal of claimLiterals) {
+    const msg = literal.replace('${ISSUE}', '42');
+    assert.strictEqual(msg, claimCommitMessage(42));
+    assert.strictEqual(Number(CLAIM_COMMIT_MESSAGE.exec(msg)[1]), 42);
+  }
+  const release = /message` = `"(Release claim on issue #\$\{ISSUE\})"`/.exec(prose);
+  assert.ok(release, 'the MCP release write prescribes its message');
+  const releaseSrc = readText(path.join(__dirname, '../../../plugin/bin/lib/release-claim/release.js'));
+  assert.ok(releaseSrc.includes('message: `Release claim on issue #${issueNumber}`'), 'release.js writes the message the prose prescribes');
+  assert.strictEqual(CLAIM_COMMIT_MESSAGE.exec(release[1].replace('${ISSUE}', '42')), null);
+});
