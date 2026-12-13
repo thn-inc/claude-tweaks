@@ -143,7 +143,7 @@ const PULL_SAMPLE = [
 
 test("#7028: the setup steps say what engine status shows about the session lane's next pull", () => {
   const body = section(readText(DOC), '## What waits for the session lane');
-  for (const w of ["waits for the session lane's next pull", 'the last 7 days', 'claims-registry', 'no recorded release', "older than this engine's", 'The engine starts no session', 'exits 1']) {
+  for (const w of ["waits for the session lane's next pull", 'the last 7 days', 'claims-registry', 'no recorded release', "older than this engine's", 'The engine starts no session', 'exits 1', 'one read per claim written in the last 7 days']) {
     assert.ok(body.includes(w), `the pull section lacks ${w}`);
   }
   for (const l of PULL_SAMPLE) assert.ok(body.includes(l), `the pull section lacks the sample line ${l}`);
