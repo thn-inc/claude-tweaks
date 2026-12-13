@@ -105,7 +105,10 @@ function readMerged(github, ref) {
     const closing = issue.closedByPullRequestsReferences;
     if (!closing || !Array.isArray(closing.nodes)) return verdict('unreadable');
     const hit = closing.nodes.find((n) => n && n.merged === true && n.baseRefName === base);
-    if (hit) return verdict('merged', Number.isInteger(hit.number) ? hit.number : null, hit.repository && typeof hit.repository.nameWithOwner === 'string' ? hit.repository.nameWithOwner : null);
+    if (hit) { // a merged node whose number or repository cannot be read is an unreadable answer: never a hand close
+      const prRepo = hit.repository && typeof hit.repository.nameWithOwner === 'string' ? hit.repository.nameWithOwner : null;
+      return Number.isInteger(hit.number) && prRepo !== null ? verdict('merged', hit.number, prRepo) : verdict('unreadable');
+    }
     const info = closing.pageInfo;
     if (info && info.hasNextPage === true) {
       if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) return verdict('unreadable');

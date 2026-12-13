@@ -285,4 +285,7 @@ test('#7027: mergedClosing names the merged closing pull request and its reposit
   assert.deepEqual(order.mergedClosing({ github: fake({ fail: 'throw' }), ref: REF }), { state: 'unreadable', pr: null, prRepo: null });
   assert.deepEqual(order.mergedClosing({ github: fake({ prs: { 'acme/widgets#5': { merged: true, base: { ref: 'main', repo: { default_branch: 'main' } } } } }), ref: REF }), { state: 'merged', pr: 5, prRepo: W });
   assert.strictEqual(order.mergedState({ github: fake({ issues: { 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true)]] } } }), ref: REF }), 'merged');
+  const unplaced = { number: 9, merged: true, baseRefName: 'main' };
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'CLOSED', stateReason: 'COMPLETED', pages: [[unplaced]] } }), { state: 'unreadable', pr: null, prRepo: null }, 'a merged node with no repository is unreadable, not a hand close');
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[{ ...unplaced, number: 'x', repository: { nameWithOwner: 'acme/widgets' } }]] } }), { state: 'unreadable', pr: null, prRepo: null }, 'a merged node with no integer number');
 });
