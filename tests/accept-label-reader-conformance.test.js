@@ -548,3 +548,11 @@ test('/demo Input states the same fallback condition as its entry path', () => {
   assert.match(skill, /falling back — when it carries no pending acceptance label \(either spelling/);
   assert.doesNotMatch(skill, /when its acceptance facet does not read `pending`/);
 });
+
+test('#7019: the engine\'s edit-left label is spelled edit-left and is no acceptance state: acceptanceOf reads every set the same with it', () => {
+  const { LABELS } = require('../plugin/bin/lib/issues/record-vocabulary');
+  assert.equal(LABELS.EDIT_LEFT, 'edit-left');
+  for (const labels of [[], ['accept:pending'], ['accept:approved'], ['accept:changes-requested'], ['demo:approved']]) {
+    assert.equal(acceptanceOf([...labels, LABELS.EDIT_LEFT]), acceptanceOf(labels), labels.join(','));
+  }
+});

@@ -156,6 +156,7 @@ const lazy = () => ({
 
 const REPLY = Object.freeze({
   carried: (word) => `Carried out: /answer ${word}.`,
+  editsLeft: (n) => `Carried out: /answer accept. ${n === 1 ? 'One edit is' : `${n} edits are`} left for you; this issue stays open until you close it.`,
   notAdmin: 'Only an account with admin rights on this repository can answer; this /answer was not carried out.',
   unusable: (why, takes) => `That answer cannot be used: ${why}. ${takes}`,
   notCarried: (why, takes) => `This /answer could not be carried out: ${why}. The question is still open. ${takes}`,

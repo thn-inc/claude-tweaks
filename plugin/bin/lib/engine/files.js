@@ -110,6 +110,25 @@ function writeAtomic(file, text) {
 
 const writeJsonAtomic = (file, value) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 
+// One line appended to an append-only file of the engine's folder, as events.jsonl is written: one fs.appendFileSync of one
+// line, a link refused, and a last line cut short (or missing only its newline) left on a line of its own.
+function appendLine(file, line) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const type = refuseLink(file);
+  let lead = '';
+  if (type === 'file') {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const last = Buffer.alloc(1);
+      if (size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10) lead = '\n';
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  fs.appendFileSync(file, `${lead}${line}\n`, { mode: 0o600 });
+}
+
 // A crash between writeTemp and the rename strands `.{name}.tmp-{pid}-{hex}`. The lock holder calls sweepEngine at
 // startup (Task 9 wires it): it removes such files older than minAgeMs (a live writer's, such as a contender's lock
 // temporary or a request being written, is younger) from the engine folder, requests/ and each item folder.
@@ -181,4 +200,4 @@ function engineVersion(file = PLUGIN_JSON) {
   } catch { return 'unknown'; }
 }
 
-module.exports = { engineVersion, msOf, isoOf, hhmm, hex, printable, collapse, oneLine, codeSpan, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, sweepTemps, sweepEngine, removeTree };
+module.exports = { engineVersion, msOf, isoOf, hhmm, hex, printable, collapse, oneLine, codeSpan, faultText, fileError, refuseLink, readText, tempName, writeTemp, writeAtomic, writeJsonAtomic, appendLine, sweepTemps, sweepEngine, removeTree };

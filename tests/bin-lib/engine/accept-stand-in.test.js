@@ -20,7 +20,7 @@ const findings = require(path.join(LIB, 'engine', 'findings'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const { world, runWith, cliDeps, cardText, goodIssue, SLUG, MACHINE_ID } = require('./engine-world');
 const {
-  toAccept, asked, run, writeCp, answer, helds, decideds, replies, killedAfter, isReplyPost, ACCEPTED_END, atAccept, edit, sentBacks, runOn, runOut, closings,
+  toAccept, asked, run, writeCp, answer, helds, decideds, replies, killedAfter, isReplyPost, ACCEPTED_END, atAccept, edit, sentBacks, runOn, runOut, closings, toAcceptWithEdit, EDIT_WORDS,
 } = require('./accept-fixture');
 
 const MARKER = '<!-- engine-accept widgets#7 q1 clean-accepts -->';
@@ -712,4 +712,46 @@ test('AC9: no notice when the settings have no issue', async (t) => {
   assert.strictEqual(w.cp().standIn.why, 'older-rule');
   assert.ok(!w.comments.some((c) => c.body.includes('engine-notice')));
   assert.strictEqual(helds(w).at(-1).notice, undefined);
+});
+
+test('AC7.2: when "Clean accepts" gives the accept, its own comment is unchanged and the engine\'s label, reopen, release and reply follow', async (t) => {
+  useSettings(t);
+  const plain = await toAccept(t);
+  await run(plain.w);
+  const { w, sha7 } = await toAcceptWithEdit(t);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  const body = (world, s7) => standIns(world)[0].body.split(s7).join('<sha>');
+  assert.strictEqual(body(w, sha7), body(plain.w, plain.sha7), 'the stand-in comment is today\'s');
+  assert.strictEqual(standIns(w)[0].body.split('\n')[0], FIRST_LINE);
+  const issue = w.issues.get(7);
+  assert.strictEqual(issue.state, 'OPEN');
+  assert.ok(issue.labels.includes('edit-left') && issue.labels.includes('ready'), issue.labels.join(', '));
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.']);
+  assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts')[0].editsLeft, 1);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS], 'recorded before the comment');
+});
+
+test('#7019: an edits read that throws on a resumed stand-in pass is a fault at accept · ask: no comment, no askedEdits, and the recorded decision is not made again', async (t) => {
+  useSettings(t);
+  const { w } = await toAcceptWithEdit(t);
+  // a kill between the decision's write and the askedEdits write: the decision is recorded, the edits are not
+  const real = checkpoint.writeCheckpoint;
+  const kill = t.mock.method(checkpoint, 'writeCheckpoint', (...args) => {
+    if (args[1] && Array.isArray(args[1].askedEdits)) throw new Error('killed here');
+    return real(...args);
+  });
+  await run(w).catch(() => null);
+  kill.mock.restore();
+  const decided = w.cp().standIn;
+  assert.strictEqual(decided.answer, true, 'the decision is recorded');
+  assert.ok(!Array.isArray(w.cp().askedEdits), 'the edits are not');
+  const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask' && err.message.includes('the edits left for you could not be read: unreadable'));
+  m.mock.restore();
+  assert.strictEqual(standIns(w).length, 0, 'no stand-in comment is posted');
+  assert.ok(!Array.isArray(w.cp().askedEdits), 'no askedEdits is recorded');
+  assert.deepStrictEqual(w.cp().standIn, decided, 'the decision stands');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
+  assert.strictEqual(decideds(w).filter((e) => e.by === 'clean-accepts')[0].editsLeft, 1);
 });

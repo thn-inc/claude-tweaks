@@ -305,3 +305,28 @@ test('grantVerdict: a state that was not read is unreadable, otherwise auto:buil
   assert.equal(adminLabels.grantVerdict(off, on), 'ungranted');
   for (const [build, merge] of [[null, on], [on, null], [null, null], [undefined, on]]) assert.equal(adminLabels.grantVerdict(build, merge), 'unreadable');
 });
+
+const ENGINE_LOGIN = 'engine-bot';
+const bot = { login: ENGINE_LOGIN, type: 'Bot' };
+const isEngine = (login) => login === ENGINE_LOGIN;
+
+test('#7019 engineLabelState: on when the newest change of the label is a labeled by the engine, with its time', () => {
+  assert.deepEqual(adminLabels.engineLabelState([row('labeled', T(1), bot, 'edit-left', 1)], 'edit-left', isEngine), { on: true, at: T(1) });
+});
+
+test('#7019 engineLabelState: an unlabeled by anyone after it turns it off, and a person who puts it back does not turn it on', () => {
+  const off = [row('labeled', T(1), bot, 'edit-left', 1), row('unlabeled', T(2), user('boss'), 'edit-left', 2)];
+  assert.deepEqual(adminLabels.engineLabelState(off, 'edit-left', isEngine), { on: false, at: null });
+  assert.deepEqual(adminLabels.engineLabelState([...off, row('labeled', T(3), user('boss'), 'edit-left', 3)], 'edit-left', isEngine), { on: false, at: null });
+  assert.deepEqual(adminLabels.engineLabelState([row('labeled', T(1), user('boss'), 'edit-left', 1)], 'edit-left', isEngine), { on: false, at: null });
+  // the engine put it back after a person took it off
+  assert.deepEqual(adminLabels.engineLabelState([...off, row('labeled', T(4), bot, 'edit-left', 4)], 'edit-left', isEngine), { on: true, at: T(4) });
+});
+
+test('#7019 engineLabelState: rows in any order are read oldest first; another label, no rows and no actor are off', () => {
+  assert.deepEqual(adminLabels.engineLabelState([row('labeled', T(3), bot, 'edit-left', 3), row('unlabeled', T(2), user('boss'), 'edit-left', 2)], 'edit-left', isEngine), { on: true, at: T(3) });
+  assert.deepEqual(adminLabels.engineLabelState([row('labeled', T(1), bot, 'set-aside', 1)], 'edit-left', isEngine), { on: false, at: null });
+  assert.deepEqual(adminLabels.engineLabelState([], 'edit-left', isEngine), { on: false, at: null });
+  assert.deepEqual(adminLabels.engineLabelState(undefined, 'edit-left', isEngine), { on: false, at: null });
+  assert.deepEqual(adminLabels.engineLabelState([row('labeled', T(1), null, 'edit-left', 1)], 'edit-left', isEngine), { on: false, at: null });
+});
