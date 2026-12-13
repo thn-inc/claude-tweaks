@@ -55,10 +55,10 @@ const FORBIDDEN_RE = [/--exclude-from/, /sandbox-exec/, /\.test\.js/, /npm test/
 const forbiddenHits = (src) => src.split('\n').filter((l) => FORBIDDEN_RE.some((re) => re.test(l)));
 
 test('AC1.1: engine-test-step.yml is the only workflow that runs engine.js sandbox, and no engine-sandbox.yml exists', () => {
-  const files = fs.readdirSync(WF_DIR).filter((f) => f.endsWith('.yml'));
+  const files = fs.readdirSync(WF_DIR).filter((f) => /\.ya?ml$/.test(f));
   const holders = files.filter((f) => readText(path.join(WF_DIR, f)).includes('engine.js sandbox'));
   assert.deepEqual(holders, ['engine-test-step.yml']);
-  assert.ok(!files.includes('engine-sandbox.yml'));
+  assert.ok(!files.includes('engine-sandbox.yml') && !files.includes('engine-sandbox.yaml'));
 });
 
 test('AC1.2: the job engine-test-step is named engine sandbox (macOS), runs on macos-latest, and runs on pull_request (no paths or branches), push to main, one daily schedule and workflow_dispatch', () => {
@@ -75,6 +75,7 @@ test('AC1.3 / AC3.1: the shape test pins the job name, concurrency, upload condi
   assert.ok(text.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
   assert.equal(text.split("if: success() && github.ref == 'refs/heads/main'").length - 1, 2);
   assert.ok(text.includes("cron: '17 4 * * *'"));
+  assert.ok(text.includes('select(.event != "pull_request")'));
 });
 
 test('AC2.1 / AC2.2: the workflow calls node plugin/bin/engine.js sandbox and holds no list, sandbox rule or other suite runner', () => {
@@ -151,7 +152,7 @@ test('AC5.2: the lookup passes main\'s last green release, and none when there i
   const ok = lookup({ FAKE_LIST_OUT: '4711', FAKE_ARTIFACT: '6.196.0' });
   assert.equal(ok.r.status, 0, ok.r.stderr);
   assert.equal(ok.line, 'release=6.196.0');
-  assert.equal(ok.calls[0], 'run list --repo o/r --workflow engine-test-step.yml --branch main --status success --limit 1 --json databaseId --jq .[0].databaseId // empty');
+  assert.equal(ok.calls[0], 'run list --repo o/r --workflow engine-test-step.yml --branch main --status success --limit 20 --json databaseId,event --jq [.[] | select(.event != "pull_request")][0].databaseId // empty');
   assert.equal(ok.calls[1], `run download 4711 --repo o/r --name engine-release --dir ${ok.dir}/last-green`);
   const cases = [
     [{ FAKE_ARTIFACT: '6.196.0' }, 'release='],
@@ -159,6 +160,8 @@ test('AC5.2: the lookup passes main\'s last green release, and none when there i
     [{ FAKE_LIST_OUT: '4711', FAKE_DL_EXIT: '1' }, 'release='],
     [{ FAKE_LIST_OUT: '4711', FAKE_ARTIFACT: '6.196.0; rm -rf x' }, 'release='],
     [{ FAKE_LIST_OUT: '4711', FAKE_ARTIFACT: 'v6.196.0' }, 'release=v6.196.0'],
+    [{ FAKE_LIST_OUT: '4711', FAKE_ARTIFACT: '6.196.0\n../x' }, 'release=6.196.0'],
+    [{ FAKE_LIST_OUT: '4711', FAKE_ARTIFACT: '/tmp/x' }, 'release='],
   ];
   for (const [env, want] of cases) {
     const c = lookup(env);

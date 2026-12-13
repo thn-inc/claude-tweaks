@@ -1,4 +1,5 @@
-# engine sandbox (macOS) (#7004): runs the whole test set the way the engine's Test step runs it, on every pull request.
+# engine sandbox (macOS) (#7004): runs the command's test set (the card's baseline under the engine's sandbox) the way the
+# engine's Test step runs it, on every pull request.
 #
 # What it proves: `engine sandbox` passes under the engine's macOS Seatbelt profile and reduced environment, in a standalone
 # clone at an engine-length item folder. This workflow only calls the command: it holds no test list and no sandbox rule, and
@@ -9,7 +10,9 @@
 # display name orphans the branch rule: the required check then waits forever for a run that never reports.
 #
 # No paths filter on purpose: a skipped path-filtered workflow leaves a required check waiting forever. Every push to a pull
-# request cancels the run in progress; a run on main or on the schedule is never cancelled.
+# request cancels its run in progress; a run on main (push, schedule or dispatch) in progress is never cancelled, but one
+# still pending when a newer run of the same event joins the group may be superseded by it, and that newer run tests a main
+# that already contains the older merge.
 #
 # Runs on main and daily: a green run on main uploads the release it ran as the engine-release artifact, and the next run
 # looks that artifact up and passes it to the command as --last-green. A missing, expired or junk artifact, or a failed
@@ -36,7 +39,7 @@ jobs:
   engine-test-step:
     name: engine sandbox (macOS)
     runs-on: macos-latest
-    # The card's baseline took 3581 s on macos-latest (run 48972169923), so 60 minutes cancelled it.
+    # The baseline under the sandbox took 3581 s on macos-latest (run 48972169923), so 60 minutes cancelled it.
     timeout-minutes: 120
     env:
       # Kept for parity with macos-release-check.yml and for any git the command itself runs outside the sandbox. It does not
@@ -60,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           release=""
-          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow engine-test-step.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null) || id=""
+          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow engine-test-step.yml --branch main --status success --limit 20 --json databaseId,event --jq '[.[] | select(.event != "pull_request")][0].databaseId // empty' 2>/dev/null) || id=""
           if [ -n "$id" ] && gh run download "$id" --repo "$GITHUB_REPOSITORY" --name engine-release --dir "$RUNNER_TEMP/last-green" >/dev/null 2>&1; then
             first=$(head -n 1 "$RUNNER_TEMP/last-green/engine-release.txt" 2>/dev/null) || first=""
             if printf '%s\n' "$first" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
