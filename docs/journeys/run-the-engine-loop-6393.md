@@ -13,6 +13,7 @@ files:
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/order.js
   - plugin/bin/lib/engine/shapes.js
   - tests/bin-lib/engine/loop.test.js
 ---
@@ -48,6 +49,7 @@ files:
   - Each cycle, before its turn, the loop keeps each repository's Engine settings issue: it opens the issue, rewrites the body when its own engine is newer, replies once to each `/set` line it did not take, and publishes each line it took as a `decided` event. A repository with a note (card off, missing or invalid, or a backlog that could not be read) gets no upkeep that cycle; see `change-an-engine-setting-with-a-set-line-6811.md`.
   - One item at a time per repository; different repositories take turns in the same loop.
   - A grant counts only as the last change an account with admin rights made to the label, on or off (#6812). The loop lists the repository's open `size:low` issues that carry `ready` and reads each label's history: an item whose `auto:build` only a non-admin put on is not taken, and one whose admin grant a non-admin took off is still taken, its grant time the admin's put-on. An issue whose label history cannot be read on a pass is not taken on that pass and is read again on the next; the loop prints `{owner/name}: could not read who granted #N; it is not taken this pass` once, not every 30 seconds.
+  - Behind the `engine-takes-wider` setting line (#7026) the loop also lists the repository's open parts of an order (issues with a parent and no sub-issues), asks the door about each, and takes those the door gives to the engine, granted and ordered like a small single. A part that waits for a blocking part not yet merged, or that the door gives to the session lane, is not taken; a part whose door read fails is not taken on that pass and is read again on the next. Without the line the loop lists small single issues only, as before. `engine status` shows the parts that wait (`pause-resume-and-read-the-engine-6388.md`, step 1).
   - Admit's gates all apply: five questions open in a repository (holds and Accept together) admits nothing there, and the loop admits in another repository. Its `waiting (questions)` line and event are said once, not every 30 seconds.
   - A candidate admit refuses (blocked, claimed, body too long) sits out 30 minutes, then longer each time it is refused again (up to a day), so it neither starves its repository nor prints its line every poll.
   - An item the engine already holds sits out the same way when its step ends in a wait the loop does not stay up for (a fault of the setup) or a fault that does not pause the engine: it is not run again, nor a worker launched for it, every 30 seconds. A held item with an open question is still read for its answers every cycle.
@@ -64,6 +66,7 @@ files:
   - A `line` event written on every pass of an unchanged backlog.
   - An item taken on a grant a non-admin, a bot or a deleted account put on.
   - Two items of one repository worked at once.
+  - A part of an order taken while a part blocking it is not merged, or taken at all without the `engine-takes-wider` line.
   - The same `waiting`, `held` or `refused` line printed every 30 seconds.
   - An item the engine already holds being admitted again (a missing `bot:in-progress` label must not make the loop spin).
   - An item held at Build, or a try used, because a worker could not log in; or a new item admitted while that login wait stands.
@@ -131,3 +134,4 @@ files:
 - Updated during the build of #6816 (run `2026-12-08T064654-spec-6816`): step 2 says the loop lists `ready` issues, skips an item an admin set aside, takes `priority:high` first where priority first is on, and writes a `line` event per repository when its line changes. `files:` adds `plugin/bin/lib/engine/admit.js` and `plugin/bin/lib/engine/shapes.js`.
 - Updated at wrap-up of #6814 (run `2026-12-08T124653-spec-6814`): step 2 says the loop writes each repository's stand-ins reading as a `measured` event at most once every 10 minutes, only when it changed, and prints a fault in it once without stopping.
 - Updated at wrap-up of #6953 (run `2026-12-11T081515-spec-6953`): step 2 says the loop also writes each repository's count from the mark as a `counted` event in the same ten-minute pass, with its own fault lines, and prints a fault line again after a clean pass.
+- Updated at wrap-up of #7026 (run `2026-12-12T194620-spec-7026`): step 2 says the loop takes parts of an order behind the `engine-takes-wider` setting line and leaves a part whose blocker is not merged. `files:` adds `plugin/bin/lib/engine/order.js`.
