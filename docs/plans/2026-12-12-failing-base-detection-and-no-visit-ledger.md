@@ -24,3 +24,4 @@
 | 20 | build | SDD ruling — minor (a failing entry for a repository off repositories.json still prints in status): ratify or reverse at the Review Console (staged/sdd-ruling-9.md) | open | — |
 | 21 | build | SDD ruling — minor (status-level coverage of 'fails {n} now' and no-fact-differs): ratify or reverse at the Review Console (staged/sdd-ruling-10.md) | open | — |
 | 22 | build | SDD ruling — final-review minor 8 (bases/ folder collision a-b/c vs a/b-c): ratify or reverse at the Review Console (staged/sdd-ruling-11.md) | open | — |
+| 23 | build/skill | engine-crash-and-signal-tests extends: a wait that ends with an event (endWait's `event` option) stores the ending in waiting.json first, and startWait finishes a half-ended record, so a kill between the cleared event and the scope removal writes the cleared event once (events.js, #7000) | open | — |
