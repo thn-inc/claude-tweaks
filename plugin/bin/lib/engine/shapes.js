@@ -1101,6 +1101,57 @@ function validateFindings(obj) {
   return result(errors);
 }
 
+// The plan the plan station writes (#7021): { v: 1, tasks: [...] }. Task count, empty files and done-when coverage are the Plan check's, not the shape's.
+const PLAN_TITLE_MAX = 120;
+const PLAN_WORDS_MAX = 300;
+const PLAN_TASK_KEYS = Object.freeze(['n', 'title', 'files', 'doneWhen', 'tests', 'after', 'needs']);
+const PLAN_NEED_KEYS = Object.freeze(['word', 'words', 'doneWhen']);
+
+const isRepoRelative = (f) => isNonEmptyString(f) && !f.startsWith('/') && !f.split(/[\\/]/).includes('..');
+const intListErrors = (at, list, ok, what) => (!Array.isArray(list) ? [`${at} must be an array`]
+  : list.flatMap((x, i) => (isInt(x) && ok(x) ? [] : [`${at}[${i}] must be ${what}`])));
+
+function validatePlan(plan, { doneWhenCount, planLimit } = {}) {
+  if (!isObject(plan)) return result(['plan must be an object']);
+  const errors = [];
+  if (!('v' in plan)) errors.push('v is required');
+  else if (plan.v !== 1) errors.push('v must be 1');
+  if (!Array.isArray(plan.tasks)) errors.push('tasks must be an array');
+  if (isInt(planLimit) && JSON.stringify(plan).length > planLimit) errors.push(`plan is longer than ${planLimit} characters`);
+  const inDoneWhen = (x) => x >= 1 && x <= doneWhenCount;
+  const doneWhenWhat = `an integer from 1 to ${doneWhenCount}`;
+  (Array.isArray(plan.tasks) ? plan.tasks : []).forEach((t, i) => {
+    const at = `tasks[${i}]`;
+    if (!isObject(t)) { errors.push(`${at} must be an object`); return; }
+    for (const key of PLAN_TASK_KEYS) if (!(key in t)) errors.push(`${at}.${key} is required`);
+    for (const key of Object.keys(t)) if (!PLAN_TASK_KEYS.includes(key)) errors.push(`${at}.${key} is not a task field`);
+    if ('n' in t && t.n !== i + 1) errors.push(`${at}.n must be ${i + 1}, the task's position`);
+    if ('title' in t && !(isNonEmptyString(t.title) && t.title.length <= PLAN_TITLE_MAX)) errors.push(`${at}.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters`);
+    if ('files' in t) {
+      if (!Array.isArray(t.files)) errors.push(`${at}.files must be an array`);
+      else t.files.forEach((f, j) => { if (!isRepoRelative(f)) errors.push(`${at}.files[${j}] must be a repository-relative path`); });
+    }
+    if ('doneWhen' in t) errors.push(...intListErrors(`${at}.doneWhen`, t.doneWhen, inDoneWhen, doneWhenWhat));
+    if ('tests' in t) {
+      if (!Array.isArray(t.tests)) errors.push(`${at}.tests must be an array`);
+      else t.tests.forEach((x, j) => { if (typeof x !== 'string') errors.push(`${at}.tests[${j}] must be a string`); });
+    }
+    if ('after' in t) errors.push(...intListErrors(`${at}.after`, t.after, (x) => x >= 1 && x < t.n, `a task number from 1 to ${isInt(t.n) ? t.n - 1 : 'n - 1'}`));
+    if ('needs' in t) {
+      if (!Array.isArray(t.needs)) { errors.push(`${at}.needs must be an array`); return; }
+      t.needs.forEach((need, j) => {
+        const nat = `${at}.needs[${j}]`;
+        if (!isObject(need)) { errors.push(`${nat} must be an object`); return; }
+        for (const key of PLAN_NEED_KEYS) if (!(key in need)) errors.push(`${nat}.${key} is required`);
+        if ('word' in need && !NEEDS_WORDS.includes(need.word)) errors.push(`${nat}.word "${need.word}" is not one of ${NEEDS_WORDS.join(', ')}`);
+        if ('words' in need && !(isNonEmptyString(need.words) && need.words.length <= PLAN_WORDS_MAX)) errors.push(`${nat}.words must be a non-empty string of at most ${PLAN_WORDS_MAX} characters`);
+        if ('doneWhen' in need) errors.push(...intListErrors(`${nat}.doneWhen`, need.doneWhen, inDoneWhen, doneWhenWhat));
+      });
+    }
+  });
+  return result(errors);
+}
+
 const isWeight = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 function validateWeights(obj) {
@@ -1449,7 +1500,7 @@ module.exports = {
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardNeed, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
-  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
   TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
   REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,
