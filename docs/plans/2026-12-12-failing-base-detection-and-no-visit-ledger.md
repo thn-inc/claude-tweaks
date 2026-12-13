@@ -25,3 +25,31 @@
 | 21 | build | SDD ruling — minor (status-level coverage of 'fails {n} now' and no-fact-differs): ratify or reverse at the Review Console (staged/sdd-ruling-10.md) | open | — |
 | 22 | build | SDD ruling — final-review minor 8 (bases/ folder collision a-b/c vs a/b-c): ratify or reverse at the Review Console (staged/sdd-ruling-11.md) | open | — |
 | 23 | build/skill | engine-crash-and-signal-tests extends: a wait that ends with an event (endWait's `event` option) stores the ending in waiting.json first, and startWait finishes a half-ended record, so a kill between the cleared event and the scope removal writes the cleared event once (events.js, #7000) | open | — |
+| 24 | review | Convention (low) plugin/bin/lib/engine/base-state.js:4: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 25 | review | Convention (low) plugin/bin/lib/engine/base-state.js:25: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 26 | review | Convention (medium) plugin/bin/lib/engine/base-state.js:205: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 27 | review | Convention (low) plugin/bin/lib/engine/base-state.js:35: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 28 | review | Error handling (medium) plugin/bin/lib/engine/base-state.js:427: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 29 | review | Error handling (medium) plugin/bin/lib/engine/loop.js:773: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 30 | review | Error handling (low) plugin/bin/lib/engine/base-state.js:339: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 31 | review | Test quality (low) tests/bin-lib/engine/run-item-failing-base.test.js:27: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 32 | review | Test quality (low) tests/bin-lib/engine/loop.test.js:3861: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 33 | review | Test quality (low) tests/bin-lib/engine/run-item-base-compare.test.js:289: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 34 | review | Test quality (low) plugin/bin/lib/engine/run-item.js:966: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 35 | review | Ownability (low) plugin/bin/lib/engine/base-state.js:400: review finding, confirmed | fixed | fixed in d287e8b491 |
+| 36 | review | Test quality (medium) plugin/bin/lib/engine/answers.js:507: the change-then-stop test could not see a reply to the change (tiebreak cant-tell, vacuity) | fixed | fixed in d287e8b491: the test asserts on the change comment's own id; the lens's mutant (a reply to the unread change) now turns it red |
+| 37 | review | Test quality (low) tests/bin-lib/engine/run-item-failing-base.test.js:107: c.id > 92 guard always true (tiebreak cant-tell) | fixed | fixed in d287e8b491 with the answers.js:507 row |
+| 38 | review | Test quality (low) tests/bin-lib/engine/loop.test.js:3861: assert.ok(trunk) asserts nothing (tiebreak cant-tell) | fixed | fixed in d287e8b491: the test asserts the item's base and merge parent are main's new head |
+| 39 | review | Architecture (medium) plugin/bin/lib/engine/base-state.js:3: module mixes the store/render side and the run/retry side | deferred | staged/review-followup-1.md (Defer-reason: genuinely-larger, about 15 files) |
+| 40 | review | Performance (low) plugin/bin/lib/engine/loop.js:813: mayAdmit re-reads bases.json per picked item | accepted | not fixed: the per-pick read is what keeps a repository whose base starts failing mid-turn from admitting its next item; a once-per-cycle read would admit it |
+| 41 | review | Error handling (low) plugin/bin/lib/engine/loop.js:652: retryFailing has no catch | accepted | by design (tiebreak: drop): a failed state write ending engine run is the loop's rule (loop.js:308); the one unintended escape, sweepCopies, is fixed in d287e8b491 |
+| 42 | review | Performance (info) plugin/bin/lib/engine/base-state.js:352: main head read every 30 s cycle per failing repository | accepted | intended (tiebreak: drop): the comment at baseRunDue says the head is read once per cycle; the cost is bounded |
+| 43 | review | Architecture (low) plugin/bin/lib/engine/loop.js:620: retryBases closure inside runLoop | accepted | tiebreak: drop — it follows the neighbouring askOldCheck closure's pattern and the loop tests drive it; the module split record covers the run side |
+| 44 | review | Architecture (low) plugin/bin/lib/engine/loop.js:612: per-loop printer state beside the loop | accepted | tiebreak: drop — per-loop on purpose so a test engine does not outlive it (comment at 612) |
+| 45 | review | Architecture (low) plugin/bin/lib/engine/run-item.js:735: base ctx built by hand in two places | accepted | the two builders differ on purpose (the loop's own client and printer, the item's machine facts); d287e8b491 writes the whole ctx contract at runBaseAt and names both builders, and the base-state split record is where a shared builder would go |
+| 46 | review | Test quality (low) tests/bin-lib/engine/run-item-failing-base.test.js:50: branch-dependent assertion | accepted | tiebreak: drop — both branches assert no step written, in the form each phase allows |
+| 47 | review | Test quality (low) tests/bin-lib/engine/run-item-base-kills.test.js:140: resume clears the failing state | accepted | tiebreak: drop — deliberate (line 139); the gate on a resumed item is covered by AC5.1 |
+| 48 | review | Test quality (low) tests/bin-lib/engine/base-state.test.js:172: pins the machineFacts seams | accepted | tiebreak: drop — the seam is the documented injection point and git version the named fact source |
+| 49 | review | Test quality (info) tests/bin-lib/engine/base-state.test.js:292: mocks pulls.branchHead | accepted | tiebreak: drop — an accepted GitHub-boundary seam |
+| 50 | review | Ownability (info) plugin/bin/lib/engine/base-state.js:408: rejudge-after-retest branch has no comment | accepted | tiebreak: drop — the branch reads plainly beside the rejudge doc at 362 |
+| 51 | review/hindsight | [skill: engine-output-path-scrubbing] a library result that feeds both an event and a printed line stays unscrubbed; each consumer scrubs for its audience (base-state.js:205, #7000) | deferred | staged/reflect-1.md (skill edit at the Review Console) |
