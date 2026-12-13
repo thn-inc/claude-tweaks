@@ -123,6 +123,20 @@ test('AC6.1 (Review Focus 2): a change then a stop: the stop is carried out and 
   assert.ok(!w.comments.some((c) => c.id > stop.id && /superseded|replaced/i.test(c.body)), w.comments.map((c) => c.body.split('\n').pop()).join(' | '));
 });
 
+test('#7015: an admin\'s set-aside on a held item admitted behind the line is carried out as a stop while the base is failing; with the line absent it is not', async (t) => {
+  for (const wider of [true, false]) {
+    const w = await held(t);
+    checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider });
+    const launches = w.launches.length;
+    fail(w);
+    w.events_.push({ id: ++w.eventIds, event: 'labeled', label: { name: LABELS.SET_ASIDE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-20T09:00:00Z', number: 7 });
+    const r = await go(w);
+    if (wider) assert.strictEqual(r.end, 'stopped');
+    else assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+    assert.strictEqual(w.launches.length, launches);
+  }
+});
+
 test('AC6.1: at Accept an /answer accept is carried out with no worker; a change waits unread; no held event is written', async (t) => {
   const { w } = await asked(t);
   fail(w);

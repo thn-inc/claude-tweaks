@@ -338,9 +338,17 @@ function handAction(s, cp) {
       return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', '')) };
     }
   }
-  // #7015: an admin's `set-aside` on an item admitted with the setting line on is a stop that keeps `ready`; the end's closing
-  // comment is the one reply. A change that is not an admin's is said once and changes nothing.
-  const admitted = checkpoint.readAdmit(s.itemDir);
+  return setAsideHand(s, cp, where);
+}
+
+// #7015: an admin's `set-aside` on an item admitted with the setting line on is a stop that keeps `ready`; the end's closing
+// comment is the one reply. A change that is not an admin's is said once and changes nothing. Read on its own too, for a failing
+// base (carry's `only`), which carries out a stop on a held item. An admit file that cannot be read counts as the line off (holds.js's widerAtAdmission).
+function setAsideHand(s, cp, where) {
+  if (cp.mergeCommit) return NONE;
+  const { checkpoint } = lazy();
+  let admitted = null;
+  try { admitted = checkpoint.readAdmit(s.itemDir); } catch { admitted = null; }
   if (admitted && admitted.wider === true) {
     const aside = issueLabelState({ github: s.github, slug: s.slug, number: s.number, label: LABELS.SET_ASIDE, permissions: s.permissions });
     if (aside.unreadable !== null) throw unreadableError(s.slug, s.number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
@@ -504,6 +512,9 @@ async function carry(s, cp, { tripBack, materialOf, only = null }) {
   if (s.ctx.paused === true) return heldOut(); // a paused engine carries out no answer (a caller's seam; see the header)
   if (!only) {
     const hand = handAction(s, cp);
+    if (hand.taken) return hand.out;
+  } else if (only.includes('stop')) {
+    const hand = setAsideHand(s, cp, whereOf(cp)); // a failing base carries out a stop: an admin's set-aside is one
     if (hand.taken) return hand.out;
   }
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question

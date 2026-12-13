@@ -985,6 +985,15 @@ test('#7015: an item admitted with the line absent ignores set-aside while held:
   assert.strictEqual(kinds(w, 'stopped').length, 0);
 });
 
+test('#7015: a garbled admit file on a held turn counts as the line off, as the question\'s text does: nothing throws, nothing is stopped', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  fs.writeFileSync(path.join(w.itemDir, 'admit.json'), '{ not json');
+  asideEvent(w, 'labeled', 'boss');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, w.cp().question.id, kinds(w, 'stopped').length, w.pulls.get(50).state], ['held', question.id, 0, 'open']);
+});
+
 test('#7015: with the line on, a set-aside whose labeler\'s permission cannot be read is a fault naming the label, and stops nothing', async (t) => {
   const w = await heldAside(t);
   asideEvent(w, 'labeled', 'stranger'); // no permission can be read for this account (404)
