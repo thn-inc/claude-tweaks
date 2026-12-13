@@ -372,3 +372,30 @@ test('closed-orders.json: a missing, broken or foreign-version file reads as non
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).v, 1);
   assert.deepEqual(fs.readdirSync(dir).filter((n) => n.includes('.tmp-')), []);
 });
+
+test('AC9.1: with the setting line absent lookRepo reads the policy file and nothing for parents', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\n', 'engine-takes-wider: on\n', 'bad']) {
+    const w = fakeWorld({ issues: fiveMerged(), policy });
+    const r = orderClose.lookRepo({ github: w.github, slug: SLUG, dir: tmpDir(t), now: () => new Date(w.clock), say: () => {} });
+    assert.deepEqual(r, { looked: 0 }, String(policy));
+    assert.deepEqual(w.calls, ['file .claude-tweaks/policy.yml'], String(policy));
+  }
+});
+test('lookRepo lists every open issue, unfiltered and uncapped, and closes each order whose parts are merged', (t) => {
+  const w = fakeWorld({ issues: fiveMerged({ 7100: { state: 'OPEN', parent: null }, 7101: { state: 'OPEN', parent: 7100, closing: [] }, 7200: { state: 'OPEN', parent: null } }) });
+  const dir = tmpDir(t);
+  const r = orderClose.lookRepo({ github: w.github, slug: SLUG, dir, now: () => new Date(w.clock), say: (l) => w.lines.push(l) });
+  assert.deepEqual(r, { looked: 2 });
+  assert.equal(w.issues[7000].state, 'CLOSED');
+  assert.equal(w.issues[7100].state, 'OPEN');
+  assert.equal(w.listQueries.length, 1);
+  assert.ok(w.listQueries.every((q) => !/labels:/.test(q)));
+  assert.equal(w.comments.filter((c) => c.number === 7200).length, 0);
+  assert.ok(!w.calls.includes('read the comments of an issue') || w.comments.every((c) => c.number === 7000));
+});
+test('lookRepo lets a GithubError from the list propagate', (t) => {
+  const w = fakeWorld({ issues: fiveMerged() });
+  w.down['list open issues'] = true;
+  assert.throws(() => orderClose.lookRepo({ github: w.github, slug: SLUG, dir: tmpDir(t), now: () => new Date(w.clock) }), claim.GithubError);
+  assert.equal(orderClose.ORDER_LOOK_MS, 3600000);
+});

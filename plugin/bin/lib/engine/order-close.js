@@ -17,7 +17,7 @@ function lib() {
   if (loaded === null) {
     loaded = {
       order: require('./order'), GithubError: require('./claim').GithubError, issues: require('./issues'), pulls: require('./pulls'),
-      files: require('./files'), shapes: require('./shapes'),
+      files: require('./files'), shapes: require('./shapes'), door: require('./door'),
     };
   }
   return loaded;
@@ -133,4 +133,17 @@ function recordClosed(dir, { repo, number, parts, closedAt }) {
   files.writeJsonAtomic(path.join(dir, CLOSED_ORDERS_FILE), { v: 1, orders: kept });
 }
 
-module.exports = { CLOSED_ORDERS_FILE, KEEP_PER_REPO, markerOf, orderToClose, commentText, closeOrder, readClosedOrders, recordClosed };
+// The hourly look at one repository (#7027): reads the setting first (an unread setting or no `engine-takes-wider: on` is no look,
+// with no further call), lists every open issue once (unfiltered, uncapped), and closeOrder's each one with sub-issues.
+// A GithubError from the list propagates to the caller; a NoCredentialError passes through. -> { looked }.
+const ORDER_LOOK_MS = 60 * 60 * 1000;
+function lookRepo({ github, slug, dir, now, say = () => {} }) {
+  const { door, issues } = lib();
+  const read = door.readSetting(github, slug);
+  if (read.settingUnread || !read.setting.wider) return { looked: 0 };
+  const parents = issues.listOpenIssues(github, slug).issues.filter((i) => i.subIssues > 0);
+  for (const i of parents) closeOrder({ github, slug, parent: i.number, dir, now, say });
+  return { looked: parents.length };
+}
+
+module.exports = { ORDER_LOOK_MS, lookRepo, CLOSED_ORDERS_FILE, KEEP_PER_REPO, markerOf, orderToClose, commentText, closeOrder, readClosedOrders, recordClosed };

@@ -4097,3 +4097,49 @@ test('a signal during the base retry returns its code and releases the lock', as
   assert.strictEqual(c.state.slept.length, 0);
   assert.ok(baseState.failingOf(w.dir, W.SLUG), 'the failing state stands');
 });
+
+// ---- the hourly order look (#7027) ----
+const POLICY_WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const orderWorld = (t, { policy = true } = {}) => {
+  const w = loopWorld(t, { granted: false });
+  w.issues.set(7000, W.goodIssue({ number: 7000, title: 'The order', labels: [], subIssues: 1 }));
+  w.issues.set(7001, W.goodIssue({ number: 7001, title: 'Part', labels: [], parent: 7000, state: 'CLOSED', closingPulls: [{ number: 60, merged: true, baseRefName: 'trunk', repository: { nameWithOwner: W.SLUG } }] }));
+  if (policy) w.files.set('.claude-tweaks/policy.yml', { text: POLICY_WIDER, sha7: 'bbbbbbb' });
+  return w;
+};
+test('#7027: the loop looks at each repository\'s orders once an hour', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const looks = [];
+  const c = loopCli(w, { lookOrders: ({ slug }) => { looks.push([slug, w.now]); return { looked: 0 }; }, onSleep: (_c, n) => { w.tick(30 * 60 * 1000); return n > 2 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(looks, [[W.SLUG, W.START], [W.SLUG, W.START + 60 * 60 * 1000]]);
+});
+test('#7027 AC9.1: in the loop, with the setting line absent, no call is made for parents', async (t) => {
+  const w = orderWorld(t, { policy: false });
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(w.issues.get(7000).state, 'OPEN');
+  assert.ok(!(w.comments || []).some((x) => x.number === 7000));
+});
+test('#7027: in the loop, with the setting line on, an order the session lane merged is closed with one comment', async (t) => {
+  const w = orderWorld(t);
+  const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(w.issues.get(7000).state, 'CLOSED');
+  const mine = w.comments.filter((x) => x.number === 7000);
+  assert.strictEqual(mine.length, 1);
+  assert.strictEqual(mine[0].body, 'Every part of this order is merged: #7001 (pull request #60). The engine closes this issue. Reopen it if the order is not finished.\n<!-- engine-order-closed ' + W.SLUG + '#7000 -->');
+  assert.strictEqual(c.out.filter((l) => l.includes(W.SLUG + ': order #7000 is closed: every part is merged')).length, 1, textOf(c.out));
+  const rows = JSON.parse(fs.readFileSync(path.join(w.dir, 'closed-orders.json'), 'utf8')).orders;
+  assert.deepStrictEqual(rows.map((r) => [r.repo, r.number, r.parts]), [[W.SLUG, 7000, 1]]);
+});
+test('#7027: a failed order look prints one line and the loop goes on', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  let n = 0;
+  const c = loopCli(w, { lookOrders: () => { n++; throw new claimModule.GithubError('open issues of acme/widgets', 'boom'); }, onSleep: (_c, k) => (k > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(n, 1, 'a failed look waits the hour too');
+  const said = c.out.filter((l) => l.includes('the orders could not be read'));
+  assert.strictEqual(said.length, 1, textOf(c.out));
+  assert.ok(said[0].includes('boom') && said[0].includes('looked at again in an hour'));
+});
