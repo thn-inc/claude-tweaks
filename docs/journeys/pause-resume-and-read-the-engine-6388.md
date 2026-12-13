@@ -6,6 +6,8 @@ files:
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/order.js
+  - plugin/bin/lib/engine/pull-wait.js
+  - plugin/bin/lib/engine/claim-history.js
   - plugin/bin/lib/engine/loop-setup.js
   - plugin/bin/lib/engine/check.js
   - plugin/bin/lib/engine/admin-labels.js
@@ -98,6 +100,30 @@ files:
   - Two closing comments.
   - A closing comment posted after a later run re-claimed the issue.
 
+### 6. See what waits for the session lane's next pull
+- **URL:** `engine status`, the `waits for the session lane's next pull · {owner/name}` block after each `not with the engine` block, and the summary line at the end of that block
+- **Action:** read the block. With items waiting it reads, for example:
+  ```
+  waits for the session lane's next pull · thn-inc/claude-tweaks
+    3 items · the oldest: #5302, given back at Plan, 26 h ago
+    the session lane last claimed an item here 31 h ago: #5288, from plugin 6.199.0, older than this engine's 6.201.0
+    A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.
+  ```
+  The `not with the engine` block ends with the same facts on one line: `  waits for the session lane's next pull     3 · the oldest #5302, 26 h · the last session claim here 31 h ago`.
+- **Should feel:** nothing waits unseen. The maintainer sees how long the oldest item has waited, and whether the last session to pull here could even take it, without opening the claims branch.
+- **Should understand:**
+  - "Since" is the latest of the item's `ready` put-on, its counted `auto:build` grant and, for a given-back item, the engine's given-back comment. Of two items waiting since the same time, the lower number is the oldest.
+  - The last session claim is the session claim with the newest `claimedAt` on the `claims-registry` branch in the last 7 days. A claim with no recorded release prints `from no recorded release` and counts as older. A claim from the engine's own release or a later one names the release with no comparison, and the block ends with its last sentence only.
+  - With no session claim in 7 days the third line reads `  no session has claimed an item here in the last 7 days`. With nothing waiting the block is one line ending `   none`, and no claim is read.
+  - Reading the claims costs one list of the branch's commits plus one read per claim in the 7 days, so the block takes longer on a busy repository while items wait.
+  - When the claims or the issues cannot be read, the block keeps its heading and every line under it becomes `  (could not be read: {reason})`; the summary line keeps the count and the oldest and ends `· the last session claim here could not be read`. `engine status` exits 1.
+  - The engine starts no session and notifies no one; the block never names an account or a machine.
+- **Red flags:**
+  - An item the door gives to the session lane missing from the count.
+  - A release compared against anything but this engine's own release.
+  - A host, session id or machine name in the block.
+  - A failed claims read shown as "no session has claimed an item here".
+
 ## Origin
 - Created during the build of #6388 (run `2026-12-01T054210-spec-6388`), which added `engine pause [--now]`, `engine resume`, `engine status`, `engine check [#N]`, the engine's self-pause with its comment, and the end of an unheld claim whose grant was removed.
 - Updated at wrap-up of #6386 (run `2026-12-01T054217-spec-6386`), which added held items' questions and `/answer`: step 1 now says the count of answers that wait is read from each held item's issue, and what an unreadable issue prints.
@@ -110,3 +136,4 @@ files:
 - Updated at wrap-up of #7000 (run `2026-12-12T193720-spec-7000`): step 1 says a repository whose base fails adds its `bases.json` block to the floor.
 - Updated during the build of #7012 (run `2026-12-12T140838-spec-7012`): step 1 shows the `not with the engine` block per repository and `engine status --not-taken`, which list the items the door leaves to the session lane, with the reason. `files:` adds `plugin/bin/lib/engine/door.js`.
 - Updated during the build of #7026 (run `2026-12-12T194620-spec-7026`), which added parts of an order: step 1 shows the `waits for a part before it` section and `engine status --order N`; step 4 says `engine check` counts parts behind the setting line. `files:` adds `plugin/bin/lib/engine/order.js`.
+- Updated during the build of #7028 (run `2026-12-13T183439-spec-7028`): step 6 shows the `waits for the session lane's next pull` block and the summary line ending the `not with the engine` block. `files:` adds `plugin/bin/lib/engine/pull-wait.js` and `plugin/bin/lib/engine/claim-history.js`.
