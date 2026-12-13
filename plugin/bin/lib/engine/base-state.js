@@ -103,6 +103,12 @@ function failingOf(dir, repo, { say = noSay } = {}) {
   const entry = readBases(dir, { say }).repos[repo];
   return entry && isObject(entry.failing) ? entry.failing : null;
 }
+// Sets the failing-base issue's fields (issue, filedTests, filedChanged) on the failing entry; false when there is none or the file may not be written.
+const recordIssue = (dir, repo, patch, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+  if (!isObject(entry.failing)) return false;
+  Object.assign(entry.failing, patch);
+  return true;
+});
 
 // The machine's facts: git's version (null when unreadable), the system as os.release()'s major.minor, node without the "v".
 function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
@@ -145,7 +151,7 @@ function factLines(then, now) {
   return parts;
 }
 
-// The block `engine status` prints for a failing repository (no issue line: that is another part's). machineThen is the last
+// The block `engine status` prints for a failing repository, with the issue line once its issue is filed. machineThen is the last
 // pass's facts with its `at`; machineNow the facts now.
 function failingBlock(repo, failing, held) {
   const n = failingCount(failing.tests);
@@ -157,6 +163,7 @@ function failingBlock(repo, failing, held) {
   const again = '  it tests main again after every merge, and every hour';
   // a verdict that names a last pass without one recorded reads as the cannot-tell form
   const changed = lp ? failing.changed : 'cannot-tell';
+  const filed = Number.isInteger(failing.issue) ? `issue #${failing.issue} is filed · ` : '';
   if (changed === 'machine') {
     const run = failing.lastPassedRun;
     const now = run && run.same === false ? `fails ${run.tests} now` : `fails the same ${n} now`;
@@ -168,7 +175,7 @@ function failingBlock(repo, failing, held) {
       failing.lastPassed === failing.base
         ? `  main at ${sha7(failing.base)} passed here on ${day} and fails now: this machine changed, not main`
         : `  the last base that passed here, ${lp}, ${now}: this machine changed, not main`,
-      diff.length ? `  differs from the last pass, on ${day}: ${diff.join(' · ')}` : `  no recorded fact differs from the last pass, on ${day}`,
+      diff.length ? `  ${filed}differs from the last pass, on ${day}: ${diff.join(' · ')}` : `  ${filed}no recorded fact differs from the last pass, on ${day}`,
       '  the engine starts no visit in this repository until a base passes here · it tries again every hour',
     ];
   }
@@ -177,7 +184,9 @@ function failingBlock(repo, failing, held) {
     : lp
       ? `  the last base that passed here, ${lp}, could not be run again: the engine cannot tell whether main or this machine changed`
       : '  no base has passed on this machine yet: the engine cannot tell whether main or this machine changed';
-  return [first, second, keep, again];
+  if (!filed) return [first, second, keep, again];
+  const act = changed === 'main' ? 'and the session lane builds the fix at its next pull' : 'or repair the machine';
+  return [first, second, `  ${filed}add \`ready\` and the grant, ${act}`, keep, again];
 }
 
 // The event's text: the block's first line without its "setup · {repo}: " lead, then its second line trimmed.
@@ -316,6 +325,13 @@ function sayBlock(ctx, repo, written, say) {
   if (failing) for (const line of failingBlock(repo, failing, itemsHeld(ctx.dir, repo))) say(line);
 }
 
+// The failing-base issue's call for one of the three moments (onFailing, onRetried, onPassed): it prints its own failures.
+// ctx.baseIssue replaces the module (a test's seam).
+async function callIssue(ctx, which, repo, failing, say) {
+  const api = ctx.baseIssue || require('./base-issue');
+  await api[which](ctx, { repo, failing, held: itemsHeld(ctx.dir, repo), record: (patch) => recordIssue(ctx.dir, repo, patch, { say }), say });
+}
+
 const syncOf = (ctx, say) => syncWaits({ dir: ctx.dir, now: ctx.now(), account: ctx.account, say });
 
 async function mainHeadOf(ctx, repo, fallback, say) {
@@ -341,10 +357,14 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, installTail
   const failing = {
     since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, installTail, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
+    // the issue a repository's earlier failing state filed is followed by the new one
+    ...(existing && Number.isInteger(existing.issue) ? { issue: existing.issue, filedTests: existing.filedTests, filedChanged: existing.filedChanged } : {}),
   };
   // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
-  sayBlock(ctx, repo, syncOf(ctx, say), say);
+  const written = syncOf(ctx, say);
+  await callIssue(ctx, 'onFailing', repo, failingOf(ctx.dir, repo, { say }) || failing, say);
+  sayBlock(ctx, repo, written, say);
   return { started: true };
 }
 
@@ -380,16 +400,18 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
     const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
     return { ...current, base, failure, tests, changed: judged.changed, lastPassed: judged.lastPassed, machineThen: judged.machineThen, machineNow: judged.machineNow, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge };
   };
-  const settle = (next, verdictChanged) => {
+  const settle = async (next, verdictChanged) => {
     if (!recordFailing(ctx.dir, repo, next, { say })) return 'idle';
-    sayBlock(ctx, repo, syncOf(ctx, say), say);
+    const written = syncOf(ctx, say);
+    if (!next.rejudge) await callIssue(ctx, verdictChanged ? 'onFailing' : 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || next, say);
+    sayBlock(ctx, repo, written, say);
     if (next.rejudge) return 'interrupted';
     return verdictChanged ? 'changed' : 'same';
   };
 
   if (rejudgeOnly) {
     const next = await rejudge(failing, failing);
-    return settle(next, fingerprint(next) !== fingerprint(failing));
+    return await settle(next, fingerprint(next) !== fingerprint(failing));
   }
 
   const commit = head || failing.mainHead;
@@ -403,6 +425,8 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   }
   if (r.outcome === 'passed') {
     recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
+    // the issue is closed before the failing entry goes: a crash between leaves the state failing, and the next pass repeats an idempotent close
+    await callIssue(ctx, 'onPassed', repo, { ...(failingOf(ctx.dir, repo, { say }) || failing), base: commit }, say);
     const cleared = clearFailing(ctx.dir, repo, { say });
     // false is also an entry a sibling already cleared: only a second read tells a refused write from that
     if (!cleared && load(ctx.dir, noSay).blocked) {
@@ -416,13 +440,14 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   if (sameVerdict(failing, r.failure, r.tests)) {
     if (failing.rejudge === true) {
       const next = await rejudge(stamped, stamped);
-      return settle(next, fingerprint(next) !== fingerprint(failing));
+      return await settle(next, fingerprint(next) !== fingerprint(failing));
     }
     recordFailing(ctx.dir, repo, stamped, { say });
+    await callIssue(ctx, 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || stamped, say);
     return 'same';
   }
   const next = await rejudge(stamped, { base: commit, failure: r.failure, tests: r.tests });
-  return settle(next, true);
+  return await settle(next, true);
 }
 
 // Removes the working copy folder of every repository that is not in `repos`.
@@ -439,7 +464,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, recordIssue, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };
