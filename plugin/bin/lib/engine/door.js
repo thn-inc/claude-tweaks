@@ -5,11 +5,13 @@
 //    claim, the grant and set-aside marks, its blockers, the project card, the convention documents, the setting line),
 //    and the caller's release (`release.process`, the process data whose limits it applies). Nothing else: no clock, no
 //    file, no environment.
-//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
-//    'blocked' | 'part-not-merged', on, text } | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
+//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text }
+//    | { verdict: 'waits', reason: 'edit-left', text } | { verdict: 'waits', reason: 'blocked' | 'part-not-merged', on, text }
+//    | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
 //  - Reading order (a contract: the first match decides; siblings add their reasons in place, never reorder): a foreign
-//    claim (outside), closed / not ready / not granted (outside), blocked (waits), the failing-base marker, given back (an
-//    engine comment ending in the give-back marker, read only when those did not decide; not behind the setting line), not small,
+//    claim (outside), closed / not ready / not granted (outside), the engine's edit-left (waits, read whatever the
+//    setting says), blocked (waits), the failing-base marker, given back (an engine comment ending in the give-back marker,
+//    read only when those did not decide; not behind the setting line), not small,
 //    set aside, a part of an order, a body over the limit (early marks, needing no card), then a screen path and
 //    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
 //    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
@@ -22,7 +24,7 @@
 //    (DoorSetupError from the reader), never a verdict (a screen-path item reads no convention document); the reader takes
 //    `now` and the `issue` / `policy` / `process` seams; `facts` carries `claimDetail`, and `card`, `keyFiles` and
 //    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
-//    `granted` and `setAside` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
+//    `granted`, `setAside` and `editLeft` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
 //    body-too-long is an early mark (skipped when `release` is null).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
@@ -34,7 +36,7 @@ const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const REASONS = Object.freeze(['blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
+const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
   'body-too-long': 'too long',
@@ -45,6 +47,7 @@ const REASON_WORDS = Object.freeze({
   'failing-base': 'a failing base',
   'given-back': 'given back',
   blocked: 'blocked',
+  'edit-left': 'an edit left at Accept',
   'part-not-merged': 'waits for a part before it',
 });
 
@@ -64,6 +67,8 @@ function lib() {
       readClaim: claim.readClaim,
       buildGrant: labels.buildGrant,
       issueLabelState: labels.issueLabelState,
+      engineLabelState: labels.engineLabelState,
+      engineMatcher: require('./pulls').engineMatcher,
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
       comments: require('./pulls').comments,
@@ -102,6 +107,7 @@ function firstMarks(facts) {
   if (issue.state !== 'OPEN') return outside('not-in-line', `${where} is closed`, 'closed');
   if (!labels.includes(LABELS.READY)) return outside('not-in-line', `${where} is not labelled ${LABELS.READY}`, 'not-ready');
   if (!facts.granted) return outside('not-in-line', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
+  if (facts.editLeft) return { verdict: 'waits', reason: 'edit-left', text: `${where} carries the engine's ${LABELS.EDIT_LEFT}: an edit on GitHub is left for the maintainer, who closes the issue once it is made` };
   const wider = facts.setting.wider;
   if (facts.blockedBy.length) {
     const refs = facts.blockedBy.map(oneLine).join(', ');
@@ -306,7 +312,7 @@ function readGivenBackComment(github, slug, number) {
 // them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
 // `memo` (a Map, optional): the pass's merged-state reads, handed to order.waitsOn so a blocker several parts wait on is read once.
 function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, everything = false, memo }) {
-  const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, unreadableError, waitsOn } = lib();
+  const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, engineLabelState, engineMatcher, unreadableError, waitsOn } = lib();
   const where = `${slug}#${number}`;
   const issue = given || github.issue(slug, number); // a GithubError (a 404 included) propagates
   const seen = readClaim({ github, slug, number, host, machine, now });
@@ -319,11 +325,13 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const inLine = issue.state === 'OPEN' && issue.labels.includes(LABELS.READY);
   let grant = { on: false, notCounted: [] };
   let aside = { on: false, notCounted: [], unreadable: null };
+  let editLeft = false;
   if (inLine) {
-    const events = issueEvents(github, slug, number); // one read serves the grant and the set-aside label
+    const events = issueEvents(github, slug, number); // one read serves the grant, the set-aside label and edit-left
     grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
     aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events });
     if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+    editLeft = engineLabelState(events, LABELS.EDIT_LEFT, engineMatcher(github, slug)).on;
   }
   // not in line is refused before blockers or the setting matter: neither is read, so a failed read there cannot hide the refusal
   const { policyRead, ...setting } = policy !== undefined ? settingOf(policy, false) : inLine ? readSetting(github, slug) : { ...settingOf({}, false), policyRead: undefined }; // policyRead: undefined for a handed policy, a failed read, or an item not in line (closed or not ready), whose policy file is not read
@@ -337,7 +345,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     repo: slug, number,
     issue: { state: issue.state, labels: [...issue.labels], body: issue.body, parent: issue.parent, subIssues: issue.subIssues },
     claim, claimDetail: claim === 'foreign' ? oneLine(seen.detail) : null,
-    granted: grant.on, setAside: aside.on, blockedBy,
+    granted: grant.on, setAside: aside.on, editLeft, blockedBy,
     card: null, keyFiles: null, conventionChars: null,
     setting: setting.setting, settingUnread: setting.settingUnread,
     givenBack: null,

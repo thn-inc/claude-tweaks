@@ -137,6 +137,10 @@ Calling the handler, or aborting a controller, proves nothing about whether the 
 
 Everything a worker launch computes that can throw, such as the launch env from an account pick (`launchEnvFor` in `plugin/bin/lib/engine/account-pick.js`, which throws a `TypeError` on a `configDir` that is neither a string nor `null`), runs before the `mv` that writes `started`. A throw then starts nothing and records nothing. A throw after the move leaves a `started` event with no worker behind it. #6672's `startWorker` first built the env inside the spawn call, after the move, and the final review moved it above (`4455792981`). Pin: `tests/bin-lib/engine/account-pick-run.test.js`.
 
+### A checkpoint key whose empty value is a valid answer is never written from a read that threw
+
+#7019's `askedEdits` records the edits an accept carries out, and `[]` means "none left". Its review found two places where a failed read of the item's folder (`admit.json`, the card) was turned into `[]` and recorded: the acceptance question's gather, and the stand-in's own re-read in `answerForMaintainer` (`plugin/bin/lib/engine/accept.js`). Both made the accept drop the maintainer's edit with no trace, because nothing downstream can tell "none" from "could not read". The fix (4f2bd3b4ce) raises a `SetupFault` at the step instead and leaves the key unwritten, so the next pass reads again, and a decision already recorded is never decided again. For any key where empty is itself an answer, a read that throws faults the step; it never writes the empty value. The resumed pass is the case to test: the stand-in's re-read had no earlier successful read behind it after a kill between the `standIn` put and the `askedEdits` put. Pin it with a checkpoint that holds the decision but not the key, and a read that throws.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |

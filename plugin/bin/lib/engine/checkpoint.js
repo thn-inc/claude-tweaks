@@ -44,6 +44,7 @@ const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
 // the labels come off while the issue is still closed.
 const TAKE_OUT_STEPS = Object.freeze(['pushing', 'opened', 'ci-green', 'merged', 'unready', 'reopened', 'red']);
+const EDIT_LEFT_STEPS = Object.freeze(['labelled', 'reopened', 'released', 'replied']);
 // The window an accept verdict opened: {until, offers}.
 const isWindow = (v) => isObject(v) && isStr(v.until) && Number.isFinite(Date.parse(v.until)) && Array.isArray(v.offers) && v.offers.length > 0
   && new Set(v.offers).size === v.offers.length && v.offers.every((o) => o === 'change' || o === 'take-out');
@@ -128,6 +129,8 @@ const ADDITIVE = Object.freeze({
     && (v.fields.conflictFiles === undefined || Number.isInteger(v.fields.conflictFiles)) && (v.fields.cause === undefined || isStr(v.fields.cause))
     && branchFieldErrors(v.fields).length === 0),
   'null or {visit, fields} with an integer visit of 1 or more and fields {branchState, conflictFiles?, cause?} that follow the event rule for the branch fields'],
+  editLeft: [orNull((v) => isObject(v) && Array.isArray(v.edits) && v.edits.length >= 1 && v.edits.every(isStr) && (v.step === null || EDIT_LEFT_STEPS.includes(v.step))), 'null or {edits, step} with a non-empty list of string edits and a step of null, labelled, reopened, released or replied'],
+  askedEdits: [orNull((v) => Array.isArray(v) && v.every(isStr)), 'null or a list of strings'],
   ciSeen: [orNull((v) => isObject(v) && isStr(v.commit) && Array.isArray(v.runs) && v.runs.every((n) => Number.isInteger(n))), 'null or {commit, runs} with a string commit and integer run ids'],
 });
 
@@ -358,7 +361,7 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };
