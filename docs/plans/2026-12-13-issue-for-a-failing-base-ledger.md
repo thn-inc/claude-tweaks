@@ -42,3 +42,4 @@
 | 38 | review | review: plugin/bin/lib/engine/base-issue.js:417 adopt recorded the key before its edit and post (low) | fixed | fixed in 2f0786e561 |
 | 39 | review | review: plugin/bin/lib/engine/base-issue.js:376 a second failed fix reopened the issue with no comment (reopened marker had no base) (low) | fixed | fixed in 2f0786e561 |
 | 40 | review | review: plugin/bin/lib/engine/base-issue.js:22 import cycle between base-issue and base-state hidden by lazy requires; pure helpers moved to base-verdict.js (medium) | fixed | fixed in 083263b4d0 |
+| 41 | review/hindsight | hindsight: fixtures for code that renders a test failure's message must come from the producer's real output, never a hand-written name line (base-issue.test.js FIRST hid the failure-text gap) [skill: node-test-output-evidence] | deferred | staged/reflect-1.md (Review Console Skill updates) |
