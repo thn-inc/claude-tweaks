@@ -388,6 +388,15 @@ test('mkdirTargets: an unresolvable target (variable, backtick, tilde) yields no
   assert.deepStrictEqual(mkdirTargets('mkdir "$DIR"', '/repo'), []);
 });
 
+test('#4248: an unquoted variable holding whitespace is no single word: mkdir and git -C keep it unresolved, a quoted one substitutes', () => {
+  assert.deepStrictEqual(mkdirTargets('D="a b"; mkdir $D', '/repo'), []);
+  assert.deepStrictEqual(mkdirTargets('D="a b"; mkdir "$D"', '/repo'), [{ action: 'mkdir', file: path.resolve('/repo', 'a b') }]);
+  assert.deepStrictEqual(mkdirTargets('D=ab; mkdir $D', '/repo'), [{ action: 'mkdir', file: path.resolve('/repo', 'ab') }]);
+  assert.deepStrictEqual(gitTargets('D="a b"; git -C "$D" commit -m x', '/repo'), [{ action: 'commit', dir: path.resolve('/repo', 'a b') }]);
+  // Unquoted: the same answer as a variable that was never assigned (no fabricated `a b` path).
+  assert.deepStrictEqual(gitTargets('D="a b"; git -C $D commit -m x', '/repo'), gitTargets('git -C $UNSET commit -m x', '/repo'));
+});
+
 test('mkdirTargets: a non-mkdir command yields no target', () => {
   assert.deepStrictEqual(mkdirTargets('cp a b', '/repo'), []);
 });
