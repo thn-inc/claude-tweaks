@@ -1,6 +1,8 @@
 ---
 files:
   - plugin/bin/lib/engine/give-back.js
+  - plugin/bin/lib/engine/given-back-marker.js
+  - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/status.js
