@@ -8,7 +8,7 @@
 
 **Tech Stack:** Markdown skill files, Node 18+ `node:test`.
 
-**Spec:** `.claude-tweaks/pipelines/2026-11-01T060641-record-4555/work/4555-spec.md` (record #4555; revised 2026-10-31 for the record's first two plan-review Decisions and the first plan review's lower-severity findings; revised 2026-11-01 for its four later Decisions — D3 SKIP-line timing, D4 Settle special case, D5 same-session detection, D6 closing rule)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-11-01T060641-record-4555/work/4555-spec.md` (record #4555; revised 2026-10-31 for the record's first two plan-review Decisions and the first plan review's lower-severity findings; revised 2026-11-01 for its four later Decisions — D3 SKIP-line timing, D4 Settle special case, D5 same-session detection, D6 closing rule)
 
 **Scope keywords:** `No-dispatch host`, `Independence: degraded`, `Dispatch-capability preflight`
 

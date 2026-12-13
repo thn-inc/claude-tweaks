@@ -108,6 +108,22 @@ function tokensFor(block, label) {
   return (line.match(/`([^`]+)`/g) || []).map((t) => t.slice(1, -1));
 }
 
+// #4309: bash removes backslash-newline from an unquoted heredoc body before it expands, so
+// `$\<nl>(echo hi > w)` runs; a quoted delimiter leaves the body literal.
+test('#4309: a `$(` split by a backslash-newline in an unquoted heredoc body is a write', () => {
+  const w = [{ action: 'write', file: path.resolve('/r', 'w') }];
+  assert.deepStrictEqual(fileWriteTargets('cat <<EOF\n$\\\n(echo hi > w)\nEOF\n', '/r'), w);
+});
+
+test('#4309: a backtick split by a backslash-newline in an unquoted heredoc body is a write', () => {
+  const w = [{ action: 'write', file: path.resolve('/r', 'w') }];
+  assert.deepStrictEqual(fileWriteTargets('cat <<EOF\n`\\\necho hi > w `\nEOF\n', '/r'), w);
+});
+
+test('#4309: a quoted delimiter leaves the split `$(` literal, so nothing is written', () => {
+  assert.deepStrictEqual(fileWriteTargets("cat <<'EOF'\n$\\\n(echo hi > w)\nEOF\n", '/r'), []);
+});
+
 test('policy-schema-coverage.md\'s coverage block lists exactly the tools the gate checks', () => {
   assert.deepStrictEqual(tokensFor(coverageBlock(), 'Tools'), [...GATE_COVERAGE.tools],
     'GATE_COVERAGE.tools and the canonical prose have diverged — update the coverage block in skills/_shared/policy-schema-coverage.md');
