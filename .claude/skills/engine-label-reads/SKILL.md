@@ -43,6 +43,12 @@ Its header names its recall limits (a label reached through another local, a com
 
 `GRANT_TOKEN` in grant-reads covers `SET_ASIDE`, `'set-aside'` and the three priority literals, so a presence read of them fails the scan as `auto:build` does. `tests/bin-lib/engine/set-aside-label-scan.test.js` separately fails any `plugin/bin` code or `plugin/skills` prose that removes `set-aside`: only an admin takes it off.
 
+### The engine's own label (edit-left)
+
+`edit-left` (#7019) is the engine's own label: Accept puts it on when an edit on GitHub is left for the maintainer, and the door then refuses the issue with reason `edit-left`. It counts only as the engine's last change. `engineLabelState(events, label, isEngine)` is on exactly when the newest `labeled`/`unlabeled` row of the label (sorted as `labelState` sorts) is a `labeled` by the engine, so an `unlabeled` by anyone turns it off and a person who puts it back does not turn it on. It reads no permission and makes no GitHub call: hand it the `pulls.issueEvents` rows already read and a `pulls.engineMatcher` predicate (`door.js` reads it from the same `events` as the grant; `status.js` lists the open issues carrying the label, then decides each from its own events).
+
+`GRANT_TOKEN` in grant-reads covers `EDIT_LEFT` and `'edit-left'`, so a presence read of it fails the scan as `auto:build` does. Pins: `tests/bin-lib/engine/admin-labels.test.js` (the `#7019 engineLabelState` cases), `tests/bin-lib/engine/grant-reads.test.js`.
+
 ### The `ready` label needs a `READY_PATH_ROSTER` row, both ways
 
 `ready` is not a grant: its presence is the fact. But any `lib/engine/*.js` whose raw text holds `LABELS.READY` (comments included), even only to list issues, is a hit of `tests/ready-gate-callers-conformance.test.js`'s grep, and that file's `READY_PATH_ROSTER` must classify it (`'not a ready path: reads the label …'`, as `door.js`, `status.js`, `check.js` and `loop.js` are). The check runs both ways: a read moved out of a file leaves that file's row stale, which fails too, so moving a read edits two rows (#7012 dropped `admit.js`'s row, added `door.js` and `status.js`, and met the scan twice, the second time only on CI). How to classify a hit is `blocker-surface-parity` item 7.
@@ -69,6 +75,7 @@ The card's `guarded:` list and policy key `merge-sensitive-paths` are one list h
 | Leaving a set-aside or priority label out of `unseenAsOff` | A full window with no counted change reads null, so a long-lived issue drops out as unread instead of standing in line or aside |
 | Running only the touched module's suites | The tree-walking scans (grant-reads, ready-gate callers) are not selected; #6812's build met two such failures (3dce39c77f) |
 | Filtering a listed issue set with `.includes(LABELS.AUTO_BUILD)` because `listOpenIssues`'s `labels:` matches any label | grant-reads fails it; ask the list for the grant label alone and check `ready` locally, leaving the grant to the door (status.js `doorRows`, #7012) |
+| Reading `edit-left` by its presence, or through `labelState` | Presence counts a label a person put back; `labelState` counts only an admin's change and never the engine's, so the engine's own label would always read off. Read it through `engineLabelState` |
 
 ## Reference
 
