@@ -344,6 +344,9 @@ const readAdmit = (item) => readObject(item, 'admit.json');
 const writeAdmit = (item, admit) => writeObject(item, 'admit.json', admit);
 const readMaterial = (item) => readObject(item, 'material.json');
 const writeMaterial = (item, material) => writeObject(item, 'material.json', material);
+// What a trip back carries forward of a visit's material: all of it but the engine's one-trip `limit-note` (#7016), which
+// only the Build visit it was set for, and a redo of that visit, is handed. run-item.js and the replay harness both call it.
+const carriedMaterial = (material) => { const { 'limit-note': _limitNote, ...carried } = material; return carried; };
 
 // The resolved path of an items/{name} folder; refuses any other path (the only kind workspace.remove may act on).
 // There is no delete here: a folder a survivor of a worker can write goes only through workspace.remove (rename aside).
@@ -355,6 +358,6 @@ function assertItemFolder(item, what = 'the call') {
 
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
-  readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, assertItemFolder, ADDITIVE,
+  readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };

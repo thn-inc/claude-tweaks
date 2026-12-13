@@ -64,6 +64,7 @@ const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
 const shapes = require('./shapes');
+const limitsMod = require('./limits');
 const tries = require('./tries');
 const judgeTry = require('./judge-try');
 const { isRestart, sweepLeftovers } = require('./resume');
@@ -103,8 +104,12 @@ const baseMaterial = (s) => { const plan = checkpoint.readAdmit(s.itemDir) || {}
 // material.json holds the material of the visit it was written for: a trip writes the next visit's material before the event that
 // sends the item back, with `forVisit` and the documents it `added`. Until that event lands the current visit's workers were
 // handed it without them, and the check after Build must judge against what they were handed.
-function materialOf(s, cp) {
-  const { forVisit, added, ...rest } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
+function materialOf(s, cp, { forWorker = false } = {}) {
+  // `limit-note` is the engine's own note for one sandbox trip (#7016): only the visit it was set for reads it (`forWorker`);
+  // what a trip carries forward drops it (checkpoint.carriedMaterial), so it never rides a later trip
+  const { forVisit, added, ...material } = checkpoint.readMaterial(s.itemDir) || baseMaterial(s);
+  const carried = checkpoint.carriedMaterial(material);
+  const rest = forWorker && material['limit-note'] !== undefined ? { ...carried, 'limit-note': material['limit-note'] } : carried;
   if (Number.isInteger(forVisit) && forVisit > ((cp && cp.visit) || 1) && Array.isArray(rest.convention)) {
     return { ...rest, convention: rest.convention.filter((d) => !(added || []).includes(d.read)) };
   }
@@ -119,7 +124,7 @@ function materialOf(s, cp) {
 // check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
 // belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
-async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false }) {
+async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
@@ -145,7 +150,7 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
     put(s, { engine: null });
     throw new SetupFault(`the trip back to build could not be prepared: ${messageOf(err)}`, where);
   }
-  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason });
+  mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason, ...(note === undefined ? {} : { note }) });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
   return null;
 }
@@ -376,7 +381,7 @@ async function implementPhase(s, cp) {
   const { gate, pick } = await pickGate(s, IMPLEMENT, splitModel(cp.models[IMPLEMENT.step]).model);
   if (gate) return gate;
   s.picked = pick ? pick.account : null;
-  const material = { ...materialOf(s, cp) };
+  const material = { ...materialOf(s, cp, { forWorker: true }) };
   const earlier = cp.ends[cp.ends.length - 1];
   if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
   const limits = build.checkLimits(material, step.material);
@@ -407,7 +412,7 @@ async function implementPhase(s, cp) {
   const { name, startedAt, ctx, admitted } = startWorker(s, cp, IMPLEMENT, { prefix: 'build', tryNo, step, pick, extra: visitPatch, fields });
   let r;
   try {
-    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages }, try: tryNo, material, signal: s.signal });
+    r = await build.runBuild({ ctx: { ...ctx, projectCard: admitted.projectCard, packages: s.buildPackages, wider: admitted.wider === true }, try: tryNo, material, signal: s.signal });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
   return afterWorker(s, cp, r, { tryNo, startedAt, name, account: pick && pick.account });
 }
@@ -592,13 +597,15 @@ async function checksPhase(s, cp) {
 }
 
 async function conventionTrip(s, cp, chk) {
-  const material = { ...materialOf(s, cp) };
+  const material = { ...materialOf(s, cp, { forWorker: true }) };
   const read = (rel) => { const file = s.github.fileAtMain(s.slug, rel); return file === null ? null : file.text; };
   const got = build.tripConventions({ material, missing: chk.missingConventions, read, limit: s.step.material.convention });
   if (got.absent !== undefined) throw new SetupFault(`the convention document ${collapse(got.absent, 100)} is not on the default branch`, IMPLEMENT);
   if (got.over) throw new SetupFault(`the convention documents would total ${got.over.total} characters; the limit is ${got.over.limit}, so the missing one cannot be handed over`, IMPLEMENT);
   const { docs } = got;
-  return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...material, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
+  // the engine's one-trip `limit-note` is read by this visit's worker only: the trip carries the rest forward (checkpoint.carriedMaterial)
+  const carried = checkpoint.carriedMaterial(material);
+  return tripBack(s, cp, { reason: 'convention-not-read', where: IMPLEMENT, tryNo: cp.last.try, startTree: chk.tree, material: () => ({ ...carried, convention: docs }), added: chk.missingConventions.map((m) => m.read) });
 }
 
 const intentWriter = (s) => ({ tree, parent }) => put(s, { committing: { tree, parent } });
@@ -706,6 +713,20 @@ async function testPhase(s, cp) {
     const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
     // a checkpoint admitted before `base` was recorded has none to compare against: it takes the trip it took before #6572
     if (typeof cp.base !== 'string') return trip();
+    // a changed test that the sandbox itself refuses goes back with the table's note, before any base comparison (#7016);
+    // the check never makes a failure worse: a throw from the table or the changed files reads as no refusal
+    let refusal = null;
+    try {
+      refusal = limitsMod.sandboxRefusal({
+        output: r.output, refusals: limitsMod.refusalsOf(limitsMod.loadLimits()), workDir: testCtx.workDir,
+        changed: workspace.changedFiles({ exec: s.exec, github: s.github, workDir: testCtx.workDir, base: cp.base, tree }),
+      });
+    } catch (err) {
+      s.say(`${stepColumn(AFFECTED)}the sandbox-refusal check was skipped: ${messageOf(err)}`);
+    }
+    if (refusal) {
+      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, 'limit-note': refusal.note }), added: [], note: refusal.name });
+    }
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
     let c;

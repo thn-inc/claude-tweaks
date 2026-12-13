@@ -6,7 +6,7 @@
   "waitingForYou": 5,
   "worker": { "silence": 600, "commandOutput": 20000 },
   "handoffCard": 4000,
-  "fit": { "fixedLoad": 10063, "trialRewrittenShare": 0, "charsPerToken": 3, "briefs": { "implement": 900, "review": 900 } },
+  "fit": { "fixedLoad": 10063, "trialRewrittenShare": 0, "charsPerToken": 3, "briefs": { "implement": 900, "review": 900, "needs": 400 } },
   "stations": {
     "schedule": [
       { "step": "admit", "by": "code" },
@@ -19,7 +19,7 @@
         "tools": ["Read", "Write", "Edit", "Bash"], "turns": 60, "context": 120000, "tries": 2, "due": 1200,
         "material": {
           "issue": 12000, "convention": 16000, "failing-output": 20000, "finding": 4000,
-          "note": 2000, "earlier-try": 2000
+          "note": 2000, "limit-note": 400, "earlier-try": 2000
         }
       },
       { "step": "commit", "by": "code", "back-to": "build" }

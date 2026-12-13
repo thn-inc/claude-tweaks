@@ -25,6 +25,12 @@ function fixture(t, { title = 'Do a thing', card = null, admit = true } = {}) {
 const CARD = (o = {}) => ['CARD 1', 'Item: r/x#7 — Do a thing', `Did: ${o.did ?? 'one'}`, '  two', 'Changed: src/a.js (1 line)', `Decided: ${o.decided ?? 'the smallest one.'}`,
   'For the next step: nothing.', `Open: ${o.open ?? 'a'}`, 'b', ...(o.reading ? [`Reading: ${o.reading}`] : []), `STATUS: ${o.status ?? 'partial'}`, ''].join('\n');
 
+test('cardSections ends Open: at a Needs: line', () => {
+  const s = cardSections('CARD 1\nDid: x\nOpen: which one?\nmore\nNeeds: other needs jq\nSTATUS: gap\n');
+  assert.strictEqual(s.open, 'which one?\nmore');
+  assert.strictEqual(s.status, 'gap');
+});
+
 test('AC1.1 AC1.2 AC1.3: cardSections reads each label to the next label, line breaks kept', () => {
   const s = cardSections(CARD());
   assert.strictEqual(s.did, 'one\n  two');

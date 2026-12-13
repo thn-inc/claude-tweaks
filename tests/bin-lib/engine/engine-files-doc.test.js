@@ -424,6 +424,20 @@ test('the given-back marker contract is documented (#7017)', () => {
   assert.ok(para.includes('additive key `branchRemoved`'), 'branchRemoved');
 });
 
+test('#7016: the doc names the Needs line, the sent-back note, the limit-note kind and the limits table', () => {
+  const text = docText();
+  assert.ok(text.includes('Needs:'), 'the Needs line');
+  for (const word of S.NEEDS_WORDS) assert.ok(text.includes('`' + word + '`'), 'need word ' + word);
+  assert.ok(text.includes('plugin/engine/limits.json'), 'the limits table path');
+  assert.ok(text.includes('plugin/engine/briefs/needs.md'), 'the Needs brief fragment');
+  assert.ok(text.includes('plugin/engine/examples/handoff-card-needs.txt'), 'the second card example');
+  const sentBackRow = tableRows(text, 'Event kinds').find((row) => strip(row[0]) === 'sent-back');
+  assert.ok(sentBackRow && /optional: note\b/.test(sentBackRow[1]), 'the sent-back table row names the optional note');
+  assert.ok(text.includes('A `sent-back` event may carry `note`'), 'the sent-back paragraph');
+  assert.ok(text.includes('`limit-note`'), 'the limit-note material kind');
+  assert.ok(text.includes('The builder says, not checked:'), 'the Needs: other hold text');
+});
+
 test('#7006: the paths table has a baseline-medium.json row and the shapes bullet names its fields', () => {
   const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`plugin/engine/baseline-medium.json`');
   assert.ok(row, 'a Paths row for plugin/engine/baseline-medium.json');

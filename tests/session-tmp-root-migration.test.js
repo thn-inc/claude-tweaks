@@ -68,7 +68,12 @@ const MIGRATED_FILES = [
   'wrap-up/verification-brief-parent-gate.md',
   '_shared/pr-run-comments.md', // #4065: Find payload + comment body
   '_shared/pr-first-merge.md', // #4173: Step 2.5 park comment + checks capture
+  'flow/polish-execution.md', // #4269: polish-suggestion body path
+  'wrap-up/verification-brief.md', // #4269: timing comment body path
 ];
+
+// #4269: files under plugin/skills exempt from the whole-tree pin below. Each entry needs a reason.
+const WHOLE_TREE_EXEMPT = [];
 
 // Matches a literal, unscoped /tmp/{prefix}-*.{ext} path -- the shape this
 // record eliminates. Excludes the sanctioned os.tmpdir()-based degrade
@@ -109,6 +114,29 @@ test('no migrated file retains a literal unscoped /tmp/{prefix}-*.{ext} path', (
     if (m) offenders.push(`${rel}: ${m[0]}`);
   }
   assert.deepEqual(offenders, [], 'migrated files must carry zero literal unscoped /tmp paths');
+});
+
+// #4269: whole-tree pin. MIGRATED_FILES only covers files someone remembered to list, so
+// apply the same regex to every plugin/skills/**/*.md; the next unmigrated file fails here.
+function listMarkdown(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listMarkdown(full));
+    else if (entry.name.endsWith('.md')) out.push(full);
+  }
+  return out;
+}
+
+test('#4269: no plugin/skills/**/*.md file carries a literal unscoped /tmp/{prefix}-*.{ext} path', () => {
+  const offenders = [];
+  for (const file of listMarkdown(ROOT)) {
+    const rel = path.relative(ROOT, file).split(path.sep).join('/');
+    if (WHOLE_TREE_EXEMPT.includes(rel)) continue;
+    const m = readText(file).match(LITERAL_TMP_RE);
+    if (m) offenders.push(`${rel}: ${m[0]}`);
+  }
+  assert.deepEqual(offenders, [], 'migrate the file through session-tmp-resolve.js, or exempt it in WHOLE_TREE_EXEMPT with a reason');
 });
 
 // #1511: LITERAL_TMP_RE couldn't span a {placeholder} token, so a migrated

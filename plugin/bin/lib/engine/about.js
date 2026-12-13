@@ -52,6 +52,7 @@ function cardSections(text) {
   let status = null;
   for (const line of linesOf(text)) {
     const label = labelOf(line);
+    if (!label && key === 'open' && line.startsWith('Needs:')) close(); // the card's Needs: line is not part of Open:
     if (label) {
       close();
       if (label === 'STATUS:') status = line.slice(label.length).trim();
