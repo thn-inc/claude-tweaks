@@ -219,7 +219,7 @@ function leftForYouOf(body) {
 // (the maintainer needs the issue the edit is on); mentions are still neutralized.
 function editWords(s, words) {
   const kept = holds.modelWordsKeepingRefs(redactOrWithhold(s.scrub(words)).text);
-  return kept === null ? EDIT_UNSHOWN : files.collapse(kept, 200);
+  return kept === null ? EDIT_UNSHOWN : holds.cutWords(kept); // holds' cut keeps a code point and an escape whole
 }
 
 // The edits to list at this item's Accept: none unless the admitted plan was wider (the setting line as it was at admission,
@@ -437,7 +437,7 @@ function askAccept(s, cp) {
   }
   const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
   if (!labelled.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be put on: ${labelled.detail}`, ASK);
-  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, askedEdits: facts.edits },
+  mv(s, { question: { id, kind: 'accept', offers: [...facts.offers], where: { station: ASK.station, step: ASK.step } }, asked: n, branchVisits: checkpoint.BRANCH_VISITS_ZERO, branchVisit: null, askedEdits: mine ? leftForYouOf(mine.body) : facts.edits },
     about.withAbout({ kind: 'held', ...ASK, reason: 'accept', behindVisits: checkpoint.branchVisitsOf(cp).behind, text: cutAtLine(asked, HELD_EVENT_MAX), question: facts.block, ...(notice ? { notice } : {}) },
       about.aboutOf(s, { notes: facts.noteTexts })));
   sayColumns(s, `${'accept'.padEnd(21)}asked on https://${s.github.host}/${s.slug}/issues/${s.number}`);

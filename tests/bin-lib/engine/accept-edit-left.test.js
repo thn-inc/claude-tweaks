@@ -8,7 +8,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
 const { cardText } = require('./engine-world');
-const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds } = require('./accept-fixture');
+const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp } = require('./accept-fixture');
 
 const EXPLAIN = '  No done-when line depends on it. After accept this issue stays open, labelled `edit-left`, until you close it.';
 
@@ -83,4 +83,28 @@ test('the edit\'s words pass the model-words path: a path of the engine folder s
   const line = questions(w)[0].body.split('\n').find((l) => l.startsWith('Left for you'));
   assert.ok(line.includes('engine folder'), line); // the scrubber's <engine folder>, its < escaped as every < of a model's text
   assert.ok(!line.includes(w.dir), line);
+});
+
+test('a long edit is cut whole: an escape or an astral character at the 200 boundary is never split', async (t) => {
+  const escape = await toAcceptWithEdit(t, { words: `${'a'.repeat(198)}<b>` });
+  await run(escape.w);
+  const [shown] = escape.w.cp().askedEdits;
+  assert.ok(!/&[#\w]*$/.test(shown), shown); // no half of the &lt; escape
+  const astral = await toAcceptWithEdit(t, { words: `${'a'.repeat(199)}\u{1F600}b` });
+  await run(astral.w);
+  const [words] = astral.w.cp().askedEdits;
+  assert.ok(words.isWellFormed(), 'no lone surrogate');
+  assert.ok(words.endsWith('\u{1F600}'), words.slice(-4));
+});
+
+test('a resume that finds its question posted records the edits that question shows, not a fresh read', async (t) => {
+  const { w } = await toAcceptWithEdit(t);
+  await run(w);
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
+  // a kill after the post, before the move: the checkpoint is as before the question, and the card has changed since
+  writeCp(w, { question: null, asked: 0, askedEdits: null });
+  checkpoint.writeCard(w.itemDir, needsCard('close #99 as done'));
+  await run(w);
+  assert.strictEqual(questions(w).length, 1, 'the posted question is found, not posted again');
+  assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
 });
