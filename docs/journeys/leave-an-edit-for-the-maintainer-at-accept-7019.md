@@ -3,6 +3,8 @@ files:
   - plugin/bin/lib/engine/accept.js
   - plugin/bin/lib/engine/answers.js
   - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/admin-labels.js
+  - plugin/bin/lib/engine/holds.js
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/checkpoint.js
   - plugin/bin/lib/engine/files.js
