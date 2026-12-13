@@ -5,6 +5,7 @@ files:
   - plugin/bin/lib/engine/resume.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/order.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/allowance.js
   - plugin/bin/lib/engine/item-state.js
@@ -52,6 +53,7 @@ files:
 - **Should understand:**
   - The project card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
   - The reasons come from one function, the door (`plugin/bin/lib/engine/door.js`), read in the order listed above: the first that matches decides. A foreign claim comes first, then an issue that is closed, not `ready` or not granted, then an open blocker. An item with two reasons is refused with the earlier one. A blocked item that is also set aside or a part of an order is refused `blocked`. Behind the `engine-takes-wider` setting line a blocker holds the item until it is merged, not just closed: the wait reads `{owner/name}#N waits for {refs}: a blocking issue is not merged` (`part-not-merged`), a part of an order goes on to its size instead of being refused `part-of-an-order` (only the parent of an order is), and size (`not-small`) is read after the screen path and conventions.
+  - A part of an order that goes on to be built gets its order as material: the parent's title and body follow the part's own body under the heading `### The order this part belongs to`, cut to 4,000 characters (`plugin/engine/process.json`, `build.implement`) with a first line `[order: the last {n} characters are cut; the first 4000 follow]` when it is longer, and counted in the visit's size.
   - `failing-base` reads `{owner/name}#N carries the engine's failing-base marker: it is the session lane's whatever its size`. It is given to an issue whose body holds the engine's `<!-- engine-base-failed … -->` line as a whole line, whatever its size label.
   - `not-granted` reads `{owner/name}#N has no auto:build grant from an account with admin rights`: `auto:build` counts only as the last change an admin made to it, on or off, so a label a non-admin, a bot or a deleted account put on is refused, and a non-admin's take-off of an admin's grant is not (#6812).
 - **Red flags:** a second `refused` event for the same item and reason; a claim on a refused item; an item admitted on an `auto:build` only a non-admin put on.
@@ -105,3 +107,4 @@ files:
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says `not-granted` means no `auto:build` counted on by an admin's last change. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
 - Updated during the build of #7012 (run `2026-12-12T140838-spec-7012`): step 2 lists the reasons in the door's reading order, adds `failing-base`, and says the earlier reason decides for an item with two.
 - Updated during the build of #7005 (run `2026-12-12T145615-spec-7005`): step 3 says the Build worker's brief opens with the limits of its working copy — the Bash rule, the test command's form, and that the whole suite is not the worker's to prove.
+- Updated during the build of #7026 (run `2026-12-12T194620-spec-7026`): step 2 adds `part-not-merged`, says a part of an order goes on to its size behind the `engine-takes-wider` setting line, and says a built part gets its order's body as material. `files:` adds `plugin/bin/lib/engine/order.js`.
