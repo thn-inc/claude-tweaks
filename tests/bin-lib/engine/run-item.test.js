@@ -575,7 +575,10 @@ test('a trip back keeps the edits and takes a new start tree and start card; the
 // #7016: a changed test's own sandbox refusal goes back to Build with the table's note, with no base comparison
 const PS_OUT = (at) => ['✔ fine (1ms)', ...(at ? [`  test at ${at}:3:1`] : []), '✖ uses ps (2ms)', '    Error: ps: operation not permitted', '  more'].join('\n') + '\n';
 const addTest = (file) => ({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, file), "// a test\n"); }, card: cardText('done') });
-const psNote = () => require(path.join(LIB, 'engine', 'limits')).refusalsOf(require(path.join(LIB, 'engine', 'limits')).loadLimits()).find((r) => r.name === 'ps').note;
+const psNote = () => {
+  const limits = require(path.join(LIB, 'engine', 'limits'));
+  return limits.refusalsOf(limits.loadLimits()).find((r) => r.name === 'ps').note;
+};
 
 test('a changed test\'s sandbox refusal sends the item back with the engine\'s note', async (t) => {
   const w = world(t);
@@ -2450,7 +2453,6 @@ test('the review read\'s no-valid-card hold still carries the saved card, though
 test('#7016: the Build launch carries the Needs fragment only when the admitted plan says wider', async (t) => {
   const first = readText(path.join(shapes.BRIEFS_DIR, 'needs.md')).split('\n').find((l) => l.startsWith('- Needs: other'));
   assert.ok(first);
-  const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
   const inputWith = async (wider) => {
     const w = world(t);
     w.queue.push(edit('first'));

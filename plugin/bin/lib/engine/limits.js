@@ -24,12 +24,11 @@ function parseNeeds(line) {
   let doneWhen = null;
   if (need === NEED_GITHUB) {
     const at = words.lastIndexOf(DONE_WHEN);
-    const before = at === -1 ? '' : words.slice(0, at);
     if (at === -1) return { ok: false, error: 'Needs: github ends with "; done-when: yes" or "; done-when: no".' };
     const value = words.slice(at + DONE_WHEN.length);
     if (value !== 'yes' && value !== 'no') return { ok: false, error: 'Needs: github done-when is yes or no, not "' + value + '".' };
     doneWhen = value === 'yes';
-    words = before.trim();
+    words = words.slice(0, at).trim();
   }
   if (words === '') return { ok: false, error: 'Needs: ' + need + ' says what it needs in words.' };
   return { ok: true, need, words, doneWhen };

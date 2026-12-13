@@ -271,7 +271,8 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
     if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a Build launch');
     if (onDisk.startCard === undefined) return setup('the checkpoint has no startCard; the card a try starts from is written with its startTree');
     const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    const needs = ctx.wider !== true ? undefined : ctx.needsBrief !== undefined ? ctx.needsBrief : fs.readFileSync(path.join(BRIEFS_DIR, 'needs.md'), 'utf8');
+    let needs;
+    if (ctx.wider === true) needs = ctx.needsBrief !== undefined ? ctx.needsBrief : fs.readFileSync(path.join(BRIEFS_DIR, 'needs.md'), 'utf8');
     const { text } = buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard, needs });
     starts = (onDisk.starts || 0) + 1;
     written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);

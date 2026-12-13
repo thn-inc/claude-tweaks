@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const shapes = require('../../../plugin/bin/lib/engine/shapes');
@@ -67,7 +68,7 @@ test('validateLimits names the word', () => {
 });
 
 test('loadLimits throws with the errors joined when the file is invalid', () => {
-  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'limits-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limits-'));
   try {
     const file = path.join(dir, 'limits.json');
     fs.writeFileSync(file, JSON.stringify({ v: 1, lines: [] }));

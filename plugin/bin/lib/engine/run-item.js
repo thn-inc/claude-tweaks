@@ -718,7 +718,6 @@ async function testPhase(s, cp) {
         changed: workspace.changedFiles({ exec: s.exec, github: s.github, workDir: testCtx.workDir, base: cp.base, tree }),
       });
     } catch (err) {
-      refusal = null;
       s.say(`${stepColumn(AFFECTED)}the sandbox-refusal check was skipped: ${messageOf(err)}`);
     }
     if (refusal) {
