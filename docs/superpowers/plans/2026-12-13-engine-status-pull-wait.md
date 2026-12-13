@@ -30,11 +30,20 @@ Scope keywords: not with the engine, givenBackLines, readGivenBackComment, gathe
 
 ## Review Focus
 
-1. **Real claims volume:** `claims-registry` held 216 commits (108 claim messages) in the 7 days before 2026-12-13. Reading every claim on each `engine status` would cost about 108 calls, so status asks for the newest session claim only (`limit: 1`) and stops reading at the first one (Task 2 test "stops reading at the limit"). Commit order is claimedAt order, because a claim is committed right after its claimedAt is minted.
+1. **Real claims volume:** `claims-registry` held 216 commits (108 claim messages) in the 7 days before 2026-12-13. The spec's Technical Approach picks "the newest session claim by `claimedAt`" and its Gotchas price the read at "one paginated commits list plus one read per claim written in the 7 days", so status reads every claim in the window and picks the newest `claimedAt` (plan review, cross-task row: commit order and `claimedAt` order can disagree under clock skew or a retried commit; Task 3 test "the newest claimedAt wins over commit order"). The claims are read only for a repository where at least one item waits.
 2. **Engine claims interleaved with session claims:** the newest commits may be the engine's own claims (`Claim #N for <engine run id>`). They are read, classified as the engine's by run id, and skipped. Test: Task 2 "an engine claim is not a session claim".
 3. **Release and tombstone commits** (`Release claim on issue #N`, `Release #N for …`, `Release claim issue-N.json — …`) are never read. Test: Task 2 "release commits are not read".
 4. **An engine whose own release is not X.Y.Z** (a dev build) must not throw out of `compareVersions`. Test: Task 3 "AC2.1 variant: an engine release that is not X.Y.Z compares nothing".
-5. **A claims read failure with items waiting** must not hide the items: the summary line keeps the count and the oldest, the full block prints `(could not be read: …)`, and the exit code is 1. Test: Task 4 "AC9.1".
+5. **A claims read failure with items waiting:** the summary line keeps the count and the oldest and ends `· the last session claim here could not be read`; the full block keeps its heading and every line under it becomes `  (could not be read: …)`; the exit code is 1. Test: Task 4 "AC9.1".
+
+## Plan review decisions
+
+The plan review (Common Step 1.6) asked two needs-human questions. The orchestrating session of order #6997 answered them for hub item 1496; the answers are final:
+
+1. **Reading A (AC9):** when `engine status` cannot read the claims, every line under the pull block's heading becomes `  (could not be read: {reason})`, as it does when the issues cannot be read. Not taken: keeping the count and oldest line and replacing only the claim and closing lines.
+2. **Reading A (AC8/AC9):** when the claims cannot be read, the "not with the engine" summary line keeps the count and the oldest and ends `· the last session claim here could not be read`. Not taken: the whole summary line becoming `(could not be read: {reason})`.
+
+The same review's other rows are applied below: the last session claim is the newest by `claimedAt` over every claim read (Technical Approach), a claim whose `claimedAt` does not parse is not ranked, Task 3 carries `Review risk: high`, and `givenBackAt` feeds "since" only for a `given-back` item (AC7).
 
 ---
 
@@ -70,7 +79,7 @@ Scope keywords: not with the engine, givenBackLines, readGivenBackComment, gathe
 
 **Interfaces:**
 - Consumes: `claim.ENGINE_RUN_ID`, `claim.GithubError`, `claim.checkSlug` (`./claim`); `CLAIMS_BRANCH`, `claimFilePath`, `claimRelease` (`../issues/claims`); `pulls.must`, `pulls.json` (`./pulls`, both exported).
-- Produces: `sessionClaims(github, slug, { since, limit = Infinity })` → `[{ issue: number, runId: string | null, claimedAt: string | null, release: string | null, commit: string }]`, newest commit first, session claims only. `since` is an ISO string. Reading stops once `limit` session claims are in hand. Throws `GithubError` on a failed list or claim read. Also export `CLAIM_MESSAGE = /^Claim (?:issue )?#(\d+)\b/`.
+- Produces: `sessionClaims(github, slug, { since })` → `[{ issue: number, runId: string | null, claimedAt: string | null, release: string | null, commit: string }]`, newest commit first, session claims only, every claim commit in the window read. `since` is an ISO string. Throws `GithubError` on a failed list or claim read. Also export `CLAIM_MESSAGE = /^Claim (?:issue )?#(\d+)\b/`.
 
 Reads (both run once against thn-inc/claude-tweaks on 2026-12-13, read-only. The list returned 216 lines of `{"date":…,"message":"Claim issue #7018","sha":"615c20de…"}`. The claim read returned `{"content":"{\n  \"runId\": \"2026-12-13T183436-spec-7018\", …, \"release\": \"6.197.0\"\n}","sha":"544148c8…"}`):
 1. List: `pulls.must(github, what, [`repos/${slug}/commits?sha=${CLAIMS_BRANCH}&since=${encodeURIComponent(since)}&per_page=100`, '--paginate', '-q', '.[] | {sha: .sha, message: .commit.message, date: .commit.committer.date}'], 'read the claims branch')`. Its lines go through the same one-JSON-per-line split `pulls.js` uses.
@@ -83,18 +92,18 @@ Engine-world (the default behaviour of every other test stays the same): on each
   - `'release commits are not read'`: commits `Release claim on issue #1`, `Release #2 for 2026-12-01T100000-engine-2` and `Release claim issue-3.json — issue-closed`, plus one `Claim issue #4` → 2 calls, and a result of `[#4]`.
   - `'an engine claim is not a session claim; a blob with no runId or any other runId is'`: `runId: '2026-12-01T100000-engine-9'` is excluded. A `runId: '2026-12-01T100000-spec-8'` and a blob without `runId` are included.
   - `'a blob that does not parse and a tombstone are skipped'`.
-  - `'stops reading at the limit'`: 3 session claims with `limit: 1` → 2 calls, 1 entry (the newest).
   - `'the release is read with claimRelease: X.Y.Z or null'`: `release: '6.199.0'` → `'6.199.0'`. `release: 'dev'` and an absent release → `null`.
   - `'a failed list or claim read throws GithubError'`: `{ failure: null, status: 502 }` on the list, and separately on a claim read.
   - `'the list asks for the branch and the window'`: calls[0][0][0] contains `sha=claims-registry` and `since=` + `encodeURIComponent(since)`.
 - [ ] **Step 2: Run them and see them fail.** Run: `node --test tests/bin-lib/engine/claim-history.test.js`. Expected: FAIL (module not found).
-- [ ] **Step 3: Implement** `claim-history.js`, with a header comment naming the reads and the cost (one list, plus one read per claim commit until `limit`), and add the engine-world changes.
+- [ ] **Step 3: Implement** `claim-history.js`, with a header comment naming the reads and the cost (one list, plus one read per claim commit in the window), and add the engine-world changes.
 - [ ] **Step 4: Run them and see them pass,** plus the call-name scan and the identity proof's fake-world test. Run: `node --test tests/bin-lib/engine/claim-history.test.js tests/bin-lib/engine/call-permissions.test.js tests/engine-identity-proof.test.js tests/bin-lib/engine/claim.test.js`. Expected: PASS, 0 failures.
 - [ ] **Step 5: Commit**: "Read session claims from the claims branch's history — #7028".
 
 ### Task 3: What waits for a pull, and its lines
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/pull-wait.js`
@@ -107,7 +116,7 @@ Engine-world (the default behaviour of every other test stays the same): on each
   - `sinceOf({ events, grantedAt, givenBackAt })` → ISO string | null. The latest of: the newest `labeled` event of `LABELS.READY` in `events` (any actor), `grantedAt`, and `givenBackAt`. Null and unparseable values are ignored.
   - `oldestOf(items)` → the item with the smallest `since`. Of two with the same since, the lower `number` wins. An item with `since === null` sorts after every dated one. Items are `{ number, reason, givenBack?, since }`, `doorRows`' item shape plus `since`.
   - `reasonText(item)` → `'given back at Plan'` / `'given back at Build'` when `reason === 'given-back'` and `readGivenBack(item.givenBack)` reads (its `.station`), `'given back'` when it does not read, and otherwise `door.REASON_WORDS[item.reason]`.
-  - `lastSessionClaim(github, slug, { now })` → `{ issue, claimedAt, release } | null`, from `sessionClaims(github, slug, { since: <now − 7 days, ISO>, limit: 1 })[0]`. It throws what `sessionClaims` throws.
+  - `lastSessionClaim(github, slug, { now })` → `{ issue, claimedAt, release } | null`: of `sessionClaims(github, slug, { since: <now − 7 days, ISO> })`, the claim with the newest `claimedAt` (spec Technical Approach). A claim whose `claimedAt` does not parse as a date (not a string, or `Date.parse` gives NaN) is not ranked; of two with the same `claimedAt`, the newer commit (earlier in the list) wins. Null when no claim is ranked. It throws what `sessionClaims` throws.
   - `blockLines({ repo, items, last, engineRelease, now })` → string[], the full block. `last` is `lastSessionClaim`'s value, or `{ error }` when it could not be read.
   - `summaryLine({ items, last, now })` → one string, the line for the "not with the engine" block.
   - `LEAD = "  waits for the session lane's next pull".padEnd(45)`, `HEADING = "waits for the session lane's next pull"`.
@@ -117,7 +126,7 @@ Exact text (from the spec's ACs; `{age}` is `ageText(now − since)`, `{cage}` i
 - Otherwise: line 1 `${HEADING} · ${repo}`, then line 2 `  {n} item(s) · the oldest: #{N}, {reasonText}, {age} ago`. The word is "item" for 1 and "items" otherwise. When the oldest has `since === null`, `, {age} ago` is left out.
 - Line 3 and the end:
   - `last === null`: `  no session has claimed an item here in the last 7 days`, then `  The engine starts no session: a pull is yours to start, or your routine's.`
-  - `last.error`: lines 3 and onward are replaced by `  (could not be read: {error})` alone.
+  - `last.error`: every line under the heading, line 2 included, becomes the one line `  (could not be read: {error})`, so the block is `[`${HEADING} · ${repo}`, `  (could not be read: ${error})`]` (plan review decision 1, AC9).
   - Older (engine release X.Y.Z and `isOlderRelease(last.release, engineRelease)`): `  the session lane last claimed an item here {cage} ago: #{issue}, from {plugin X | no recorded release}, older than this engine's {engineRelease}`, then `  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.`
   - Not older, or an engine release that is not X.Y.Z: `  the session lane last claimed an item here {cage} ago: #{issue}, from {plugin X | no recorded release}`, then `  The engine starts no session: a pull is yours to start, or your routine's.`
 - Summary: `${LEAD}none`; `${LEAD}{n} · the oldest #{N}, {age} · the last session claim here {cage} ago`; `… · no session claim here in the last 7 days`; and with `last.error`, `… · the last session claim here could not be read`. It never names a release.
@@ -133,7 +142,9 @@ Exact text (from the spec's ACs; `{age}` is `ageText(now − since)`, `{cage}` i
   - `'AC8.1: the summary with no item reads none'`, `'AC8.2: items and no claim end "· no session claim here in the last 7 days"'`, `'AC8.3: the summary never names a release'` (an older claim's summary has no `6.199.0` and no `plugin`).
   - `'AC7.1: since is the latest of the ready put-on, the grant and the give-back comment'`: three cases, each making a different source the latest. The ready `unlabeled` events and other labels are ignored.
   - `'the oldest: a tie on since goes to the lower issue number'`, and `'an item whose given-back comment no longer reads is "given back"'`.
-  - `'lastSessionClaim asks for one claim in the last 7 days'`: a fake `github` returns 2 session claim commits. The result is the newest, the call count is 2, and the list URL's `since` is `now − 7 days`.
+  - `'the newest claimedAt wins over commit order'`: a fake `github` returns 3 session claim commits whose newest commit carries the oldest `claimedAt`, and a fourth whose `claimedAt` is `'not a date'`. The result is the claim with the newest parseable `claimedAt`, the call count is 5 (one list, four claims), and the list URL's `since` is `now − 7 days`. With only the undated claim, the result is `null`.
+  - `'AC9 (plan review decision 1): a claims read failure leaves the heading and one could-not-be-read line'`: `blockLines` with items and `last = { error: 'gh: Server Error (HTTP 502)' }` deep-equals `['waits for the session lane\'s next pull · thn-inc/claude-tweaks', '  (could not be read: gh: Server Error (HTTP 502))']`.
+  - `'AC9 (plan review decision 2): the summary with a claims failure keeps the count and the oldest'`: `summaryLine` ends `· the last session claim here could not be read` and still carries `3 · the oldest #5302, 26 h`.
 - [ ] **Step 2: Run and see them fail.** Run: `node --test tests/bin-lib/engine/pull-wait.test.js`. Expected: FAIL (module not found).
 - [ ] **Step 3: Implement `pull-wait.js`** (the functions above, and a header comment). Add the roster row.
 - [ ] **Step 4: Run and see them pass.** Run: `node --test tests/bin-lib/engine/pull-wait.test.js tests/ready-gate-callers-conformance.test.js`. Expected: PASS, 0 failures.
@@ -153,7 +164,7 @@ Exact text (from the spec's ACs; `{age}` is `ageText(now − since)`, `{cage}` i
 - Produces: `doorRows` items `{ number, reason, givenBack, since }`.
 
 Wiring:
-1. In `doorRows`, a session item adds `since: sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt: got.facts.givenBack ? got.facts.givenBack.at : null })`.
+1. In `doorRows`, a session item adds `since: sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt: v.reason === 'given-back' && got.facts.givenBack ? got.facts.givenBack.at : null })` (AC7: the comment's time counts "for a given-back item" only).
 2. In `statusLines`, for each door block with no `error` and with `items.length > 0`, read `last` with `lastSessionClaim(github, b.repo, { now })` and catch a `READ_FAULTS` error as `{ error: collapse(err.message, 200) }`, setting `code = 1`. With no items, read no claims and use `last = null`.
 3. The "not with the engine" block becomes `[...doorCountLines, ...givenBackLines, summaryLine(...), ...(more ? [MORE_LINE] : [])]`. Then push `''` and `blockLines({ repo, items, last, engineRelease: version(), now })`. For a block whose `doorRows` read failed, the "not with the engine" block is unchanged (no summary line), and the pull block is `[`${HEADING} · ${repo}`, `  (could not be read: ${b.error})`]` (its code is already 1).
 
@@ -161,7 +172,7 @@ Wiring:
   - `'AC1.1 (status): engine status prints the pull block after the not-with-the-engine block'`: one given-back item and one screen-path item, and a session claim 31 h old from `6.0.0` → the block after the blank line deep-equals `pullWait.blockLines(...)`'s storyboard form with `VERSION` as the engine's release, and `code === 0`.
   - `'AC6.1 (status): the not-with-the-engine block ends with the summary line'`.
   - `'AC5.1 (status): no item: the block is one line, and no claim is read'` (no `commits?` call among the recorded calls).
-  - `'AC9.1: a claims read that fails prints (could not be read: …) in place of the block\'s lines and exits 1'` (`w.claimCommitsDown = true`). `'AC9.2: nothing is waited for'`: the same call returns synchronously and leaves the engine folder byte-identical (`snapshot` before and after).
+  - `'AC9.1: a claims read that fails prints (could not be read: …) in place of the block\'s lines and exits 1'` (`w.claimCommitsDown = true`): the pull block is its heading plus the one could-not-be-read line, and the summary line ends `· the last session claim here could not be read`. `'AC9.2: nothing is waited for'`: the same call returns synchronously and leaves the engine folder byte-identical (`snapshot` before and after).
   - `'AC9.1: an issues read that fails prints the pull block\'s could-not-be-read line and exits 1'`.
   - `'AC7.1 (status): an item\'s age is its latest of the ready put-on, the grant and the given-back comment'`: one item whose `ready` labeled event is newer than its grant.
 - [ ] **Step 2: Run and see them fail.** Run: `node --test tests/bin-lib/engine/status.test.js`. Expected: FAIL in the new tests.
