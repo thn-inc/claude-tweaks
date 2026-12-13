@@ -196,7 +196,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: more, unread };
   for (const i of asked) {
     const s = states.get(i.number);
-    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (held(i)) quiet.push(i.number); continue; }
+    if (SIX.some((l) => s.get(l) === null)) { if (!unread.includes(i.number)) { unread.push(i.number); if (held(i)) quiet.push(i.number); } continue; }
     const entry = entryOf(i, s);
     if (s.get(LABELS.SET_ASIDE).on) {
       const cp = held(i);
@@ -204,7 +204,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
       continue;
     }
     if (claimed(i)) continue;
-    if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { facts.waiting.push(entry); continue; }
+    if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { if (!unread.includes(i.number)) facts.waiting.push(entry); continue; } // a door-unread single is unread, not waiting
     if (taken !== null && !takenSet.has(i)) continue; // behind the line only what the door took is a candidate
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });

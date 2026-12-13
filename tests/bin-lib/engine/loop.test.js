@@ -332,10 +332,10 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
 const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
 const WHO = () => ({ host: 'machine-a', machine: 'machine-id-a', now: () => new Date('2026-12-02T10:00:00Z') });
 const PART = (n, extra = {}) => iss(n, SHAPED, { parent: 40, ...extra });
-const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [], sizes = {}, card = CARD }) => {
+const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [], sizes = {}, card = CARD, failHistoryCalls = [] }) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);
-  const f = fakeGithub({ cards: { [A]: card }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue, sizes });
+  const f = fakeGithub({ cards: { [A]: card }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue, sizes, failHistoryCalls });
   return { A, dir, f, list: (extra = {}) => loop.listCandidates({ github: f.github, dir, doorWho: WHO, ...extra }) };
 };
 const BLOCKED = 'Blocked by #5\n';
@@ -547,6 +547,17 @@ test('#7015: a single whose door read fails is unread and the pass goes on', (t)
   const r = w.list({ doorWho: metWho });
   assert.deepStrictEqual(r.items.map((i) => i.number), [2]);
   assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [1]);
+});
+
+test('#7015: a low single unread by the door and by its grant state is named once; an ungranted one unread by the door is not waiting', (t) => {
+  const both = wideWorld(t, { issues: [iss(1, SHAPED)], failIssue: [1], failHistoryCalls: [1] });
+  const r1 = both.list({ doorWho: metWho });
+  assert.deepStrictEqual(r1.lines.get(both.A).facts.unread, [1], 'a grant read that also fails does not add it twice');
+  const ungranted = wideWorld(t, { issues: [iss(1, ['ready', 'size:low'])], failIssue: [1] });
+  const r2 = ungranted.list({ doorWho: metWho });
+  const facts = r2.lines.get(ungranted.A).facts;
+  assert.deepStrictEqual([facts.unread, facts.waiting], [[1], []], 'unread, not also waiting');
+  assert.strictEqual(r2.unread.get(ungranted.A), `${ungranted.A}: could not read who granted #1; it is not taken this pass`);
 });
 
 test('#7015: a policy file that cannot be read leaves the size:low singles on the grant-state path, as today', (t) => {
