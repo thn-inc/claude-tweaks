@@ -949,8 +949,8 @@ async function resumePrelude(s) {
 
 // ---- the loop ----
 
-// The answer words carried out at Accept while a base fails (#7000): the pending question's own read; a window, a take-out and a question not yet asked wait
-const acceptOnly = (cp) => (merge.phaseOfMerge(cp) === 'accept' && cp.question && !cp.takeOut && !cp.verdict ? ['accept', 'stop'] : null);
+// The answer words carried out at Accept while a base fails (#7000): the pending question's own read (Accept offers accept, change and take-out; only accept is read); a window, a take-out and a question not yet asked wait
+const acceptOnly = (cp) => (merge.phaseOfMerge(cp) === 'accept' && cp.question && !cp.takeOut && !cp.verdict ? ['accept'] : null);
 
 async function drive(s) {
   for (;;) {
@@ -961,7 +961,7 @@ async function drive(s) {
     // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
-    // a failing base (#7000): no step, no comment and no event; only a stop on a held item, and an accept or a stop at Accept, are carried out
+    // a failing base (#7000): no step, no comment and no event; only a stop on a held item, and an accept at Accept, are carried out (a stop at Accept stays unread)
     let failing = null;
     try { failing = baseState.failingOf(s.dir, s.slug, { say: s.say }); } catch (err) {
       // a state that cannot be read blocks no item: the read error is said once, and a printer that fails on it is not a fault of the item

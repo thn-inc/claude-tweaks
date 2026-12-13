@@ -446,10 +446,12 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), loginRetries
       // Its line was said once: a held item (picked or one the item folders hand the turn), or a picked or named item's wait,
       // stays quiet on later cycles, until it ends any other way.
       const login = result.login !== undefined;
-      if (login || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
+      // a wait on the repository's failing base (#7000) is no fault of the item: no cooldown and no strike, so the cycle after the base passes moves it on
+      const baseWait = result.end === 'waiting' && result.cause === 'base-failed';
+      if (login || baseWait || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
       if (!login) { loginRetries.delete(key); cooldown.delete(key); } // any other end, named or not: no count and no login cooldown left (a refusal or fault re-cools below)
-      const retried = (retryCredential && result.cause === 'credential') || login;
+      const retried = (retryCredential && result.cause === 'credential') || login || baseWait;
       if (picked.has(key)) {
         if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
         else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again

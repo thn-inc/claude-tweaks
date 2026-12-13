@@ -584,6 +584,9 @@ function baseCopyAt({ exec = defaultRun, github, slug, baseDir, baseRef, commit 
     return { workDir, tree };
   };
   if (!isIntact(workDir, exec, github)) { clone(); return settle(); }
+  // two slugs can share one folder (a-b/c and a/b-c): a copy of the other repository is taken away and cloned again, once
+  const origin = gitIn(workDir, exec, github).call(['config', '--get', 'remote.origin.url']);
+  if (origin.code !== 0 || origin.stdout.trim() !== `https://${github.host}/${slug}.git`) { takeAway(workDir); clone(); return settle(); }
   try {
     fetchBase({ exec, github, workDir, baseRef });
     return settle();

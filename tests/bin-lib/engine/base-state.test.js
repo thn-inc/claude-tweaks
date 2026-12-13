@@ -518,6 +518,21 @@ test('enterFailing sets mainHead to main\'s head read then; a failed read stores
   assert.strictEqual(v.said.filter((l) => l === SLUG + ': main\'s head could not be read; the base is tried again every hour').length, 1);
 });
 
+test('enterFailing on the same verdict never moves the base or mainHead back past the head already stamped', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  const c3 = w.commit(failStatus(ls));
+  w.head.value = c3;
+  await w.enter(c3, 'tests', ls);
+  assert.deepStrictEqual(await w.enter(c2, 'tests', ls), { started: false }); // an item whose base lags main
+  assert.deepStrictEqual([w.failing().base, w.failing().mainHead], [c3, c3]);
+  const c4 = w.commit(failStatus(ls));
+  w.head.value = c4;
+  await w.enter(c4, 'tests', ls); // an item at main's head moves it on
+  assert.deepStrictEqual([w.failing().base, w.failing().mainHead], [c4, c4]);
+});
+
 test('a retry failing other tests ends the open wait and writes a new one', async (t) => {
   const w = world(t);
   const ls = lines(2);
@@ -538,7 +553,7 @@ test('a retry failing other tests ends the open wait and writes a new one', asyn
   w.events().forEach(valid);
 });
 
-test('a retry whose base cannot be run only moves triedAt and says so once', async (t) => {
+test('a retry whose base cannot be run moves triedAt and mainHead to the head tried and says so once', async (t) => {
   const w = world(t);
   const ls = lines(2);
   const c2 = w.commit(failStatus(ls));
@@ -550,7 +565,8 @@ test('a retry whose base cannot be run only moves triedAt and says so once', asy
   w.clock.now += 61 * MIN;
   assert.strictEqual(await w.retry(), 'unrunnable');
   const f = w.failing();
-  assert.deepStrictEqual([f.base, f.mainHead, f.triedAt], [c2, c2, isoAt(w.clock.now)]);
+  assert.deepStrictEqual([f.base, f.mainHead, f.triedAt], [c2, '1'.repeat(40), isoAt(w.clock.now)]);
+  assert.strictEqual(await w.retry(), 'idle', 'the head tried is stamped: the next try is the hour\'s, not the next cycle\'s');
   assert.strictEqual(w.said.filter((l) => l.startsWith(SLUG + ': the base 1111111 could not be run')).length, 1);
   assert.strictEqual(w.events().length, 1);
 });

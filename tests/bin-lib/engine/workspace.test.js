@@ -1759,6 +1759,34 @@ test('baseCopyAt: a baseDir not under bases/ is refused, and an items/ folder is
   }
 });
 
+test('baseCopyAt: two slugs that share one folder never share a copy: the other repository copy is cloned again', (t) => {
+  const w = world(t);
+  const first = w.base();
+  const urlOf = (s) => `https://${HOST}/${s}.git`;
+  const exec = (f, a, o) => (f === 'git' ? w.exec(f, ['-c', `url.${w.bare}.insteadOf=${urlOf('a-b/c')}`, '-c', `url.${w.bare}.insteadOf=${urlOf('a/b-c')}`, ...a], o) : w.exec(f, a, o));
+  const dir = path.join(w.root, 'engine', 'bases', 'a-b-c');
+  const at = (slug) => ws.baseCopyAt({ exec, github: w.github, slug, baseDir: dir, baseRef: 'trunk', commit: first });
+  const clones = () => w.calls.filter((c) => sub(c) === 'clone').length;
+  const r1 = at('a-b/c');
+  assert.strictEqual(w.sh(r1.workDir, 'config', 'remote.origin.url'), urlOf('a-b/c'));
+  const n = clones();
+  at('a-b/c');
+  assert.strictEqual(clones(), n, 'the same repository reuses its copy');
+  const r2 = at('a/b-c');
+  assert.strictEqual(clones(), n + 1, 'the other repository clones again');
+  assert.strictEqual(w.sh(r2.workDir, 'config', 'remote.origin.url'), urlOf('a/b-c'));
+});
+
+test('baseCopyAt: a slug with a . or .. segment is refused before anything is cloned', (t) => {
+  const w = world(t);
+  const c = w.base();
+  for (const [slug, folder] of [['./x', '.-x'], ['a/..', 'a-..'], ['../x', '..-x']]) {
+    const dir = path.join(w.root, 'engine', 'bases', folder);
+    assert.throws(() => baseAt(w, c, { slug, baseDir: dir }), (e) => e instanceof ws.WorkspaceError && e.code === 'bad-argument', slug);
+  }
+  assert.strictEqual(w.calls.filter((x) => sub(x) === 'clone').length, 0);
+});
+
 test('baseCopyAt: a baseDir named for another repository is refused', (t) => {
   const w = world(t);
   const other = path.join(w.root, 'engine', 'bases', 'acme-gadgets');

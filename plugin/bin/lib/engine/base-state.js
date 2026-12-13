@@ -326,7 +326,8 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
   const mainHead = await mainHeadOf(ctx, repo, base, say);
   const existing = failingOf(ctx.dir, repo, { say });
   if (existing && sameVerdict(existing, failure, tests)) {
-    recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
+    // the item's base can lag main's head the loop already stamped: only a base that is main's head moves the stamp
+    if (base === mainHead) recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
     return { started: false };
   }
   const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
@@ -390,7 +391,7 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   if (r.outcome === 'interrupted') return 'interrupted';
   const now = isoOf(ctx);
   if (r.outcome === 'unrunnable') {
-    recordFailing(ctx.dir, repo, { ...failing, triedAt: now }, { say });
+    recordFailing(ctx.dir, repo, { ...failing, mainHead: commit, triedAt: now }, { say }); // the head tried is the one stamped, so the next try is the hour's, not the next cycle's
     onceOf(ctx, say)(`${ctx.dir}:${repo}:${commit}:main`, unrunnableLine(repo, commit, r.detail));
     return 'unrunnable';
   }

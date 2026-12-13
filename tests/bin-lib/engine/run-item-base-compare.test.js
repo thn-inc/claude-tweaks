@@ -500,7 +500,7 @@ test('a wait whose suffix names two long engine folder paths keeps the sentence 
     const lines = [];
     const s = makeState({ ctx: { ...wide.ctx(), dir }, deps: { print: (l) => lines.push(l) }, signal: undefined });
     const text = "the base abc1234 fails on this machine too, so the failure is the setup's, not the item's; no trip was counted";
-    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; remove that entry to test the base again · failing: not ok 1 - first; ✖ second`;
+    const suffix = ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(dir)}; the failing lines follow · failing: not ok 1 - first; ✖ second`;
     const r = waitFor(s, 'setup', text, { where: { station: 'test', step: 'affected' }, suffix });
     assert.ok(r.text.includes('abc1234') && r.text.includes('not ok 1 - first'), `${folder}: ${r.text}`);
     assert.ok(!r.text.includes(dir) && r.text.includes(path.join('<engine folder>', 'base-tests.json')), `${folder}: ${r.text}`);

@@ -185,6 +185,7 @@ test('AC6.2: at Accept with accept:approved on by an admin and accept:pending of
   assert.strictEqual(w.comments.length, comments, 'nothing posted');
   assert.strictEqual(w.writes.length, writes, 'no write at all');
   baseState.clearFailing(w.dir, SLUG);
-  const after = await go(w);
-  assert.ok(after.end !== 'held' || after.reason !== 'accept' || w.labels.length > labels, 'once a base passes the pass reads the answers and labels as today');
+  w.queue.push(edit('after'));
+  await go(w);
+  assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'change'), `once a base passes the pass reads the answers as today: ${kinds(w).join(',')}`);
 });

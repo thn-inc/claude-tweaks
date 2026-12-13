@@ -48,7 +48,7 @@ files:
 - **Should feel:** quick. No second wait and no second base run.
 - **Should understand:**
   - `base-tests.json` is kept: the verdict is looked up by repository, base commit, command and engine version. A cached red is not trusted as it stands; it is run again fresh before a failing state starts, and while a failing state is open the engine tests main again on its own each hour instead of on each item's failure.
-  - The repository's wait ends when a test of main passes (`lastPass` is recorded), or when the repository leaves `repositories.json` (its working copy is removed with it).
+  - The repository's wait ends when a test of main passes (`lastPass` is recorded), until then the wait stays, and a repository leaving `repositories.json` removes only its working copy, not the failing state or the wait.
 - **Red flags:**
   - A cached red verdict that starts a failing state without a fresh run.
 
