@@ -72,6 +72,21 @@ function listLines(failing, scrub = identity, { lineMax = Infinity } = {}) {
   return shown;
 }
 
+// Lines as a fenced code block: shapeGate reads fenced text as quoted, so a failing line holding TODO or TBD cannot make it
+// drop the issue. The fence is longer than any backtick run in the lines, so a line holding backticks cannot close it early.
+function fenced(lines) {
+  const runs = lines.join('\n').match(/`+/g) || [];
+  const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
+  return [fence, ...lines, fence];
+}
+
+// A path as an inline code span, with a backtick run longer than any inside it.
+function codeSpan(text) {
+  const runs = text.match(/`+/g) || [];
+  const tick = '`'.repeat(Math.max(1, ...runs.map((r) => r.length + 1)));
+  return runs.length ? tick + ' ' + text + ' ' + tick : tick + text + tick;
+}
+
 // The distinct failing test files, in the order the failing lines name them (each id's leading path token).
 function keyFiles(failing) {
   if (isInstall(failing)) return [];
@@ -186,7 +201,7 @@ function renderBody(failing, { repoName, number, held, pulls, scrub }, { keyMax,
   const shownFiles = files.slice(0, keyMax);
   const keyBullets = files.length === 0
     ? ['- none named by the failing output']
-    : [...shownFiles.map((f) => '- ' + publish(f, scrub)), ...(files.length > shownFiles.length ? ['- ... ' + (files.length - shownFiles.length) + ' more'] : [])];
+    : [...shownFiles.map((f) => '- ' + codeSpan(publish(f, scrub))), ...(files.length > shownFiles.length ? ['- ... ' + (files.length - shownFiles.length) + ' more'] : [])];
   return [
     ...leadOf(failing, number),
     '',
@@ -195,7 +210,7 @@ function renderBody(failing, { repoName, number, held, pulls, scrub }, { keyMax,
     ...currentStateOf(failing, pulls),
     '',
     isInstall(failing) ? 'The install step\'s last lines:' : 'Failing, with the first line of each failure:',
-    ...listLines(failing, scrub, { lineMax }).map((l) => '  ' + l),
+    ...fenced(listLines(failing, scrub, { lineMax })),
     '',
     '### Key Files',
     '',
@@ -260,7 +275,7 @@ function commentText(kind, failing, { repoName, held = 0, scrub = identity, clai
   if (!KINDS.includes(kind)) throw new TypeError('commentText: kind must be one of ' + KINDS.join(', '));
   const sha = sha7(failing.base);
   const install = isInstall(failing);
-  const indented = () => listLines(failing, scrub).map((l) => '  ' + l);
+  const indented = () => fenced(listLines(failing, scrub));
   const lines = [];
   if (kind === 'changed' && sameSet) {
     lines.push('The engine now reads this as: ' + verdictWords(failing) + '.');

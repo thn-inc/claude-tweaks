@@ -48,10 +48,10 @@ test('the main body carries walk 4b\'s lines in order', () => {
     'that passed there, f3c2d10, still passes, so the cause is among the 4 pull requests merged between them:',
     '#6930, #6933, #6941, #6944.',
     'Failing, with the first line of each failure:',
-    '  tests/bin-lib/run-liveness.test.js › a live pid reads as live        ps: operation not permitted',
-    '  ... 1 more',
-    '- tests/bin-lib/run-liveness.test.js',
-    '- tests/bin-lib/ps-tree.test.js',
+    'tests/bin-lib/run-liveness.test.js › a live pid reads as live        ps: operation not permitted',
+    '... 1 more',
+    '- `tests/bin-lib/run-liveness.test.js`',
+    '- `tests/bin-lib/ps-tree.test.js`',
     '7 items of this repository wait for this. No question was asked.',
     'Done when: these 11 tests pass on the engine\'s machine at main. A session cannot run that machine: it works',
     'from the failures above.',
@@ -62,8 +62,8 @@ test('the main body carries walk 4b\'s lines in order', () => {
 
 test('a long failing list shows ten lines and counts the rest', () => {
   const text = body(entry('main', { tests: tests(25) }));
-  assert.ok(text.includes('\n  ... 15 more\n'));
-  assert.equal(text.split('\n').filter((l) => /^ {2}tests\//.test(l)).length, 10);
+  assert.ok(text.includes('\n... 15 more\n```\n'));
+  assert.equal(text.split('\n').filter((l) => /^not ok|^tests\//.test(l)).length, 10);
 });
 
 const FORMS = [
@@ -130,8 +130,8 @@ test('the install forms', () => {
   const text = body(main);
   assert.equal(text.split('\n')[0], 'Main changed: the install step fails.');
   assert.ok(text.includes('fails its install step on the engine\'s machine'));
-  assert.ok(text.includes('The install step\'s last lines:\n  install line 11\n'));
-  assert.ok(text.endsWith('  install line 30\n\n### Key Files\n\n- none named by the failing output\n\n7 items of this repository wait for this. No question was asked.\n\n## Deliverables\n\n- [ ] Make the install step pass on the engine\'s machine at main\n\n## Acceptance Criteria\n\nDone when: the install step passes on the engine\'s machine at main. A session cannot run that machine: it works\nfrom the failures above.\n\n## Release Note\n\nNo user-visible change: the engine\'s test setup is repaired\n\n<!-- engine-base-failed claude-tweaks a0f99e6 main -->'));
+  assert.ok(text.includes('The install step\'s last lines:\n```\ninstall line 11\n'));
+  assert.ok(text.endsWith('install line 30\n```\n\n### Key Files\n\n- none named by the failing output\n\n7 items of this repository wait for this. No question was asked.\n\n## Deliverables\n\n- [ ] Make the install step pass on the engine\'s machine at main\n\n## Acceptance Criteria\n\nDone when: the install step passes on the engine\'s machine at main. A session cannot run that machine: it works\nfrom the failures above.\n\n## Release Note\n\nNo user-visible change: the engine\'s test setup is repaired\n\n<!-- engine-base-failed claude-tweaks a0f99e6 main -->'));
   assert.ok(!text.includes('install line 10\n'));
   assert.equal(issue.listLines(main).length, 20);
   const machine = forForm(['machine', 'install']);
@@ -188,6 +188,33 @@ test('the body scrubs paths and redacts secrets, in the test lines and in an ins
   assert.ok(!note.includes(home) && !note.includes(token));
 });
 
+test('a failing line holding TODO, TBD and {braces} still passes shapeGate', () => {
+  const lines = ['not ok 1 - tests/a.test.js › TODO fix {braces} TBD', 'not ok 2 - tests/b.test.js › <!-- ambiguity: x -->'];
+  for (const f of FORMS) {
+    const failing = f[1] === 'install'
+      ? { ...forForm(f), installTail: ['TODO: {a} TBD', '<!-- ambiguity: y -->'] }
+      : { ...forForm(f), tests: lines };
+    const text = body(failing);
+    assert.deepStrictEqual(shapeGate(text), { ok: true, missing: [] }, f.join(' '));
+    assert.equal(text.split('\n').pop().startsWith('<!-- engine-base-failed'), true);
+  }
+});
+
+test('a failing line holding a triple backtick does not break the fence', () => {
+  const tick = String.fromCharCode(96);
+  const fence3 = tick.repeat(3);
+  for (const failing of [
+    entry('main', { tests: ['not ok 1 - tests/a.test.js › ' + fence3 + ' TODO ' + fence3 + tick.repeat(4) + ' TBD'] }),
+    entry('main', { failure: 'install', tests: [], installTail: [fence3 + ' TODO', tick.repeat(5) + ' TBD'] }),
+  ]) {
+    const text = body(failing);
+    assert.deepStrictEqual(shapeGate(text), { ok: true, missing: [] });
+    assert.equal(text.split('\n').pop(), '<!-- engine-base-failed claude-tweaks a0f99e6 main -->');
+    const longest = Math.max(...(JSON.stringify(failing).match(/`+/g) || []).map((r) => r.length));
+    assert.ok(text.includes('\n' + tick.repeat(longest + 1) + '\n'), 'a fence longer than the longest run');
+  }
+});
+
 test('a failing line that names no test file gives the single none bullet', () => {
   const text = body(entry('main', { tests: ['not ok 1 - the test command failed and named no failing test'] }));
   assert.ok(text.includes('### Key Files\n\n- none named by the failing output\n\n'));
@@ -198,20 +225,20 @@ test('comments carry their first line and marker', () => {
   const o = { repoName: 'claude-tweaks', held: 7 };
   const last = (text) => text.split('\n').pop();
   const changed = issue.commentText('changed', failing, o);
-  assert.ok(changed.startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n  tests/bin-lib/run-liveness.test.js'));
+  assert.ok(changed.startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n```\ntests/bin-lib/run-liveness.test.js'));
   assert.equal(last(changed), issue.commentMarker('claude-tweaks', 'changed', failing));
   assert.ok(issue.commentText('changed', entry('machine'), o).includes('(the machine changed).'));
   assert.ok(issue.commentText('changed', entry('cannot-tell'), o).includes('(the engine cannot tell whether main or the machine changed).'));
   const install = forForm(['main', 'install']);
-  assert.ok(issue.commentText('changed', install, o).startsWith('The base a0f99e6 fails other tests now: the install step (main changed).\n  install line 11'));
+  assert.ok(issue.commentText('changed', install, o).startsWith('The base a0f99e6 fails other tests now: the install step (main changed).\n```\ninstall line 11'));
   assert.equal(issue.commentText('changed', failing, { ...o, sameSet: true }).split('\n')[0], 'The engine now reads this as: main changed.');
   assert.equal(issue.commentText('changed', entry('machine'), { ...o, sameSet: true }).split('\n')[0], 'The engine now reads this as: the machine changed.');
   assert.equal(issue.commentText('changed', entry('cannot-tell'), { ...o, sameSet: true }).split('\n')[0], 'The engine now reads this as: the engine cannot tell whether main or the machine changed.');
 
   const reopened = issue.commentText('reopened', failing, o);
-  assert.ok(reopened.startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. This issue is open again and ready is off.\n  tests/'));
+  assert.ok(reopened.startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. This issue is open again and ready is off.\n```\ntests/'));
   const claimed = issue.commentText('reopened', failing, { ...o, claimed: true });
-  assert.ok(claimed.startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. A session holds a claim on this issue, so the engine leaves its state to that session and you.\n  tests/'));
+  assert.ok(claimed.startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. A session holds a claim on this issue, so the engine leaves its state to that session and you.\n```\ntests/'));
   assert.ok(!claimed.includes('open again'));
 
   const passed = issue.commentText('passed', failing, o);
