@@ -23,6 +23,8 @@ Every call the engine makes to GitHub carries a name, a key of `CALL_PERMISSIONS
 
 A function that passes on a name its caller gave (`must`, `routeGithub`, `claimStoreApi`, period.js's `readJson`, workspace.js's `hardenedGit`) holds no literal. Add it to `ALLOW` in `call-permissions.test.js` by file, enclosing `function` declaration and the forwarded expression (`call`, or `{ remote, call }`). Inside an allowed function only a call whose argument is that exact expression passes, so a second, unnamed call in the same function is still an offender. The scan finds the innermost `function NAME(` declaration around a call, so an arrow-function forwarder is listed under the declaration that holds it (`routeGithub`'s `api: (args, call) => ...`).
 
+Sharing a read with a client outside the engine (#7013's `plugin/bin/lib/dispatch/door-github.js`) shares only what comes after the call. `settleRead(what, r, opts)` and `parseRead` take a result, and `readDefaultBranch` and `readFileAtMain` take a `read` callback each client builds over its own `must`, with the name as a literal (`(what, args) => must(what, args, 'read the repository')`). The named `api(args, call)` stays in claim.js's own `function must(...)`, the allow-listed forwarder. #7013's review fix wave wrote `const must = (...) => mustRead((a) => api(a, call), ...)`: the call sat in an arrow whose innermost declaration was `createGithub`, so the scan flagged it (b3f1972bdc).
+
 ### Asking whether an actor is the engine
 
 On the hub path GitHub spells the app's one login three ways (`name[bot]`, `name`, `app/name`); the keychain path is a user account compared exactly. `isEngineLogin` in claim.js is the only comparison. Outside claim.js:
