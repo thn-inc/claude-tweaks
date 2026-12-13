@@ -48,6 +48,13 @@ function closePull(github, slug, pr) {
   return failed(r) ? { ok: false, detail: `closing pull request #${pr}: ${why(r)}` } : { ok: true };
 }
 
+// Closes an issue as completed (state_reason: completed); the endpoint and flags period.js's closeIssue and the identity proof's
+// closeProofIssue send, with completed in place of not_planned. -> { ok: true } | { ok: false, detail }
+function closeIssue(github, slug, number, reason = 'completed') {
+  const r = github.api(['--method', 'PATCH', `repos/${slug}/issues/${number}`, '-f', 'state=closed', '-f', `state_reason=${reason}`], 'close an issue');
+  return failed(r) ? { ok: false, detail: `closing #${number}: ${why(r)}` } : { ok: true };
+}
+
 // The open issues of a repository, newest first, never naming `body`; `labels` (a constant list) narrows the query to issues
 // that carry ANY one of them (GitHub's GraphQL `labels:` filter is an OR, checked live on #7012); a caller that needs every
 // label checks the rest on the listed `labels` itself. Paged by hand on `pageInfo` (a hundred a page, the cursor sent as a `-f` variable): once `limit` issues
@@ -93,4 +100,4 @@ function listOpenIssues(github, slug, { labels = [], limit = Infinity } = {}) {
   return { total, issues, more }; // `more`: the last page read said there is another (the read stopped at the limit)
 }
 
-module.exports = { issueLabels, createLabel, editIssueBody, postComment, closePull, listOpenIssues };
+module.exports = { issueLabels, createLabel, editIssueBody, postComment, closePull, closeIssue, listOpenIssues };
