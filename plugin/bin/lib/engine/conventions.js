@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { loadProcess, workerSteps } = require('./shapes.js');
+const { loadProcess, routeWorkerSteps } = require('./shapes.js');
 
 const SOURCE_LINE = /^Source: (\S+) sha256 ([0-9a-f]{64})$/;
 
@@ -19,7 +19,7 @@ const sourceHash = (text) => createHash('sha256').update(normalise(text), 'utf8'
 
 function conventionLimit(proc = loadProcess()) {
   let limit = 0;
-  for (const step of workerSteps(proc).values()) {
+  for (const step of routeWorkerSteps(proc, 'small').values()) {
     const n = step.material && step.material.convention;
     if (Number.isInteger(n) && n > limit) limit = n;
   }
