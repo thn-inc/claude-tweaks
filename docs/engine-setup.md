@@ -210,9 +210,34 @@ The proof has an install leg, which runs the same `runInstallCommand` the Test s
 - `--real`: after the judged legs, also run the project card's `tests.affected` in a clone, through `runTestCommand`. Its result is reported and changes no exit code. For this repository that command is nearly the whole suite and takes minutes on every core, so add it only when a record's acceptance names that measurement.
 - `--affected {command}`: the same, with this command in place of the card's.
 
-CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`), so a change that breaks the Test step goes red at its own pull request.
+CI's `engine-test-step` job now runs the card's baseline command under the profile on every pull request (`tools/engine-test-step-ci.js`, a thin wrapper that runs `engine sandbox`; see "The sandbox check" below), so a change that breaks the Test step goes red at its own pull request.
 
 A machine with neither a hub identity nor a keychain item has no token to read. The loop makes no try there and runs as usual.
+
+## The sandbox check
+
+`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout, at its root or in any folder under it. It needs no engine folder, no hub and no GitHub call, and it is the same run `tools/engine-test-step-ci.js` makes in CI.
+
+It clones the checkout standalone at its HEAD (uncommitted edits are not tested) into a temporary folder whose path is as long as an engine item's, reads the project card from that clone, and runs the card's `tests.baseline` through the Test step. `--command` runs that command in its place. A missing or invalid card exits 2 even with `--command`. `--log` writes the test command's output, then every printed line, to the file. `--last-green` names the engine release of the check's last green run, so the release line can say whether the release changed.
+
+It prints:
+
+- The verdict line: `engine sandbox (macOS) · engine {release} - passed` or `- failed`.
+- The release line: the default branch has no earlier green run, the last green run used this release, or it used another release, which "may be the cause".
+- When the command passed but its output reports failing tests, a line saying so. That run fails.
+- When tests failed and the output is `node --test` output (TAP or spec), the failing tests, at most ten to a list, each with its file, name and first failure line. When the card's `tests.affected` takes files, each failing file is run once more outside the sandbox, and the tests fall into three lists: those that pass in the ordinary test job and fail under the sandbox ("pass in the ordinary test job" means the file passes when run alone outside the sandbox on the same machine), those that fail outside it too, and those that could not be run again. Any other output, and `node --test` output that names no failing test, gets its last twenty lines. A test whose rerun failed shows why after its failure line, as `(rerun failed: …)`.
+- When a test fails, a hint on writing tests without what the sandbox refuses, and where a suite that cannot be is listed.
+- The guard check: the settings file, `.claude-tweaks/policy.yml`, and every list the card's test commands name after `--exclude-from` must be in the checkout, in `merge-sensitive-paths` and on the card's guarded list. A miss prints a line and fails the run even when every test passed.
+
+Text printed shows the temporary folder as `<clone>`, the checkout as `<checkout>` and the home as `~`. The temporary folder is removed when the run ends.
+
+Exit codes:
+
+- It exits 0 when the tests passed and the guard check held.
+- It exits 1 when a test failed, a signal interrupted the run, or the guard check missed.
+- It exits 2 for a usage error, a card that is missing or invalid, a platform other than macOS, or a setup fault: the clone, the install or the test command could not run, the sandbox could not start, or the `--log` file or temporary folder could not be written after a pass.
+
+`tools/engine-test-step-ci.js [--command <cmd>] [--log <file>]` prints one line of its own, `engine-test-step: running engine sandbox in {working copy}`, then the command's output unchanged, and exits with the command's exit code.
 
 ## A repository's dependencies
 

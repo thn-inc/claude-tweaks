@@ -3,9 +3,10 @@
 #
 # What it proves: the card's baseline command passes under the engine's macOS
 # Seatbelt profile and reduced environment, in a standalone clone at an
-# engine-length item folder, through runTestCommand. A change to the profile is
-# picked up automatically, because the tool calls runTestCommand and keeps no
-# copy of it.
+# engine-length item folder. The tool runs `engine sandbox`'s module, which runs
+# the card's baseline through the engine's own Test step (runTest). A change to
+# the profile or the Test step is picked up automatically, because the tool keeps
+# no copy of either.
 #
 # What it does not prove: the loopback and setuid-ps suites the card excludes
 # from its baseline. test.yml runs those.
