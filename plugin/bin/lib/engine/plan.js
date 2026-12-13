@@ -64,8 +64,7 @@ const planStep = (proc) => {
 
 // The planner's visit: -> { text, parts: [{ kind, chars, name? }], sha256 }. `issue` is the body, `keyFiles` is keyFileTexts'
 // output, `conventions` is admit.json's [{ read, text }]. A convention over its limit refuses the visit (an error with code
-// PLAN_MATERIAL_OVER); the issue and the key
-// files are not refused here, the visit's size says whether they fit.
+// PLAN_MATERIAL_OVER); the issue and the key files are not refused here, the visit's size says whether they fit.
 function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions }) {
   const step = planStep(proc);
   const verdict = checkLimits({ convention: conventions }, step.material);

@@ -202,6 +202,19 @@ test('AC11: planState written with a plan.json that is not a valid plan, or none
   assert.strictEqual(w2.cp().planState, 'written');
 });
 
+test('a written planState with admit.json removed is a damaged checkpoint, and changes nothing', async (t) => {
+  const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 1 }, planState: 'written' } });
+  planMod.writePlan(w.itemDir, aPlan());
+  fs.rmSync(path.join(w.itemDir, 'admit.json'));
+  const before = w.events().length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'checkpoint-damaged']);
+  assert.ok(r.text.includes('admit.json is missing'), r.text);
+  assert.strictEqual(w.events().length, before);
+  assert.strictEqual(w.cp().planState, 'written');
+  assert.strictEqual(w.launches.length, 0);
+});
+
 test('AC11: planState written with a valid plan.json reaches the unknown-step fault', async (t) => {
   const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 1 }, planState: 'written' } });
   planMod.writePlan(w.itemDir, aPlan());
