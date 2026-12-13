@@ -116,7 +116,8 @@ files:
   - The last session claim is the session claim with the newest `claimedAt` on the `claims-registry` branch in the last 7 days. A claim with no recorded release prints `from no recorded release` and counts as older. A claim from the engine's own release or a later one names the release with no comparison, and the block ends with its last sentence only.
   - With no session claim in 7 days the third line reads `  no session has claimed an item here in the last 7 days`. With nothing waiting the block is one line ending `   none`, and no claim is read.
   - Reading the claims costs one list of the branch's commits plus one read per claim in the 7 days, so the block takes longer on a busy repository while items wait.
-  - When the claims or the issues cannot be read, the block keeps its heading and every line under it becomes `  (could not be read: {reason})`; the summary line keeps the count and the oldest and ends `· the last session claim here could not be read`. `engine status` exits 1.
+  - When the claims cannot be read, the block is its heading and one line, `  (could not be read: {reason})`; the summary line keeps the count and the oldest and ends `· the last session claim here could not be read`. When the issues cannot be read, both blocks are their heading and that one line, and there is no summary line. Either way `engine status` exits 1.
+  - When the issue list stopped at the fetch limit, the block ends with the same `  the list stopped at {N} issues; later ones are not counted` line as the `not with the engine` block.
   - The engine starts no session and notifies no one; the block never names an account or a machine.
 - **Red flags:**
   - An item the door gives to the session lane missing from the count.
