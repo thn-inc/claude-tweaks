@@ -664,7 +664,7 @@ async function editLeftSteps(s) {
     // "merged" from a pull request GitHub lists as closing the issue, and the hub and v6 read the close; so the issue is opened again here.
     const opened = byMerge ? pulls.reopenIssue(s.github, s.slug, s.number) : { ok: true };
     if (!opened.ok) throw new SetupFault(`the issue could not be opened again: ${opened.detail}`, ASK);
-    if (!byMerge) s.say('the issue was closed by hand after the merge, so it is not opened again');
+    if (!byMerge) s.say('the issue was not closed by the merge, so it is not opened again');
     record('reopened');
   }
   if (!done('released')) {
@@ -677,7 +677,7 @@ async function editLeftSteps(s) {
     replier(s, pulls.comments(s.github, s.slug, s.number), engineOf(s.github, s.slug), ASK)(`q${cp.asked || 0}-accept-edit-left`, REPLY.editsLeft(cp.editLeft.edits.length));
     record('replied');
   }
-  sayColumns(s, `${'accept'.padEnd(21)}${counted(cp.editLeft.edits.length, 'edit')} left for you: the issue is open again, labelled ${EDIT_LEFT}`);
+  sayColumns(s, `${'accept'.padEnd(21)}${counted(cp.editLeft.edits.length, 'edit')} left for you, labelled ${EDIT_LEFT}`);
   return acceptedEnd();
 }
 

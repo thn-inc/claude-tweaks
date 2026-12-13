@@ -328,6 +328,27 @@ test('Planning Decision 2: a window take-out after an edit-left accept takes rea
   assert.ok(w.cp().takeOut, 'the take-out is cut');
 });
 
+test('Planning Decision 2: a kill inside the window take-out, after ready comes off and before edit-left does: the rerun takes edit-left off, clears editLeft and cuts the revert', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  answer(w, '/answer take-out it broke the empty list');
+  const isReadyOff = (x) => x.method === 'DELETE' && /\/issues\/7\/labels\/ready$/.test(x.path);
+  const k = killedAfter(w, isReadyOff);
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1, 'the kill happened');
+  // between the two removals the issue is open with no ready, edit-left still on and no claim: the door's wait, never a queue's pick
+  const between = w.issues.get(7);
+  assert.strictEqual(between.state, 'OPEN');
+  assert.ok(!between.labels.includes('ready') && between.labels.includes('edit-left'), between.labels.join(', '));
+  assert.strictEqual(claimState(w), 'absent');
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  await run(w).catch(() => null); // the revert's own steps may wait on CI here; this test reads only what came before them
+  const labels = w.issues.get(7).labels;
+  assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
+  assert.strictEqual(w.cp().editLeft ?? null, null);
+  assert.ok(w.cp().takeOut, 'the take-out is cut');
+});
+
 test('AC6.1 AC6.2: merge.js still opens its pull request with Closes #{n}.; the reopen in accept.js names "Parts of an order" beside it', () => {
   assert.ok(readText(path.join(LIB, 'engine', 'merge.js')).includes('Closes #${s.number}.\\n\\nOpened by the engine at Merge'), 'the closing line is kept');
   const src = readText(path.join(LIB, 'engine', 'accept.js')).split('\n');
