@@ -7,3 +7,5 @@
 | 3 | build | SDD ruling — sandbox note rides its own limit-note material kind, never the maintainer's note slot: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
 | 4 | build | SDD ruling — the Needs: other hold line is posted after the model-words path, so backticks show as single quotes: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
 | 5 | build | SDD ruling — any line starting Needs: that does not parse makes the card invalid (the spec's rule, now documented): ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
+| 6 | build | SDD ruling — the replay harness mirror and a --wider flag are built in this PR, outside the record's Key Files: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
+| 7 | build | SDD ruling — a default replay run writes the stamp with or without --wider; the orchestrator scores both forms, --wider last: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
