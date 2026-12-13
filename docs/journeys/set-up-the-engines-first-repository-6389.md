@@ -10,16 +10,19 @@ files:
   - plugin/bin/lib/engine/identity.js
   - plugin/bin/lib/timing/transcript.js
   - tools/engine-baseline.js
+  - tests/bin-lib/engine/project-card.test.js
+  - plugin/engine/baseline-medium.json
 ---
 
 # Set Up claude-tweaks as the Engine's First Repository
 
 **Persona:** the maintainer of claude-tweaks, about to give the factory engine its first item. The project card is already on main with `engine: off`. The identity, the weights file and the baseline still have to be put in place by hand, on the machine the engine will run on.
-**Goal:** an identity with write access and nothing more, a `weights.json` and a `baseline.json` in the engine's folder, the briefs scored on the replay set, then the card switched on through a pull request that a human merges.
+**Goal:** an identity with write access and nothing more, a `weights.json` and a `baseline.json` in the engine's folder, the medium baseline committed as `plugin/engine/baseline-medium.json`, the briefs scored on the replay set, then the card switched on through a pull request that a human merges.
 **Entry point:** `docs/engine-setup.md`, read top to bottom.
 **Success state:**
 - The identity's collaborator role reads `write` (or, for a GitHub App, its installation is limited to the one repository with no Administration permission).
 - `node tools/engine-baseline.js` prints `baseline: {median} over {N} records[, thin] -> {engine dir}/baseline.json` and exits 0.
+- `node tools/engine-baseline.js --size medium` prints `baseline: size:medium, median {points} points over {count} records, measured {date}; written to plugin/engine/baseline-medium.json`, exits 0, and the file is committed through a pull request a human merges.
 - A merged pull request sets `engine: on` and `merge-grants-from: {that day}` on the card.
 - `engine run`, typed after the merge, prints `the loop is the engine on this machine, in this terminal · not watched: ...`.
 
@@ -70,19 +73,36 @@ files:
   - A median printed with no records.
   - A run that was the only record run of its session left out as `nothing-attributed` or `no-worktree`: those reasons apply only to a session of two or more record runs.
 
-### 4. Score the briefs — `docs/engine-setup.md`, "Scoring the briefs on the replay set"
+### 4. Measure the medium baseline — `docs/engine-setup.md`, "The medium baseline"
+- **URL:** `node tools/engine-baseline.js --size medium`, its stdout, its exit code, and `plugin/engine/baseline-medium.json` in the checkout it ran from
+- **Action:** run it from the main checkout or a worktree of it, with one `--config-dir {dir}` for each account's Claude config folder, as in step 3. Read the printed count and median, then commit the file through a pull request.
+- **Should feel:** like step 3 with a different filter: the same counting rule, applied to merged `size:medium` records, and a file small and public enough to commit.
+- **Should understand:**
+  - The file keeps only each counted record's number, pull request, merge time and points, plus every left-out record with its reason. It holds no session id, run id, token count, account or path.
+  - It goes into the repository, under `plugin/engine/`, which both guarded lists hold, so its pull request stops at Merge for a human.
+  - Fewer than ten records still writes the file, with `thin: true` and a second line, `the baseline is thin: {count} records; the report will say the bar is not readable`.
+  - No qualifying medium record writes nothing and exits 1 with `baseline: no size:medium record qualifies; nothing written` on stderr.
+  - The file names the `weights.json` date it was weighed with. Measure again after `weights.json` is rewritten, before the switch-on.
+  - Without `--size`, or with `--size low`, the command is exactly step 3's.
+- **Red flags:**
+  - A hand-edited `baseline-medium.json`.
+  - A session id, path or account name in the committed file.
+  - A median printed with no records.
+
+### 5. Score the briefs — `docs/engine-setup.md`, "Scoring the briefs on the replay set"
 - **URL:** `node tools/engine-replay-score.js {replay set}`, then `plugin/engine/scored.json`
 - **Action:** run it on a replay set of past items kept outside every repository, compare its lines with the previous run's, and commit the stamp it writes (`score-the-briefs-on-the-replay-set-6390.md`).
 - **Should feel:** like a gate before the first item. The engine's briefs, process data and short convention documents have met past items whose outcome is known.
 - **Should understand:** a run where any item could not run writes no stamp and exits 1. The stamp says the files were scored, not that the scores were good.
 - **Red flags:** switching the loop on before a run in which every item ran.
 
-### 5. Switch the loop on — `.claude-tweaks/project-card.yml`
+### 6. Switch the loop on — `.claude-tweaks/project-card.yml`
 - **URL:** a pull request that changes `engine:` and `merge-grants-from:` on the card
 - **Action:** set `engine: on` and set `merge-grants-from` to today's date. Open the pull request and merge it by hand.
 - **Should feel:** deliberate. The engine guards the card in code, whatever the card's `guarded` list says, so it never merges a change to it without the maintainer's answer; the card is also in `merge-sensitive-paths`, so v6's merge check holds the pull request for a human.
 - **Should understand:**
   - `merge-grants-from: 9999-12-31` makes every grant to merge ask at Merge until that day.
+  - The card's `guarded` list and `merge-sensitive-paths` must name the same paths. `tests/bin-lib/engine/project-card.test.js` fails when they differ. It also fails when a path factory v7 slice 4 guards (the stamps, the bar, the baseline, the limits table, the refused-suites file, the loopback-suites file, the settings file, the card) or any file under `plugin/engine/` is missed by either list's own matcher. Editing one list means editing the other in the same pull request. The test file is itself on both lists, so a change to it is held for the maintainer on either lane.
   - Once the card is on main, the loop is `engine run`. Until the machine agent starts it at login, type it in a terminal that stays open. It works the repositories on the engine list (any `engine` command typed once in a checkout adds that repository) whose card on main says `engine: on`; a loop typed by hand never exits for a new plugin version (`run-the-engine-loop-6393.md`).
   - The first `engine check` or `engine once` typed in a checkout puts its repository on the list and says so: `engine: {owner/name} was added to the engine's list (repositories.json); cc-router's agent now brings a token for it.` On the hub path the command then waits up to 90 seconds for that token (`engine: waiting for a GitHub token for {owner/name} (cc-router's agent looks once a minute) …`) before it prints a `setup:` line and ends.
   - `engine check` in the checkout prints the identity block before its backlog rows: what the engine's login reaches, whether a rule on main or the claims branch refuses it, and whether a test command could read its token. Read it before the pull request is merged (`check-who-the-engine-is-in-a-repository-6458.md`).
@@ -92,7 +112,7 @@ files:
 ### Keeping the worker convention documents current (any later edit)
 - **URL:** `docs/workers/skill-text.md` and `docs/workers/hooks.md`, each starting with `Source: {long document} sha256 {hash}`
 - **Action:** after editing `docs/skill-authoring.md` or `docs/hooks.md`, re-read the short document, update it, and update the hash.
-- **Should feel:** enforced. `tests/bin-lib/engine/conventions.test.js` fails, naming the remedy, until the hash matches again. It also fails when the documents one item can be handed exceed 16,000 characters. The short documents are also scored files, so `tests/bin-lib/engine/scored-stamp.test.js` fails until they are scored again (step 4).
+- **Should feel:** enforced. `tests/bin-lib/engine/conventions.test.js` fails, naming the remedy, until the hash matches again. It also fails when the documents one item can be handed exceed 16,000 characters. The short documents are also scored files, so `tests/bin-lib/engine/scored-stamp.test.js` fails until they are scored again (step 5).
 - **Red flags:** the hash updated with no change to the short document.
 
 ## Origin
@@ -105,4 +125,6 @@ files:
 - Updated at wrap-up of #6458 (run `2026-12-03T041704-spec-6458`), which added `engine check`'s identity block and the loop's start-up token-read try: step 1 says the keychain credential goes in the login keychain, and step 4 says what `engine check` shows before the card is switched on and what `engine run` prints when the read is not denied.
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 5 says the engine guards the card in code, not only through the card's own `guarded` list.
 - Updated during the build of #6459 (run `2026-12-03T081827-spec-6459`), which rewrote `docs/engine-setup.md` for both identity paths and the first day, and added the identity proof: step 1 points to the first day and the proof.
+- Updated during the build of #7011 (run `2026-12-12T181635-spec-7011`), which added the test that keeps the two guarded lists naming the same paths and put that test on both lists: step 5 says what it checks and that a change to one list needs the other.
 - Updated at wrap-up of #6390 (run `2026-12-01T114453-record-6390`), which added the replay-set scoring and its stamp test: a new step 4 scores the briefs before the loop is switched on (switching it on, with #6458's additions, is now step 5), and the convention documents' upkeep now also needs a rescore.
+- Updated during the build of #7006 (run `2026-12-12T193202-spec-7006`), which added the medium baseline: a new step 4 measures it with `--size medium` and commits `plugin/engine/baseline-medium.json` (scoring the briefs is now step 5 and switching the loop on step 6). Its real-input run counted 30 records.

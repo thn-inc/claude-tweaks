@@ -409,3 +409,45 @@ test('AC14.2: the doc names branchState, conflictFiles, behindVisits and the six
   assert.ok(doc.includes('writes no event of its own and never a `decided` one'), 'the act writes no decided event');
   assert.ok(doc.includes('has `repo`, `item`, `station`, `step` and `at` and no `by`'), 'the visit event has no by');
 });
+
+test('#7016: the doc names the Needs line, the sent-back note, the limit-note kind and the limits table', () => {
+  const text = docText();
+  assert.ok(text.includes('Needs:'), 'the Needs line');
+  for (const word of S.NEEDS_WORDS) assert.ok(text.includes('`' + word + '`'), 'need word ' + word);
+  assert.ok(text.includes('plugin/engine/limits.json'), 'the limits table path');
+  assert.ok(text.includes('plugin/engine/briefs/needs.md'), 'the Needs brief fragment');
+  assert.ok(text.includes('plugin/engine/examples/handoff-card-needs.txt'), 'the second card example');
+  const sentBackRow = tableRows(text, 'Event kinds').find((row) => strip(row[0]) === 'sent-back');
+  assert.ok(sentBackRow && /optional: note\b/.test(sentBackRow[1]), 'the sent-back table row names the optional note');
+  assert.ok(text.includes('A `sent-back` event may carry `note`'), 'the sent-back paragraph');
+  assert.ok(text.includes('`limit-note`'), 'the limit-note material kind');
+  assert.ok(text.includes('The builder says, not checked:'), 'the Needs: other hold text');
+});
+
+test('#7006: the paths table has a baseline-medium.json row and the shapes bullet names its fields', () => {
+  const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`plugin/engine/baseline-medium.json`');
+  assert.ok(row, 'a Paths row for plugin/engine/baseline-medium.json');
+  const rest = row.slice(1).join(' | ');
+  assert.ok(rest.includes('tools/engine-baseline.js --size medium'), 'names the tool');
+  assert.ok(rest.includes('engine report'), 'names the reader');
+  const shapes = section(docText(), 'Where the shapes live').join('\n');
+  assert.ok(shapes.includes('validateCommittedBaseline'));
+  const committed = shapes.slice(shapes.indexOf('committedBaseline'));
+  assert.ok(committed.includes('`size:medium`'), 'the size value');
+  for (const k of ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']) {
+    assert.ok(committed.includes('`' + k + '`'), 'field ' + k);
+  }
+});
+
+test('the shapes.js bullet spells the Needs words as NEEDS_WORDS does', () => {
+  const bullet = section(docText(), 'Where the shapes live').find((l) => l.includes('`NEEDS_WORDS`'));
+  assert.ok(bullet, 'the section has a NEEDS_WORDS bullet');
+  const list = bullet.match(/`Needs:` list \(([^)]*)\)/);
+  assert.ok(list, 'the bullet lists the words in parentheses after "`Needs:` list"');
+  assert.deepStrictEqual(ticked(list[1]), [...S.NEEDS_WORDS], 'Needs words');
+});
+
+test("the medium route's events section names the plan station's and build's steps and the two fields", () => {
+  const body = section(docText(), "The medium route's events").join('\n');
+  for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
+});

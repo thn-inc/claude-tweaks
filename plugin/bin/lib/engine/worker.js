@@ -33,13 +33,17 @@
 //
 // Programs. The CLI itself runs outside the sandbox and starts programs by name with the working copy as its
 // directory. So the working copy, which an earlier worker wrote, may not supply one: the child's PATH, `bin` and the
-// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps and
-// SANDBOX_EXEC, by absolute path; `bin` with workerEnv's environment, /bin/ps with a pinned locale and zone alone,
-// SANDBOX_EXEC with testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working
+// toolchain's read roots all leave it out (`programsFor`). This module itself starts only `bin`, /bin/ps,
+// SANDBOX_EXEC and /bin/sh, by absolute path; `bin` with workerEnv's environment, /bin/ps with a pinned locale and zone alone,
+// SANDBOX_EXEC and /bin/sh with testEnv's. Not covered: a link in a PATH directory, or `bin` itself, that goes through the working
 // copy and out of it again; a caller's read path outside the working copy that is a link leading through the working
 // copy and out again; an `outDir`, PATH entry or `bin` under the CLI's own scratch root in /tmp (the CLI's sandbox
 // makes that root writable to a worker).
 //
+// The unsandboxed rerun (`runPlainTestCommand`) starts `/bin/sh -c` by that absolute path with testEnv's environment, and
+// nothing else: no `sandbox-exec`, no profile, no start-up run. It is the deliberate unsandboxed path, for `engine sandbox`
+// on a maintainer's or CI machine only. Every other command keeps the default launch (the profile under `sandbox-exec`, after
+// the start-up run), which is unchanged when `runSandboxed` is given no `launchFor` and no `probe`.
 // A test command (`runTestCommand`) runs `sandbox-exec` with seatbeltProfile over `/bin/sh -c`, stdin empty and closed,
 // in the working copy, with a private temporary directory (mode 0700, made under `outDir` by a fresh random name) as its
 // TMPDIR. It resolves to { outcome: passed|failed|interrupted, reason, code, signal, output, cut, detail }. `passed` is
@@ -228,9 +232,10 @@ const withoutTrailingSlash = (p) => (typeof p === 'string' && p.length > 1 && p.
 // names, are checked when the options have that key. Returns the real form of each path, which is the one to use, and
 // the homes they were checked against.
 function checkLaunch(opts, deps) {
-  const { workingCopy, readPaths = [], signal, platform = process.platform, env = process.env } = opts;
+  const { workingCopy, readPaths = [], signal, platform = process.platform, env = process.env, sandboxed = true } = opts;
   const probed = PROBED_PLATFORMS.includes(platform);
-  if (!probed || !withDefaults(deps).sandboxExecPresent()) {
+  // An unsandboxed run (`runPlainTestCommand`) starts no `sandbox-exec`, so its availability and platform do not matter.
+  if (sandboxed && (!probed || !withDefaults(deps).sandboxExecPresent())) {
     const why = probed ? `${SANDBOX_EXEC} is missing` : `${platform} was not probed`;
     throw Object.assign(new Error(`the sandbox is not available: ${why}`), { code: 'SANDBOX_UNAVAILABLE' });
   }
@@ -848,19 +853,26 @@ function guardedCollector(limit) {
 }
 
 // The launch both kinds of command share: the refusals, then the run of `exit 0` and the command under one profile. The
-// caller gives `profileFor(tmpDir, readPaths, opened)` and `envFor(tmpDir, opened)`. With a `session` ({ open, close })
+// caller gives `profileFor(tmpDir, readPaths, opened)` and `envFor(tmpDir, opened)`. `launchFor(line)` is the program and
+// arguments of one line (default: `sandbox-exec` with the profile over `/bin/sh -c`); `probe: false` leaves out the `exit 0`
+// run before the command, for a launch with no profile to check. With neither given, the launch is the default one, unchanged:
+// the profile, `sandbox-exec` and the start-up probe. Only `runPlainTestCommand` gives them. With a `session` ({ open, close })
 // the profile is first made with no `opened`, to find its refusals before anything is written, and again once `open` has
 // returned, which is after every refusal; `close` runs on every path after that, a throw included.
 async function runSandboxed(args, own) {
-  const { checked, command, commandOutput, silence, signal, workingCopy, env, profileFor, envFor, session = null } = args;
+  const { checked, command, commandOutput, silence, signal, workingCopy, env, profileFor, envFor, session = null, probe = true } = args;
   assertCommand(command);
   assertCount(commandOutput, 'commandOutput');
   // The header line of a cut must fit.
   if (commandOutput < MIN_OUTPUT) throw new RangeError(`commandOutput must be at least ${MIN_OUTPUT}, got ${commandOutput}`);
   if (silence !== undefined) assertCount(silence, 'silence', Math.floor(MAX_TIMER_MS / 1000));
-  const programs = programsFor({ workingCopy, env }, checked);
-  const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
-  const readPaths = [...new Set([...checked.readPaths, ...roots, ...(args.extraReadPaths ?? [])])];
+  // The read paths are the profile's alone: a launch with no profile (`launchFor`) has none, and no refusal of theirs.
+  let readPaths = [];
+  if (!args.launchFor) {
+    const programs = programsFor({ workingCopy, env }, checked);
+    const roots = toolchainReads(command, { checked, programs, toolchain: own.toolchain });
+    readPaths = [...new Set([...checked.readPaths, ...roots, ...(args.extraReadPaths ?? [])])];
+  }
 
   // Every refusal that depends on the directory's name comes before anything is written. The names are fresh and
   // random; the sibling it is taken away to must lie outside every path the profile makes writable.
@@ -888,7 +900,7 @@ async function runSandboxed(args, own) {
     const runLine = async (line, ...feeds) => {
       const made = [];
       const run = await supervise({
-        file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', line],
+        ...(args.launchFor ? args.launchFor(line) : { file: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', line] }),
         options: { cwd: checked.workingCopy, env: envFor(tmpDir, opened) }, input: '',
         silenceMs: silence === undefined ? null : silence * 1000, signal,
         onStart: (record) => recorded('the process record', () => {
@@ -919,17 +931,22 @@ async function runSandboxed(args, own) {
     const startUp = tailKeeper(STDERR_KEPT);
     const keeper = tailKeeper(commandOutput);
     const collector = guardedCollector(commandOutput);
-    let run = await runLine(NOTHING, startUp);
-    if (run.cause === null && run.code === 0) {
-      const { notes } = run;
+    let run;
+    if (probe) {
+      run = await runLine(NOTHING, startUp);
+      if (run.cause === null && run.code === 0) {
+        const { notes } = run;
+        run = await runLine(command, keeper, collector);
+        // That run is over: what matters now is whether the command's own process was recorded.
+        run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
+      } else if (run.cause === null) {
+        const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
+        const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
+        const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
+        run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
+      }
+    } else {
       run = await runLine(command, keeper, collector);
-      // That run is over: what matters now is whether the command's own process was recorded.
-      run.notes.unshift(...notes.filter((note) => note !== NO_START_TIME));
-    } else if (run.cause === null) {
-      const line = startUp.result().text.split('\n').find((l) => l.trim() !== '');
-      const how = run.exitSignal ? `signal ${run.exitSignal}` : `exit ${run.code}`;
-      const detail = ['the sandbox could not be started', how, line && line.trim()].filter(Boolean).join(': ');
-      run = { ...run, cause: launchError(detail), code: null, exitSignal: null };
     }
     const { cut, text, total } = keeper.result();
     // The keeper's `[cut: …]` header is never reached: the composed tail is always shorter than the kept text. `?? text` is
@@ -1057,6 +1074,21 @@ async function runTestCommand(opts, deps) {
   }, own);
 }
 
+// A test command with no sandbox, for the rerun of a file that failed under one (#7003): `/bin/sh -c` in the working copy with
+// testEnv's environment and private temporary directory, the process record, output cap and take-away of a sandboxed run,
+// and no `sandbox-exec`, profile or start-up run. The result is runTestCommand's.
+async function runPlainTestCommand(opts, deps) {
+  const { command, workingCopy, commandOutput, silence, signal, platform = process.platform, env = process.env } = opts;
+  const own = withDefaults(deps);
+  const checked = checkLaunch({ workingCopy, outDir: opts.outDir, engineDir: opts.engineDir, signal, platform, env, sandboxed: false }, own);
+  return runSandboxed({
+    checked, command, commandOutput, silence, signal, workingCopy, env, probe: false,
+    launchFor: (line) => ({ file: '/bin/sh', args: ['-c', line] }),
+    profileFor: () => null,
+    envFor: (tmpDir) => testEnv(env, { tmpDir }),
+  }, own);
+}
+
 // The install command: a test command that may also write the given package folders and pnpm's folders in /tmp, and
 // reach the registry proxy's loopback port, which it starts around the run. `hosts` is what the proxy saw.
 async function runInstallCommand(opts, deps) {
@@ -1111,4 +1143,4 @@ function takeAway(dir, taken) {
   }
 }
 
-module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded, listProcesses };
+module.exports = { KILL_GRACE_MS, REAP_DEADLINE_MS, launchWorker, runTestCommand, runPlainTestCommand, runInstallCommand, openPackages, checkLaunch, killTree, killRecorded, listProcesses };

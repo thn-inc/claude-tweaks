@@ -14,7 +14,7 @@ const {
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
   validateGithubTokenReport, SETTING_NAMES, BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
-  validateHandoffCard, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
+  validateHandoffCard, cardOpenReading, cardNeed, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
@@ -42,9 +42,29 @@ const cardOfLength = (n) => {
 };
 const lineOf = (kind, station, step) => EVENTS.find((e) => e.kind === kind && (!station || (e.station === station && e.step === step)));
 
+test('the nine medium-route lines for 7010 are present, in order', () => {
+  const got = EVENTS.filter((e) => e.item === 7010).map((e) => [e.kind, e.station, e.step, e.task ? `${e.task.n}/${e.task.of}` : null, e.tasks ?? null]);
+  assert.deepStrictEqual(got, [
+    ['planned', 'schedule', 'admit', null, null], ['started', 'plan', 'write', null, null], ['finished', 'plan', 'write', null, 4],
+    ['finished', 'plan', 'check', null, null], ['started', 'plan', 'split', null, null], ['finished', 'plan', 'split', null, 5],
+    ['started', 'build', 'task', '2/5', null], ['finished', 'build', 'task', '2/5', null], ['sent-back', 'test', 'affected', '3/5', null],
+  ]);
+});
+
+test('each 7010 line validates with task and tasks deleted', () => {
+  const rows = EVENTS.filter((x) => x.item === 7010);
+  assert.strictEqual(rows.length, 9);
+  for (const e of rows) {
+    const copy = { ...e };
+    delete copy.task;
+    delete copy.tasks;
+    assert.deepStrictEqual(validateEvent(copy), { ok: true, errors: [] }, `${e.kind} ${e.station}.${e.step}`);
+  }
+});
+
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 38);
+  assert.strictEqual(parsed.length, 47);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -155,6 +175,59 @@ test('AC10.1: release-1\'s waiting lines validate with the two new vocabularies 
 
 test('AC1.1: the example checkpoint validates', () => {
   assert.deepStrictEqual(validateCheckpoint(CHECKPOINT), { ok: true, errors: [] });
+});
+
+// A frozen copy of the validator as it was before the Needs line, so a release-1 reader still accepts the new card.
+// Only the labelled-line acceptance is pinned: the length check and the CARD_STATUSES error text are left out on purpose.
+function validateHandoffCardBefore(text) {
+  const labels = ['Item:', 'Did:', 'Changed:', 'Decided:', 'For the next step:', 'Open:', 'STATUS:'];
+  const norm = text.replace(/\r\n/g, '\n');
+  const lines = norm.split('\n');
+  const errors = [];
+  const first = /^CARD (\d+)$/.exec(lines[0]);
+  if (!first) errors.push('first line must be "CARD {n}"');
+  else if (!(Number(first[1]) >= 1)) errors.push('version');
+  let last = -1;
+  for (const label of labels) {
+    const at = [];
+    lines.forEach((l, i) => { if (l.startsWith(label)) at.push(i); });
+    if (at.length === 0) { errors.push(label + ' is required'); continue; }
+    if (at.length > 1) errors.push(label + ' appears more than once');
+    if (at[0] < last) errors.push(label + ' is out of order');
+    else last = at[0];
+    if (label === 'STATUS:' && !['done', 'partial', 'gap'].includes(lines[at[0]].slice(label.length).trim())) errors.push('STATUS');
+  }
+  return errors;
+}
+
+const NEEDS_CARD_TEXT = readExample('handoff-card-needs.txt');
+const WITH_NEEDS = (line) => CARD_TEXT.replace('STATUS: done', line + '\nSTATUS: done');
+
+test('a card may carry one Needs line between Open: and STATUS:', () => {
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other needs jq')).ok, true);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: git x')).ok, false);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other a\nNeeds: other b')).ok, false);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT.replace('Open:', 'Needs: other jq\nOpen:')).ok, false);
+  assert.strictEqual(validateHandoffCard(CARD_TEXT + 'Needs: other jq\n').ok, false);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: other needs jq').replace(/\n/g, '\r\n')).ok, true);
+  assert.strictEqual(validateHandoffCard(WITH_NEEDS('Needs: github mark #1')).ok, false);
+});
+
+test('cardOpenReading ends the Open section at a Needs line', () => {
+  assert.deepStrictEqual(cardOpenReading(['Open: q?', 'Reading: r', 'Needs: other jq', 'STATUS: gap']).section, [' q?', 'Reading: r']);
+});
+
+test('both example cards validate', () => {
+  assert.deepStrictEqual(validateHandoffCard(CARD_TEXT), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateHandoffCard(NEEDS_CARD_TEXT), { ok: true, errors: [] });
+  assert.notStrictEqual(cardNeed(NEEDS_CARD_TEXT), null);
+  assert.strictEqual(cardNeed(CARD_TEXT), null);
+  assert.deepStrictEqual(cardNeed(NEEDS_CARD_TEXT.replace(/\n/g, '\r\n')), { need: 'other', words: 'needs `jq`, which is not on this machine', doneWhen: null });
+  assert.strictEqual(cardNeed(WITH_NEEDS('Needs: git x')), null);
+});
+
+test('a frozen copy of today\'s validator accepts the Needs card', () => {
+  assert.deepStrictEqual(validateHandoffCardBefore(NEEDS_CARD_TEXT), []);
 });
 
 test('AC3.1: an event and a checkpoint with an unknown extra field still validate', () => {
@@ -361,6 +434,13 @@ test('held and sent-back reasons are closed lists; a held event with no reason s
     validateEvent(withField(lineOf('sent-back'), 'reason', 'tests-failed-ish')).errors,
     [notOneOf('reason', 'tests-failed-ish', SENT_BACK_REASONS)],
   );
+});
+
+test('a sent-back event may carry a note', () => {
+  const e = (note) => ({ ...copy(lineOf('sent-back')), note });
+  assert.strictEqual(validateEvent(e('ps')).ok, true);
+  assert.strictEqual(validateEvent(e('')).ok, false);
+  assert.strictEqual(validateEvent(e(3)).ok, false);
 });
 
 test('repo and item may be null; a null repo with an item fails', () => {
@@ -1493,4 +1573,49 @@ test('AC10.1 AC10.2 AC10.3: validateEvent takes a held event with or without abo
   assert.deepStrictEqual(ABOUT_KEYS, ['title', 'card', 'reading', 'reviewerNote', 'openNotes']);
   assert.deepStrictEqual(ABOUT_CARD_KEYS, ['did', 'decided', 'open', 'status']);
   assert.deepStrictEqual(aboutErrors(full), []);
+});
+
+// #7020: the medium route's task of a visit and the plan's task count
+const taskBase = { v: 2, key: 'k'.repeat(16), at: '2026-12-10T10:00:00.000Z', repo: 'o/r', item: 7010, order: null, account: 'a1' };
+const taskStarted = { ...taskBase, kind: 'started', station: 'build', step: 'task', try: 1, due: '2026-12-10T10:20:00Z' };
+const taskFinished = (step) => ({ ...taskBase, kind: 'finished', station: step === 'task' ? 'build' : 'plan', step, try: 1, outcome: 'passed' });
+const taskSentBack = { ...taskBase, kind: 'sent-back', to: 'build', reason: 'tests-failed' };
+const taskHeld = { ...taskBase, kind: 'held', text: 't' };
+
+test('task and tasks are pinned types', () => {
+  assert.deepStrictEqual(FIELD_TYPES.event.task, ['object']);
+  assert.deepStrictEqual(FIELD_TYPES.event.tasks, ['integer']);
+});
+
+test('a task on started, finished and sent-back passes, and an extra key passes', () => {
+  for (const base of [taskStarted, taskFinished('task'), taskSentBack]) {
+    assert.deepStrictEqual(validateEvent({ ...base, task: { n: 2, of: 5 } }), { ok: true, errors: [] });
+    assert.deepStrictEqual(validateEvent({ ...base, task: { n: 2, of: 5, title: 'x' } }), { ok: true, errors: [] });
+  }
+});
+
+test('a bad task fails, naming the field', () => {
+  for (const task of [{ n: 6, of: 5 }, { n: 0, of: 5 }, { n: 2 }, 3, [2, 5], null, { n: '2', of: 5 }, { n: 2, of: 2.5 }]) {
+    const r = validateEvent({ ...taskStarted, task });
+    assert.strictEqual(r.ok, false, JSON.stringify(task));
+    assert.ok(r.errors.some((m) => m.startsWith('task')), JSON.stringify(task) + ' ' + r.errors);
+  }
+  const has = (task, msg) => assert.ok(validateEvent({ ...taskStarted, task }).errors.includes(msg), msg);
+  has({ n: 6, of: 5 }, 'task.n must not exceed task.of');
+  has({ n: 0, of: 5 }, 'task.n must be a positive integer');
+  has({ n: 2 }, 'task.of must be a positive integer');
+  has(3, 'task must be object');
+});
+
+test('task on a held event fails', () => {
+  assert.ok(validateEvent({ ...taskHeld, task: { n: 1, of: 2 } }).errors.includes('task is allowed only on started, finished and sent-back events'));
+});
+
+test('tasks rides only on a finished event at plan.write or plan.split', () => {
+  for (const step of ['write', 'split']) assert.deepStrictEqual(validateEvent({ ...taskFinished(step), tasks: 4 }), { ok: true, errors: [] });
+  assert.ok(validateEvent({ ...taskFinished('write'), tasks: 0 }).errors.includes('tasks must be a positive integer'));
+  const only = 'tasks is allowed only on a finished event at plan.write or plan.split';
+  for (const e of [taskStarted, taskFinished('task'), taskFinished('check')]) {
+    assert.ok(validateEvent({ ...e, tasks: 4 }).errors.includes(only), e.step);
+  }
 });

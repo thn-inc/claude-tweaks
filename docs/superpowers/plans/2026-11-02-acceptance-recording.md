@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, `node --test`, no new dependencies.
 
-**Spec:** `.claude-tweaks/pipelines/2026-11-02T223727-record-4612/work/4612-spec.md`
+**Spec:** `.claude-tweaks/pipelines/archive/2026-11-02T223727-record-4612/work/4612-spec.md`
 
 **Scope keywords:** recording url refused, renderRecordingSection, decideExposure, evidence-route, demo-evidence
 
