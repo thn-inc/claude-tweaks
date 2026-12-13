@@ -9,7 +9,8 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
 const report = require(path.join(LIB, 'engine', 'report'));
 const events = require(path.join(LIB, 'engine', 'events'));
-const { loadProcess } = require(path.join(LIB, 'engine', 'shapes'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess } = shapes;
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -1383,6 +1384,13 @@ test('givenBackCounts: a need named like an Object.prototype key counts in no co
     const c = report.givenBackCounts([{ kind: 'given-back', where: 'build', need, points: 0.25 }]);
     assert.deepStrictEqual(c, { byNeed: Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0])), plan: 0, build: 1, points: 0.25 });
   }
+});
+
+test('the door columns come from GIVEN_BACK_NEEDS in the fixed print order; every need has a column', () => {
+  assert.deepStrictEqual([...report.DOOR_NEEDS], DOOR_NEEDS);
+  for (const need of shapes.GIVEN_BACK_NEEDS) assert.ok(report.DOOR_NEEDS.includes(report.doorColumn(need)), `need ${need} has no door column`);
+  // a need added to the list gets a column of its own, printed last, so it is never dropped from the counts
+  assert.deepStrictEqual([...report.doorColumns([...shapes.GIVEN_BACK_NEEDS, 'wifi'])], [...DOOR_NEEDS, 'wifi']);
 });
 
 test('givenBackCounts counts only given-back events', () => {
