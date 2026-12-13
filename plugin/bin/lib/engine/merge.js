@@ -399,13 +399,13 @@ async function cleanUpStep(s, cp) {
 
 // ---- the station ----
 
-// opts: { phase (phaseOfMerge's), tripBack, materialOf } (run-item's). -> null to go on, else the run's result.
-async function runMerge(s, cp, { phase, tripBack, materialOf }) {
+// opts: { phase (phaseOfMerge's), tripBack, materialOf } (run-item's), `only` (Accept's answer words while a base fails, #7000). -> null to go on, else the run's result.
+async function runMerge(s, cp, { phase, tripBack, materialOf, only = null }) {
   if (await stopped(s.signal)) return interruptedEnd(s);
   if (phase === 'accept') {
     // lazy, though no cycle needs it: neither accept.js nor take-out.js (which accept.js loads) loads this file; the CI
     // bits a take-out shares with Merge live in facts.js
-    return require('./accept').runAccept(s, cp, { tripBack, materialOf });
+    return require('./accept').runAccept(s, cp, { tripBack, materialOf, only });
   }
   let labels = null;
   // a pull request merged already (a kill between the merge call and its move) is recorded, whatever the labels say now

@@ -133,6 +133,59 @@ test('endWait after a crash between the record and the append still writes the w
   assert.deepStrictEqual(ev.readWaiting(dir), {});
 });
 
+const cleared = { repo: 'thn-inc/claude-tweaks', item: null, kind: 'cleared', reason: 'setup', cause: 'base-failed', base: 'a'.repeat(40) };
+
+test('endWait with an event appends it once before the scope goes', () => {
+  const dir = tmp();
+  ev.startWait({ dir, scope: 'base:thn-inc/claude-tweaks', event: waiting, now: NOW, account: 'a1' });
+  assert.strictEqual(ev.endWait({ dir, scope: 'base:thn-inc/claude-tweaks', now: NOW, account: 'a1', event: cleared }), true);
+  assert.deepStrictEqual(lines(dir).map((l) => l.kind), ['waiting', 'cleared']);
+  assert.deepStrictEqual(ev.readWaiting(dir), {});
+  assert.strictEqual(ev.endWait({ dir, scope: 'base:thn-inc/claude-tweaks', now: NOW, account: 'a1', event: cleared }), false);
+  assert.strictEqual(lines(dir).length, 2);
+});
+
+test('a record left with ending (a kill after the write) appends the stored event, same key, on the next endWait', () => {
+  const dir = tmp();
+  const wait = ev.completeEvent({ event: waiting, now: NOW, account: 'a1' });
+  const ending = ev.completeEvent({ event: cleared, now: NOW, account: 'a1' });
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ machine: { since: wait.at, event: wait, appended: true, ending } }));
+  assert.strictEqual(ev.endWait({ dir, scope: 'machine', now: NOW, account: 'a1', event: { ...cleared, base: 'b'.repeat(40) } }), true);
+  assert.deepStrictEqual(lines(dir).map((l) => l.key), [ending.key]);
+  assert.strictEqual(lines(dir)[0].base, 'a'.repeat(40));
+  assert.deepStrictEqual(ev.readWaiting(dir), {});
+});
+
+test('a record whose ending was already appended before the kill leaves exactly one line with that key', () => {
+  const dir = tmp();
+  const wait = ev.completeEvent({ event: waiting, now: NOW, account: 'a1' });
+  const ending = ev.completeEvent({ event: cleared, now: NOW, account: 'a1' });
+  ev.appendEvent({ dir, event: ending, now: NOW, account: 'a1' });
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ machine: { since: wait.at, event: wait, appended: true, ending } }));
+  assert.strictEqual(ev.endWait({ dir, scope: 'machine', now: NOW, account: 'a1', event: cleared }), true);
+  assert.deepStrictEqual(lines(dir).map((l) => l.key), [ending.key]);
+  assert.deepStrictEqual(ev.readWaiting(dir), {});
+});
+
+test('startWait over a record left with ending appends the cleared event, then writes the new waiting event', () => {
+  const dir = tmp();
+  const wait = ev.completeEvent({ event: waiting, now: NOW, account: 'a1' });
+  const ending = ev.completeEvent({ event: cleared, now: NOW, account: 'a1' });
+  fs.writeFileSync(path.join(dir, 'waiting.json'), JSON.stringify({ machine: { since: wait.at, event: wait, appended: true, ending } }));
+  assert.strictEqual(ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' }).written, true);
+  assert.deepStrictEqual(lines(dir).map((l) => l.kind), ['cleared', 'waiting']);
+  assert.strictEqual(ev.readWaiting(dir).machine.ending, undefined);
+});
+
+test('an ending event that fails validateEvent throws and leaves the wait open', () => {
+  const dir = tmp();
+  ev.startWait({ dir, scope: 'machine', event: waiting, now: NOW, account: 'a1' });
+  assert.throws(() => ev.endWait({ dir, scope: 'machine', now: NOW, account: 'a1', event: { ...cleared, base: 'nope' } }), /base/);
+  assert.deepStrictEqual(Object.keys(ev.readWaiting(dir)), ['machine']);
+  assert.strictEqual(ev.readWaiting(dir).machine.ending, undefined);
+  assert.strictEqual(lines(dir).length, 1);
+});
+
 test('an append after a cut-off last line, or a last line missing its newline, lands on a line of its own', () => {
   const file = (dir) => path.join(dir, 'events.jsonl');
   const dir = tmp();

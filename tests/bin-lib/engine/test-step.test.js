@@ -134,6 +134,23 @@ test('failed with reason launch-error sets setupFault and is not reported as a t
   assert.strictEqual(r.detail, 'sandbox-exec exit 71');
 });
 
+test('AC14.1: a failing install is faultStep install; a test command launch-error is faultStep test; a passed run is faultStep null', async () => {
+  const w = world();
+  const bad = fakeRunner(w, { result: { outcome: 'failed', reason: 'exit', code: 1, output: 'ERR boom\n' } });
+  const installFault = await goInstall(w, fakeRunner(w), bad);
+  assert.strictEqual(installFault.setupFault, true);
+  assert.strictEqual(installFault.faultStep, 'install');
+  const testFault = await go(w, fakeRunner(w, { result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } }));
+  assert.strictEqual(testFault.faultStep, 'test');
+  assert.strictEqual((await go(w, fakeRunner(w))).faultStep, null);
+  assert.strictEqual((await go(w, fakeRunner(w, { result: { outcome: 'failed', reason: null, output: 'not ok 1\n' } }))).faultStep, null, 'a failing test is no fault');
+  assert.strictEqual((await go(w, fakeRunner(w), { signal: { aborted: true, reason: 'pause' } })).faultStep, null);
+  assert.strictEqual((await go(w, fakeRunner(w), { ctx: { projectCard: {} } })).faultStep, 'test', 'no tests.affected');
+  const moved = await go(w, fakeRunner(w, { act: () => w.sh('commit', '--allow-empty', '-m', 'x') }));
+  assert.strictEqual(moved.treeMoved, true);
+  assert.strictEqual(moved.faultStep, 'test');
+});
+
 test('an interrupted command is not a failure', async () => {
   for (const reason of ['pause', 'engine-restart', 'silence']) {
     const w = world();
@@ -716,7 +733,7 @@ test('installStep: a signal already aborted is interrupted before anything is op
     const ac = new AbortController();
     ac.abort(abortWith);
     const r = await stepWith(w, installer, open, { signal: ac.signal });
-    assert.deepStrictEqual(r, { stopped: { outcome: 'interrupted', reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: null } }, String(abortWith));
+    assert.deepStrictEqual(r, { stopped: { outcome: 'interrupted', reason, output: '', cut: false, treeMoved: false, setupFault: false, faultStep: null, detail: null } }, String(abortWith));
     assert.strictEqual(open.seen.opens + open.seen.closes + installer.calls.length, 0, String(abortWith));
   }
 });
