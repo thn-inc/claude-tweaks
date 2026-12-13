@@ -42,6 +42,12 @@ test('doneWhenLines: a paragraph outside the list ends the item, so a later shal
   assert.deepStrictEqual(plan.doneWhenLines('## Acceptance Criteria\n\n- a\n\nOutside the list.\n  - b\n'), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }]);
 });
 
+test('doneWhenLines: an indented or empty heading right after an item ends it, never joined as wrapped text', () => {
+  for (const heading of ['   ### Sub', ' ## Other', '##']) {
+    assert.deepStrictEqual(plan.doneWhenLines(`## Acceptance Criteria\n\n- a\n${heading}\nmore\n`), [{ n: 1, text: 'a' }], heading);
+  }
+});
+
 test('doneWhenLines: a thematic break or setext underline right after an item ends it, never joined as wrapped text', () => {
   for (const rule of ['---', '***', '___', '===', ' - - -', '* * *']) {
     assert.deepStrictEqual(plan.doneWhenLines(`## Acceptance Criteria\n\n- a\n${rule}\n  more\n`), [{ n: 1, text: 'a' }], rule);

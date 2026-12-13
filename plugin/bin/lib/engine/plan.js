@@ -27,7 +27,8 @@ const PLAN_MATERIAL_OVER = 'PLAN_MATERIAL_OVER';
 // detail of the item above it, or code. A list item indented at or past the content column of the item above it is a
 // sub-bullet, detail of that item, never a line of its own. A criterion that wraps keeps its whole text: each line that
 // goes on its paragraph (no blank line, fence, list item, thematic break or setext underline between) is joined to it with
-// one space. The section holds no heading: findSection stops at the next one.
+// one space; a heading ends the item too, since findSection stops only at an unindented, non-empty heading and an indented
+// (1 to 3 spaces) or empty one stays in the section.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
@@ -41,6 +42,8 @@ function doneWhenLines(body) {
     const indent = line.length - line.trimStart().length;
     // a thematic break or a setext underline ends the item: never wrapped text, never a list item
     if (/^ {0,3}([-*_=])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) { item = null; open = false; continue; }
+    // a heading ends the item: findSection stops only at an unindented, non-empty one, so an indented or empty heading is here
+    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) { item = null; open = false; continue; }
     const m = /^( *)([-*+]|\d+[.)])(?:([ \t]+)(.*))?$/.exec(line);
     if (m !== null) {
       open = false;
