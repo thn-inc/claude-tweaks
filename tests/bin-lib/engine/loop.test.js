@@ -4114,17 +4114,20 @@ test('#7027: the loop looks at each repository\'s orders once an hour', async (t
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.deepStrictEqual(looks, [[W.SLUG, W.START], [W.SLUG, W.START + 60 * 60 * 1000]]);
 });
+const askedParents = (w) => w.calls.some((c) => (c.args || []).join(' ').includes('subIssues(first:100'));
 test('#7027 AC9.1: in the loop, with the setting line absent, no call is made for parents', async (t) => {
   const w = orderWorld(t, { policy: false });
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(w.issues.get(7000).state, 'OPEN');
   assert.ok(!(w.comments || []).some((x) => x.number === 7000));
+  assert.ok(!askedParents(w), 'no call reads the parts of an order');
 });
 test('#7027: in the loop, with the setting line on, an order the session lane merged is closed with one comment', async (t) => {
   const w = orderWorld(t);
   const c = loopCli(w, { onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(askedParents(w), 'with the setting on, the parts of the order are read');
   assert.strictEqual(w.issues.get(7000).state, 'CLOSED');
   const mine = w.comments.filter((x) => x.number === 7000);
   assert.strictEqual(mine.length, 1);

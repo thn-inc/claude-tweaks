@@ -384,6 +384,9 @@ test('AC9.1: with the setting line absent lookRepo reads the policy file and not
 test('lookRepo lists every open issue, unfiltered and uncapped, and closes each order whose parts are merged', (t) => {
   const w = fakeWorld({ issues: fiveMerged({ 7100: { state: 'OPEN', parent: null }, 7101: { state: 'OPEN', parent: 7100, closing: [] }, 7200: { state: 'OPEN', parent: null } }) });
   const dir = tmpDir(t);
+  const commentReads = [];
+  const api = w.github.api;
+  w.github.api = (args, call) => { if (call === 'read the comments of an issue') commentReads.push(Number(/issues\/(\d+)/.exec(args.join(' '))[1])); return api(args, call); };
   const r = orderClose.lookRepo({ github: w.github, slug: SLUG, dir, now: () => new Date(w.clock), say: (l) => w.lines.push(l) });
   assert.deepEqual(r, { looked: 2 });
   assert.equal(w.issues[7000].state, 'CLOSED');
@@ -391,7 +394,7 @@ test('lookRepo lists every open issue, unfiltered and uncapped, and closes each 
   assert.equal(w.listQueries.length, 1);
   assert.ok(w.listQueries.every((q) => !/labels:/.test(q)));
   assert.equal(w.comments.filter((c) => c.number === 7200).length, 0);
-  assert.ok(!w.calls.includes('read the comments of an issue') || w.comments.every((c) => c.number === 7000));
+  assert.deepEqual(commentReads, [7000], 'the comments of 7200, which has no parts, are never read');
 });
 test('lookRepo lets a GithubError from the list propagate', (t) => {
   const w = fakeWorld({ issues: fiveMerged() });
