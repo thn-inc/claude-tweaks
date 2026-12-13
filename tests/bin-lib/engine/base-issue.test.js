@@ -286,7 +286,6 @@ const SLUG = 'acme/widgets';
 const ME = 'engine-bot';
 const baseState = require(path.join(engine, 'base-state'));
 const KEY = (failing) => baseState.verdictKey(failing.failure, failing.tests);
-const ALL_ARGS = [];
 const dirs = [];
 test.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-')); dirs.push(dir); return dir; };
@@ -300,7 +299,6 @@ function world(extra = {}) {
     issues: new Map(), comments: [], events: {}, commitPulls: {}, compare: null, log: [], argsLog: [], next: 101, nextComment: 1,
     refuseLabels: [], refuseComment: false, failRead: false, failFileAfterCreate: false, ...extra,
   };
-  ALL_ARGS.push(w.argsLog);
   const issue = (n) => {
     const i = w.issues.get(n);
     return { number: n, title: i.title, body: i.body, state: i.state, labels: i.labels.map((name) => ({ name })) };
@@ -727,9 +725,30 @@ test('a body whose pending dispatch line survived a failed edit is healed on the
   assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'edit the body of an issue PATCH /issues/101']);
 });
 
-test('no call adds ready, auto:build or auto:merge', () => {
-  assert.ok(ALL_ARGS.flat().length > 20);
-  for (const c of ALL_ARGS.flat()) {
+test('no call adds ready, auto:build or auto:merge', async () => {
+  // its own scenarios, so it holds when run alone: filing (with a refused label), a changed comment, a reopen, a still-failing
+  // comment and a close
+  const args = [];
+  const filed = world({ refuseLabels: ['type:bug'] });
+  const failing = entry('main');
+  await call(issue.onFailing, filed, failing);
+  await call(issue.onRetried, filed, { ...failing, tests: tests(12) });
+  args.push(...filed.argsLog);
+  const reopened = closedWorld();
+  await call(issue.onRetried, reopened, filedFor());
+  args.push(...reopened.argsLog);
+  const byHand = world();
+  seed(byHand, 101, { state: 'closed' });
+  await call(issue.onRetried, byHand, filedFor());
+  args.push(...byHand.argsLog);
+  const passed = world();
+  seed(passed, 101);
+  await call(issue.onPassed, passed, filedFor());
+  args.push(...passed.argsLog);
+  for (const name of ['file an issue', 'comment on an issue', 'remove a label', 'reopen an issue', 'close an issue']) {
+    assert.ok(args.some((c) => c.call === name), 'the scenarios made a call to ' + name);
+  }
+  for (const c of args) {
     assert.notEqual(c.call, 'add a label');
     assert.ok(!c.args.some((a) => /^labels\[\]=(ready|auto:build|auto:merge)$/.test(a)), c.call);
   }
