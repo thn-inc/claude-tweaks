@@ -402,6 +402,14 @@ function pullsBetween(github, slug, from, to) {
   }
 }
 
+// Whether `base` holds commit `sha` (the compare of sha...base is ahead or identical); a failed read throws.
+function holds(github, slug, sha, base) {
+  const what = 'comparing ' + sha + ' and ' + base + ' in ' + slug;
+  const c = pulls.json(what, pulls.must(github, what, ['repos/' + slug + '/compare/' + sha + '...' + base], 'compare two commits'));
+  if (!c || typeof c !== 'object' || typeof c.status !== 'string') throw new GithubError(what, 'GitHub answered without a status');
+  return c.status === 'ahead' || c.status === 'identical';
+}
+
 // An issue a killed run filed, or one this run just filed: record it, then give a body that still holds the pending
 // dispatch line its number.
 // An adopted issue another base filed gets the 'changed' comment, so it tells the new base, the verdict and the failing lines.
@@ -452,7 +460,8 @@ function fileNew(ctx, slug, { failing, held, key, record, say }) {
 //   open, same set and verdict -> nothing;
 //   open, set or verdict changed -> a 'changed' comment;
 //   closed, another set -> file a new issue;
-//   closed by hand (no merged pull request closed it) -> the 'still-failing' comment, once;
+//   closed by hand (the latest close carries no commit a pull request merged as) -> the 'still-failing' comment, once;
+//   closed by a merged pull request the tested base does not hold yet -> nothing: the next retry tests main's newer head;
 //   closed by a merged pull request -> the 'reopened' comment, then (unless another lane holds a claim) remove ready and reopen.
 async function follow(ctx, { repo, failing, held = 0, record, say }) {
   const slug = slugOf(repo);
@@ -481,10 +490,14 @@ async function follow(ctx, { repo, failing, held = 0, record, say }) {
     return undefined;
   }
   if (failing.filedTests !== key) return fileNew(ctx, slug, { failing, held, key, record, say });
-  if (pulls.closingPull(ctx.github, slug, n) === null) {
+  // the latest close decides: an earlier merge close followed by a reopen and a close by hand is a close by hand
+  const close = pulls.lastCloseMerge(ctx.github, slug, n);
+  if (close === null) {
     postOnce(ctx, slug, n, commentText('still-failing', failing, o));
     return undefined;
   }
+  // a base run that started before the fix merged says nothing about the fix
+  if (!holds(ctx.github, slug, close.commitId, failing.base)) return undefined;
   const claimed = claimBlocks(ctx, slug, n, issue.labels);
   postOnce(ctx, slug, n, commentText('reopened', failing, { ...o, claimed }));
   if (claimed) return undefined;

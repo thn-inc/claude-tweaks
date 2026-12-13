@@ -475,7 +475,8 @@ test('a verdict change with the same set gives one comment and no edit', async (
 const MERGED = { 101: [{ id: 1, event: 'closed', commit_id: 'c1' }] };
 const MERGED_PULLS = { c1: [{ number: 55, merge_commit_sha: 'c1' }] };
 const closedWorld = (labels = ['size:low', 'type:bug', 'ready']) => {
-  const w = world({ events: MERGED, commitPulls: MERGED_PULLS });
+  // the tested base holds the merge commit c1
+  const w = world({ events: MERGED, commitPulls: MERGED_PULLS, compare: { status: 'ahead' } });
   seed(w, 101, { state: 'closed', labels });
   return w;
 };
@@ -484,6 +485,7 @@ const REOPEN_LOG = [
   'read an issue GET /issues/101',
   'read the history of an issue GET /issues/101/events',
   'find the pull request of a commit GET /commits/c1/pulls',
+  'compare two commits GET /compare/c1...' + BASE,
   'read the comments of an issue GET /issues/101/comments',
   'comment on an issue POST /issues/101/comments',
 ];
@@ -536,6 +538,51 @@ test('a closed issue with no ready label is reopened with no label call', async 
   const w = closedWorld(['size:low']);
   await call(issue.onRetried, w, filedFor());
   assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'reopen an issue PATCH /issues/101']);
+});
+
+test('merge close, engine reopen, then a close by hand, same set: one still-failing comment, no reopen', async () => {
+  const w = closedWorld();
+  // a fresh events object: closedWorld's is the shared MERGED fixture
+  w.events = { 101: [
+    { id: 1, event: 'closed', commit_id: 'c1' },
+    { id: 2, event: 'reopened' },
+    { id: 3, event: 'closed' },
+  ] };
+  const failing = filedFor();
+  await call(issue.onRetried, w, failing);
+  assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the history of an issue GET /issues/101/events', 'read the comments of an issue GET /issues/101/comments', 'comment on an issue POST /issues/101/comments']);
+  await call(issue.onRetried, w, failing);
+  assert.equal(commentsOf(w, 101).length, 1);
+  assert.ok(commentsOf(w, 101)[0].startsWith('Main at a0f99e6 still fails these tests on the engine\'s machine. This issue was closed by hand'));
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.ok(w.issues.get(101).labels.includes('ready'));
+});
+
+test('a base that does not hold the closing merge: no write; one that holds it (ahead or identical) reopens', async () => {
+  for (const status of ['behind', 'diverged']) {
+    const w = closedWorld();
+    w.compare = { status };
+    const r = await call(issue.onRetried, w, filedFor());
+    assert.deepStrictEqual(log(w), ['read an issue GET /issues/101', 'read the history of an issue GET /issues/101/events', 'find the pull request of a commit GET /commits/c1/pulls', 'compare two commits GET /compare/c1...' + BASE], status);
+    assert.deepStrictEqual(commentsOf(w, 101), []);
+    assert.equal(w.issues.get(101).state, 'closed');
+    assert.deepStrictEqual(r.said, []);
+    assert.deepStrictEqual(r.patches, []);
+  }
+  for (const status of ['ahead', 'identical']) {
+    const w = closedWorld();
+    w.compare = { status };
+    await call(issue.onRetried, w, filedFor());
+    assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'remove a label DELETE /issues/101/labels/ready', 'reopen an issue PATCH /issues/101'], status);
+    assert.equal(w.issues.get(101).state, 'open');
+  }
+  // a failed compare is a GitHub failure: one line, nothing written, the next call retries
+  const w = closedWorld();
+  w.compare = null;
+  const r = await call(issue.onRetried, w, filedFor());
+  assert.equal(r.said.length, 1);
+  assert.deepStrictEqual(commentsOf(w, 101), []);
+  assert.equal(w.issues.get(101).state, 'closed');
 });
 
 test('a closed issue, same set, after a merge, with a foreign claim: comment only, still closed, labels unchanged', async () => {

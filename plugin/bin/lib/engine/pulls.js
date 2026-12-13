@@ -248,18 +248,31 @@ function issueEvents(github, slug, n) {
 // The latest `closed` row of issueEvents' rows (the highest id), or null.
 const lastClosed = (events) => events.filter((e) => e.event === 'closed').reduce((a, b) => (a === null || (b.id || 0) > (a.id || 0) ? b : a), null);
 
+// The number of the pull request that merged as commit `sha`, or null when none did; a failed read throws.
+function mergedAs(github, slug, sha) {
+  const what = `pull requests of commit ${sha} in ${slug}`;
+  const list = json(what, must(github, what, [`repos/${slug}/commits/${enc(sha)}/pulls`], 'find the pull request of a commit'));
+  if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
+  const hit = list.find((p) => p && p.merge_commit_sha === sha && Number.isInteger(p.number));
+  return hit ? hit.number : null;
+}
+
 // The pull request that closed issue `n`: the one whose merge commit is the commit on the issue's last `closed` event that
 // carries one. null when no such event or no pull request merged as that commit; a failed read throws.
 function closingPull(github, slug, n) {
   checkSlug(slug);
-  const closed = issueEvents(github, slug, n).filter((e) => e.event === 'closed' && e.commitId);
-  const last = lastClosed(closed);
-  if (last === null) return null;
-  const what = `pull requests of commit ${last.commitId} in ${slug}`;
-  const list = json(what, must(github, what, [`repos/${slug}/commits/${enc(last.commitId)}/pulls`], 'find the pull request of a commit'));
-  if (!Array.isArray(list)) throw new GithubError(what, 'GitHub answered with something that is not a list');
-  const hit = list.find((p) => p && p.merge_commit_sha === last.commitId && Number.isInteger(p.number));
-  return hit ? hit.number : null;
+  const last = lastClosed(issueEvents(github, slug, n).filter((e) => e.event === 'closed' && e.commitId));
+  return last === null ? null : mergedAs(github, slug, last.commitId);
+}
+
+// The issue's latest close, when a pull request merged as its commit: { number, commitId }. null when the latest close carries
+// no commit or no pull request merged as it (a close by hand, even after an earlier merge closed the issue); a failed read throws.
+function lastCloseMerge(github, slug, n) {
+  checkSlug(slug);
+  const last = lastClosed(issueEvents(github, slug, n));
+  if (last === null || !last.commitId) return null;
+  const number = mergedAs(github, slug, last.commitId);
+  return number === null ? null : { number, commitId: last.commitId };
 }
 
 // A pull request's unified diff, cut to `max` bytes. -> { text, cut }
@@ -483,5 +496,5 @@ function engineMatcher(github, slug) {
 module.exports = {
   isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
+  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, lastCloseMerge, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };
