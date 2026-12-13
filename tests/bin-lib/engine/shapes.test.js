@@ -1620,7 +1620,6 @@ test('tasks rides only on a finished event at plan.write or plan.split', () => {
   }
 });
 
-
 // ---- validatePlan (#7021) ----
 const planTask = (n, over = {}) => ({ n, title: 'Task ' + n, files: ['plugin/a.js'], doneWhen: [1], tests: ['tests/a.test.js'], after: [], needs: [], ...over });
 const planOf = (count, over = {}) => ({ v: 1, tasks: Array.from({ length: count }, (_, i) => planTask(i + 1)), ...over });
@@ -1680,4 +1679,26 @@ test('validatePlan rejects extra task keys, long needs words and bad needs doneW
   const errs = planErrors(need);
   assert.ok(errs.some((e) => /needs\[0\]\.words/.test(e)));
   assert.ok(errs.some((e) => /needs\[0\]\.doneWhen/.test(e)));
+});
+
+test('validatePlan rejects unknown plan and need keys', () => {
+  assert.ok(planErrors({ ...planOf(1), extra: 1 }).some((e) => /extra/.test(e)));
+  const need = planOf(1);
+  need.tasks[0].needs = [{ word: 'tool', words: 'x', doneWhen: [], extra: 1 }];
+  assert.ok(planErrors(need).some((e) => /needs\[0\]\.extra/.test(e)));
+});
+
+test('validatePlan names a missing doneWhenCount once', () => {
+  const plan = planOf(2);
+  for (const opts of [undefined, {}, { doneWhenCount: -1 }, { doneWhenCount: 2.5 }]) {
+    const errs = validatePlan(plan, opts).errors;
+    assert.deepStrictEqual(errs, ['doneWhenCount must be a non-negative integer']);
+  }
+});
+
+test('validatePlan accepts a plan exactly planLimit characters long', () => {
+  const plan = planOf(1);
+  const size = JSON.stringify(plan).length;
+  assert.strictEqual(validatePlan(plan, { doneWhenCount: 4, planLimit: size }).ok, true);
+  assert.strictEqual(validatePlan(plan, { doneWhenCount: 4, planLimit: size - 1 }).ok, false);
 });
