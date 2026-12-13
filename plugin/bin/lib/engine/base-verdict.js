@@ -1,0 +1,33 @@
+'use strict';
+// The failing base's verdict helpers (#7000, #7001): the test id of a failing line, the verdict key and its inverse, the count of
+// failing tests and the machine's facts that differ. Pure, and a leaf: base-state.js and base-issue.js both require it, and it
+// requires neither, so the two need no lazy require to reach it.
+
+// A failing line up to its failure text: the file and the test name, without the runner's marker, duration or directive.
+function testIdOf(line) {
+  return String(line).trim()
+    .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
+    .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
+}
+const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
+const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
+// verdictKey's inverse: retryPendingClose rebuilds the failing entry onPassed reads from a stored key. The ids come back as
+// lines, and testIdOf leaves an id unchanged, so verdictKey(failure, tests) gives the key again.
+function splitVerdictKey(key) {
+  const [failure, ...tests] = String(key).split('\n');
+  return { failure, tests };
+}
+const failingCount = (lines) => idSet(lines).length;
+
+function factLines(then, now) {
+  const parts = [];
+  const show = (v) => (v === null || v === undefined ? 'unknown' : v);
+  for (const [key, label] of [['git', 'git'], ['system', 'the system'], ['node', 'node']]) {
+    const a = then ? then[key] : undefined;
+    const b = now ? now[key] : undefined;
+    if ((a === undefined ? null : a) !== (b === undefined ? null : b)) parts.push(`${label} ${show(a)} → ${show(b)}`);
+  }
+  return parts;
+}
+
+module.exports = { testIdOf, idSet, verdictKey, splitVerdictKey, failingCount, factLines };

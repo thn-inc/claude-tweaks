@@ -5,7 +5,7 @@
 //
 // Everything published here leaves the machine, so each failing line is scrubbed with the caller's event scrubber (pathScrubber
 // from item-state.js, never sayScrub) and then redactOrWithhold'd, before it is cut (skill engine-output-path-scrubbing).
-// base-state is required where it is used, not at the top: base-state will call into this module.
+// The verdict helpers come from base-verdict.js, a leaf: base-state.js requires this module lazily, so this one never requires base-state.
 
 const crypto = require('node:crypto');
 const os = require('node:os');
@@ -15,11 +15,10 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 const { GithubError, IN_PROGRESS_LABEL, readClaim } = require('./claim');
 const pulls = require('./pulls');
 const period = require('./period');
-const { collapse } = require('./files');
+const { collapse, codeSpan } = require('./files');
 const lock = require('./lock');
 const { LABELS } = require('../issues/record-vocabulary');
-
-const baseState = () => require('./base-state');
+const { testIdOf, verdictKey, failingCount, factLines } = require('./base-verdict');
 
 const BODY_LIMIT = 65536;
 const LIST_MAX = 10;
@@ -44,7 +43,7 @@ function formOf(failing) {
 }
 
 const isInstall = (failing) => failing.failure === 'install';
-const countOf = (failing) => baseState().failingCount(failing.tests);
+const countOf = (failing) => failingCount(failing.tests);
 
 function issueTitle(failing) {
   const form = formOf(failing);
@@ -66,7 +65,6 @@ const publish = (line, scrub) => redactOrWithhold(scrub(String(line))).text;
 function listLines(failing, scrub = identity, { lineMax = Infinity } = {}) {
   const cut = (text) => (text.length > lineMax ? text.slice(0, Math.max(lineMax - 3, 0)) + '...' : text);
   if (isInstall(failing)) return (failing.installTail || []).slice(-TAIL_MAX).map((l) => cut(publish(l, scrub)));
-  const { testIdOf } = baseState();
   const seen = new Set();
   const lines = [];
   for (const raw of failing.tests || []) {
@@ -82,23 +80,17 @@ function listLines(failing, scrub = identity, { lineMax = Infinity } = {}) {
 
 // Lines as a fenced code block: shapeGate reads fenced text as quoted, so a failing line holding TODO or TBD cannot make it
 // drop the issue. The fence is longer than any backtick run in the lines, so a line holding backticks cannot close it early.
+// A loop finds the longest run, not Math.max(...runs), which enough runs would overflow (files.js's codeSpan does the same).
 function fenced(lines) {
-  const runs = lines.join('\n').match(/`+/g) || [];
-  const fence = '`'.repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
+  let longest = 0;
+  for (const [run] of lines.join('\n').matchAll(/`+/g)) longest = Math.max(longest, run.length);
+  const fence = '`'.repeat(Math.max(3, longest + 1));
   return [fence, ...lines, fence];
-}
-
-// A path as an inline code span, with a backtick run longer than any inside it.
-function codeSpan(text) {
-  const runs = text.match(/`+/g) || [];
-  const tick = '`'.repeat(Math.max(1, ...runs.map((r) => r.length + 1)));
-  return runs.length ? tick + ' ' + text + ' ' + tick : tick + text + tick;
 }
 
 // The distinct failing test files, in the order the failing lines name them (each id's leading path token).
 function keyFiles(failing) {
   if (isInstall(failing)) return [];
-  const { testIdOf } = baseState();
   const files = [];
   for (const raw of failing.tests || []) {
     const token = testIdOf(raw).split(/\s/)[0];
@@ -119,7 +111,7 @@ const failsClause = (failing) => (isInstall(failing) ? 'fails its install step' 
 
 // The machine's facts that differ, in the lead's words: "git went from 2.47.1 to 2.48.0, the system from 27.2 to 27.3".
 function wentFrom(failing) {
-  return baseState().factLines(failing.machineThen, failing.machineNow)
+  return factLines(failing.machineThen, failing.machineNow)
     .map((p) => /^(.*?) (\S+) → (\S+)$/.exec(p)).filter(Boolean)
     .map((m, i) => m[1] + (i === 0 ? ' went' : '') + ' from ' + m[2] + ' to ' + m[3]).join(', ');
 }
@@ -180,7 +172,7 @@ function currentStateOf(failing, pulls) {
     const run = failing.lastPassedRun;
     const then = failing.machineThen;
     const onDay = then && then.at ? ' on ' + dayOf(then.at) : '';
-    const diff = baseState().factLines(then, failing.machineNow);
+    const diff = factLines(then, failing.machineNow);
     let second;
     if (failing.lastPassed === failing.base) second = 'Main at ' + sha + ' passed on the engine\'s machine' + onDay + ' and fails now, so the machine changed.';
     else if (run && run.same === false) second = head + '. The last base that passed there, ' + lp + ', fails ' + run.tests + ' now, so the machine changed.';
@@ -270,7 +262,6 @@ const verdictWords = (failing) => ({
 // The claim variant of a reopened or passed comment is another text, so it hashes apart: a plain comment posted after the claim is
 // released is not taken for the claim one's repeat.
 function keyHash(failing, claimed = false) {
-  const { verdictKey } = baseState();
   const variant = claimed ? '|claimed' : '';
   return crypto.createHash('sha256').update(verdictKey(failing.failure, failing.tests) + '|' + formOf(failing) + variant).digest('hex').slice(0, 12);
 }
@@ -456,7 +447,6 @@ function fileNew(ctx, slug, { failing, held, key, record, say }) {
 async function follow(ctx, { repo, failing, held = 0, record, say }) {
   const slug = slugOf(repo);
   const repoName = nameOf(slug);
-  const { verdictKey } = baseState();
   const key = verdictKey(failing.failure, failing.tests);
   const form = formOf(failing);
   const o = { repoName, held, scrub: scrubOf(ctx) };

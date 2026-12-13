@@ -141,6 +141,15 @@ test('verdictKey ignores order, duplicates and durations', () => {
   assert.strictEqual(bs.failingCount([]), 0);
 });
 
+test('splitVerdictKey is verdictKey\'s inverse, for a tests key and an install key', () => {
+  const bv = require(path.join(LIB, 'base-verdict'));
+  for (const k of [bs.verdictKey('tests', [...TESTS, 'not ok 12 - tests/x2.test.js (1.5ms)']), bs.verdictKey('install', [])]) {
+    const { failure, tests } = bv.splitVerdictKey(k);
+    assert.strictEqual(bv.verdictKey(failure, tests), k);
+  }
+  assert.deepStrictEqual(bv.splitVerdictKey(bs.verdictKey('install', [])), { failure: 'install', tests: [] });
+});
+
 test('Review Focus 5: a v 2 file reads as empty, is not written over, and is said once', () => {
   const dir = tmp();
   const text = JSON.stringify({ v: 2, repos: { x: 1 } });

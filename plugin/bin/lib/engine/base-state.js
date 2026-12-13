@@ -17,6 +17,7 @@ const events = require('./events');
 const baseTest = require('./base-test');
 const { stopped } = require('./item-state');
 const { runTest } = require('./test-step');
+const { testIdOf, verdictKey, splitVerdictKey, failingCount, factLines } = require('./base-verdict');
 
 const BASES_FILE = 'bases.json';
 const BASE_RETRY_MS = 3600000;
@@ -132,16 +133,6 @@ function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, arg
   return { git, system: sys ? `${sys[1]}.${sys[2]}` : null, node: String(version).replace(/^v/, '') };
 }
 
-// A failing line up to its failure text: the file and the test name, without the runner's marker, duration or directive.
-function testIdOf(line) {
-  return String(line).trim()
-    .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
-    .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
-}
-const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
-const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
-const failingCount = (lines) => idSet(lines).length;
-
 // Item folders of this repository the engine holds on this machine: a checkpoint that reads and has not ended.
 function itemsHeld(dir, repo) {
   return readAll(dir, { accept: (cp) => !cp.ending && (itemOf(cp.item) || {}).repo === repo }).length;
@@ -149,17 +140,6 @@ function itemsHeld(dir, repo) {
 
 const sha7 = (sha) => String(sha).slice(0, 7);
 const dayOf = (at) => String(at).slice(0, 10);
-
-function factLines(then, now) {
-  const parts = [];
-  const show = (v) => (v === null || v === undefined ? 'unknown' : v);
-  for (const [key, label] of [['git', 'git'], ['system', 'the system'], ['node', 'node']]) {
-    const a = then ? then[key] : undefined;
-    const b = now ? now[key] : undefined;
-    if ((a === undefined ? null : a) !== (b === undefined ? null : b)) parts.push(`${label} ${show(a)} → ${show(b)}`);
-  }
-  return parts;
-}
 
 // The block `engine status` prints for a failing repository, with the issue line once its issue is filed. machineThen is the last
 // pass's facts with its `at`; machineNow the facts now.
@@ -479,8 +459,7 @@ async function retryPendingClose(ctx, { repo, say = noSay }) {
   const tried = Date.parse(pending.triedAt);
   if (Number.isFinite(tried) && ctx.now() - tried < BASE_RETRY_MS) return 'pending';
   const form = pending.filedChanged;
-  const key = typeof pending.filedTests === 'string' ? pending.filedTests : '';
-  const [failure, ...tests] = key.split('\n');
+  const { failure, tests } = splitVerdictKey(typeof pending.filedTests === 'string' ? pending.filedTests : '');
   // the entry onPassed reads: the base that passed, and the verdict the issue was filed or last commented for
   const failing = { issue: pending.issue, base: pending.base, failure, tests, changed: form, lastPassed: form === 'cannot-tell' ? null : pending.base, filedTests: pending.filedTests, filedChanged: form };
   const finished = await callIssue(ctx, 'onPassed', repo, failing, say);
