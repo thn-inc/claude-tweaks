@@ -48,7 +48,7 @@ files:
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
-- **Action:** match the reason (`claimed`, `not-ready`, `not-granted`, `edit-left`, `blocked`, `part-not-merged`, `failing-base`, `given-back`, `not-small`, `set-aside`, `part-of-an-order`, `body-too-long`, `screen-path`, `conventions-too-long`), fix it on the issue, and name the item again.
+- **Action:** match the reason (`claimed`, `not-ready`, `not-granted`, `edit-left`, `blocked`, `part-not-merged`, `failing-base`, `given-back`, `not-small`, `set-aside`, `part-of-an-order`, `body-too-long`, `screen-path`, `conventions-too-long`; behind `engine-takes-wider` also `large`, `no-write-path` and `scored-file`), fix it on the issue, and name the item again.
 - **Should feel:** specific. The line names the number or the path that decided it.
 - **Should understand:**
   - The project card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
@@ -110,3 +110,4 @@ files:
 - Updated during the build of #7005 (run `2026-12-12T145615-spec-7005`): step 3 says the Build worker's brief opens with the limits of its working copy — the Bash rule, the test command's form, and that the whole suite is not the worker's to prove.
 - Updated during the build of #7026 (run `2026-12-12T194620-spec-7026`): step 2 adds `part-not-merged`, says a part of an order goes on to its size behind the `engine-takes-wider` setting line, and says a built part gets its order's body as material. `files:` adds `plugin/bin/lib/engine/order.js`.
 - Updated at wrap-up of #7019 (run `2026-12-13T054459-spec-7019`): step 2 adds `edit-left`, the engine's own label on an accepted issue with an edit left for the maintainer, read after not granted and before an open blocker.
+- Updated during the build of #7015 (run `2026-12-13T170928-spec-7015`): step 3 adds the refusal reasons `large`, `no-write-path` and `scored-file`, which the door gives behind `engine-takes-wider`.
