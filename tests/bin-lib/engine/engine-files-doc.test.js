@@ -212,7 +212,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json', '`liveness`',
     'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
-    'base-tests.json', 'base-test.out', 'settings-taken.json', 'bases.json', 'bases/{owner}-{name}/work/',
+    'base-tests.json', 'base-test.out', 'settings-taken.json', 'edits-left.jsonl', 'bases.json', 'bases/{owner}-{name}/work/',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
@@ -472,4 +472,17 @@ test('#7027: the Paths table has a closed-orders.json row naming its shape, its 
   const rest = row.slice(1).join(' | ');
   for (const k of ['`{v: 1, orders}`', '`repo`', '`number`', '`parts`', '`closedAt`', `at most ${require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).KEEP_PER_REPO}`, 'order-close.js', 'engine status']) assert.ok(rest.includes(k), k);
   assert.strictEqual(require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).CLOSED_ORDERS_FILE, 'closed-orders.json');
+});
+
+test('#7019: the doc names the label edit-left and its door verdict, the decided field editsLeft and the checkpoint key editLeft with its steps', () => {
+  const CP = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'checkpoint'));
+  const text = docText();
+  const kinds = section(text, 'Event kinds').join('\n');
+  for (const s of ['`editsLeft` (#7019)', 'the engine puts its own label `edit-left` on the issue', 'reason `edit-left`, whatever the setting line says']) assert.ok(kinds.includes(s), s);
+  const fields = section(text, 'Required fields').join('\n');
+  assert.ok(fields.includes('`editLeft` is `null` or `{edits, step}` (#7019)'), 'the editLeft sentence');
+  assert.ok(fields.includes('`branchVisit`, `editLeft`, `askedEdits`. `base` is'), 'askedEdits in the additive keys');
+  assert.ok(fields.includes('`askedEdits` is `null` or a list of strings (#7019)'), 'the askedEdits sentence');
+  for (const step of CP.EDIT_LEFT_STEPS) assert.ok(fields.includes('`' + step + '`'), step);
+  assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is the newest'), 'the add-only note (Task 2)');
 });

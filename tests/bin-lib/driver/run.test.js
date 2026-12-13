@@ -9581,3 +9581,14 @@ test('#6118 an index-flag stop after a fail/exit envelope neither counts nor is 
   assert.deepEqual(ctxs[0].implementerLaunch, { status: 'fail', reason: 'exit', sharedCause: false, counts: false });
   assert.deepEqual([facts.implementerLaunch, facts.sharedCause], [{ status: 'fail', reason: 'exit', counts: false }, false]);
 });
+
+test('#7019 neutralize keepBareRefs: a bare #N stays; every other reference, the closing keyword and the @ are treated as by default', () => {
+  const text = 'Fixes #12 and closes owner/repo#3, see https://github.com/a/b/issues/4 and GH-5\n@alice';
+  const kept = neutralize(text, { keepBareRefs: true });
+  assert.ok(kept.includes('#12'), kept);
+  for (const gone of ['owner/repo#3', 'github.com/a/b/issues/4', 'GH-5', 'Fixes']) assert.ok(!kept.includes(gone), `${gone}: ${kept}`);
+  assert.ok(kept.includes('@\u200Balice') && !kept.includes('@alice'), kept);
+  assert.ok(!kept.includes('\n'));
+  assert.strictEqual(neutralize(text, {}), neutralize(text), 'no option is the default');
+  assert.ok(!neutralize(text).includes('#12'), 'the default still removes a bare #N');
+});

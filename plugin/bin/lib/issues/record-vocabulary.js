@@ -27,6 +27,8 @@ const LABELS = {
   BOT_PARKED: 'bot:parked',
   WONTFIX: 'wontfix',
   ENGINE_SETTINGS: 'engine-settings',
+  // The engine's own (#7019): an accepted issue with an edit on GitHub left for the maintainer. Counted only as the engine's last change (engine/admin-labels.js engineLabelState), never by presence.
+  EDIT_LEFT: 'edit-left',
   SOLUTION_UNJUSTIFIED: 'solution:unjustified',
   // Read-side legacy fallback — PERMANENT cross-project support (other repos' records keep framing:baked labels, pre-rename); removable only at a major version that drops pre-rename repo support. [IL-85] Never emitted.
   FRAMING_BAKED: 'framing:baked',
