@@ -135,14 +135,14 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
     noticeNotCounted(say, number, LABELS.SET_ASIDE, door.aside, noticed);
   }
   const v = verdict(door.facts, release);
-  let late = null; // a screen path or conventions over the limit are refused after the repository's setup waits (the card's tests.*, the policy)
+  let late = null; // a verdict a card mark decided (a screen path, a path no worker may write, a scored file, conventions over the limit, large, and behind the line a body over the limit or not small) is refused after the repository's setup waits (the card's tests.*, the policy)
   if (v.verdict === null) {
     if (v.outside === 'claimed') return refusal(ctx, 'claimed', v.text);
     return refusal(ctx, v.why === 'not-granted' ? 'not-granted' : 'not-ready', v.text); // a closed item never gets here: admit refused it above
   }
   if (v.verdict === 'waits') return refusal(ctx, v.reason, v.text);
   if (v.verdict === 'session') {
-    if (v.reason === 'screen-path' || v.reason === 'conventions-too-long') late = v;
+    if (door.facts.card) late = v; // the card was read only because no early mark decided: a card mark did
     else return refusal(ctx, v.reason, v.text);
   }
   const card = door.card;

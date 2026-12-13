@@ -829,6 +829,14 @@ test('AC5: with the setting line on, a part\'s plan carries its order; a single 
   assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
 });
 
+test('#7015: a size:high item behind the line, in a repository whose tests.affected is unusable, waits on setup like a screen-path item and writes no refused event', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:high', LABELS.AUTO_BUILD] });
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('affected: npm test', 'affected: "npm test && ls"'), sha7: '3fa9c02' });
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
 test('#7015: a size:high item behind the line is refused large, and the refused event carries the text; a not-small refusal\'s event carries none', () => {
   const w = withIssue(world(), { labels: ['ready', 'size:high', LABELS.AUTO_BUILD] });
   const r = run(w, { policy: WIDER_POLICY });
