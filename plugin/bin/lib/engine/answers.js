@@ -501,7 +501,14 @@ async function carry(s, cp, { tripBack, materialOf, only = null }) {
   let newestWord = null; // `only`: the newest answer's word; one outside `only` is carried out as today, so nothing is
   for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
-    if (only) { if (parsed.kind === 'answer') { newestWord = parsed.word; if (only.includes(parsed.word)) found.push({ c, parsed }); } } else if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    if (only) {
+      if (parsed.kind === 'answer') {
+        newestWord = parsed.word;
+        if (only.includes(parsed.word)) found.push({ c, parsed });
+      }
+      continue;
+    }
+    if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') found.push({ c, parsed });

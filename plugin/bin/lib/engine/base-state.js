@@ -330,7 +330,7 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
     if (base === mainHead) recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
     return { started: false };
   }
-  const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
+  const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
   const now = isoOf(ctx);
   const failing = {
     since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
@@ -370,9 +370,8 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
 
   // a verdict again (the main run is skipped when only the judgment is due)
   const rejudge = async (current, { base, failure, tests }) => {
-    const judged = await judgeFailingBase({ ...ctx }, { repo, card, failure, tests, base, say });
-    const next = { ...current, base, failure, tests, changed: judged.changed, lastPassed: judged.lastPassed, machineThen: judged.machineThen, machineNow: judged.machineNow, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge };
-    return next;
+    const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
+    return { ...current, base, failure, tests, changed: judged.changed, lastPassed: judged.lastPassed, machineThen: judged.machineThen, machineNow: judged.machineNow, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge };
   };
   const settle = (next, verdictChanged) => {
     if (!recordFailing(ctx.dir, repo, next, { say })) return 'idle';

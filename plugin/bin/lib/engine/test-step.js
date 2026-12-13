@@ -225,11 +225,12 @@ async function installedAndTested({ ctx, at, tree, before, line, install, signal
   if (result === null || typeof result !== 'object' || !OUTCOMES.includes(result.outcome)) {
     return fault(`the test command answered with no usable outcome${putBack(at, tree)}`);
   }
+  const launchFailed = result.outcome === 'failed' && result.reason === 'launch-error';
   const out = {
     outcome: result.outcome, reason: result.reason === undefined ? null : result.reason, output: typeof result.output === 'string' ? result.output : '',
     cut: result.cut === true, treeMoved: false,
-    setupFault: result.outcome === 'failed' && result.reason === 'launch-error',
-    faultStep: result.outcome === 'failed' && result.reason === 'launch-error' ? 'test' : null,
+    setupFault: launchFailed,
+    faultStep: launchFailed ? 'test' : null,
     detail: result.detail ? collapse(result.detail, DETAIL_MAX) : null,
   };
   try {
