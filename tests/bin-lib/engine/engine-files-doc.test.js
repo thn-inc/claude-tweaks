@@ -424,6 +424,21 @@ test('#7016: the doc names the Needs line, the sent-back note, the limit-note ki
   assert.ok(text.includes('The builder says, not checked:'), 'the Needs: other hold text');
 });
 
+test('#7006: the paths table has a baseline-medium.json row and the shapes bullet names its fields', () => {
+  const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`plugin/engine/baseline-medium.json`');
+  assert.ok(row, 'a Paths row for plugin/engine/baseline-medium.json');
+  const rest = row.slice(1).join(' | ');
+  assert.ok(rest.includes('tools/engine-baseline.js --size medium'), 'names the tool');
+  assert.ok(rest.includes('engine report'), 'names the reader');
+  const shapes = section(docText(), 'Where the shapes live').join('\n');
+  assert.ok(shapes.includes('validateCommittedBaseline'));
+  const committed = shapes.slice(shapes.indexOf('committedBaseline'));
+  assert.ok(committed.includes('`size:medium`'), 'the size value');
+  for (const k of ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']) {
+    assert.ok(committed.includes('`' + k + '`'), 'field ' + k);
+  }
+});
+
 test('the shapes.js bullet spells the Needs words as NEEDS_WORDS does', () => {
   const bullet = section(docText(), 'Where the shapes live').find((l) => l.includes('`NEEDS_WORDS`'));
   assert.ok(bullet, 'the section has a NEEDS_WORDS bullet');

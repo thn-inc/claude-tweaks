@@ -1,15 +1,16 @@
 'use strict';
-// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane. Every test
-// builds its own archive, transcripts and fake gh runner; nothing reads the real machine.
+// The v6 baseline (#6389): the median weighted points per merged size:low record of v6's session lane
+// (and, by the same rule, per merged size:medium record). Every test builds its own archive,
+// transcripts and fake gh runner; nothing reads the real machine.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scratchDir } = require('../../helpers/tmp-dir');
+const { scratchDir, removeScratchDir } = require('../../helpers/tmp-dir');
 const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
-const { RULE, MAX_RECORDS, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline } = require(path.join(LIB, 'engine', 'baseline'));
+const { RULE, SIZES, ruleFor, MAX_RECORDS, computeBaseline, selectRuns, familyOf, attribute, pointsOf, median, validateBaseline, committedBaseline, validateCommittedBaseline } = require(path.join(LIB, 'engine', 'baseline'));
 // The command line lives in tools/ (only worker.js under lib/engine/ may start a process).
 const { run } = require(path.join(__dirname, '..', '..', '..', 'tools', 'engine-baseline'));
 
@@ -60,13 +61,13 @@ function world() {
       }
     },
     // One record that qualifies on every filter.
-    addQualifying(record, { mergedAt, runId, outputTokens = 1000000 }) {
+    addQualifying(record, { mergedAt, runId, outputTokens = 1000000, size = 'size:low' }) {
       const sessionId = `s-${record}`;
       const pr = 10000 + record;
       w.addRun(runId || `2026-11-01T000000-record-${record}`, { sessionId, pr });
       w.addTranscript(sessionId, [line(`m-${record}`, 'claude-opus-5-5', [0, outputTokens, 0, 0])]);
       prs.set(pr, { state: 'MERGED', mergedAt, closingIssuesReferences: [{ number: record }] });
-      issues.set(record, { labels: [{ name: 'size:low' }], state: 'CLOSED' });
+      issues.set(record, { labels: [{ name: size }], state: 'CLOSED' });
     },
     runner(args) {
       calls.push(args.join(' '));
@@ -1184,4 +1185,247 @@ test('AC8.1: RULE, the report fixture and docs/engine-setup.md state the split',
   for (const word of ['unattributedTokens', 'sessionRuns', 'attributedPoints', 'unattributedPoints']) {
     assert.ok(files.includes(word), `engine-files.md lacks ${word}`);
   }
+});
+
+test('AC1.1: size:medium counts only medium records and skips each low one as not-size-medium', async () => {
+  const w = world();
+  for (let r = 1; r <= 3; r++) w.addQualifying(r, { mergedAt: day(r) });
+  for (let r = 4; r <= 6; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+  assert.deepStrictEqual(b.records.map((r) => r.record), [6, 5, 4]);
+  for (const record of [1, 2, 3]) assert.ok(b.skipped.some((s) => s.record === record && s.reason === 'not-size-medium'), `record ${record}`);
+  assert.strictEqual(b.rule, ruleFor('size:medium'));
+});
+
+test('AC1.2: with no size the result is today\'s', async () => {
+  const w = world();
+  for (let r = 1; r <= 3; r++) w.addQualifying(r, { mergedAt: day(r) });
+  for (let r = 4; r <= 6; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW });
+  assert.deepStrictEqual(b.records.map((r) => r.record), [3, 2, 1]);
+  for (const record of [4, 5, 6]) assert.ok(b.skipped.some((s) => s.record === record && s.reason === 'not-size-low'), `record ${record}`);
+  assert.strictEqual(b.rule, RULE);
+  assert.deepStrictEqual(Object.keys(b), ['v', 'median', 'records', 'date', 'rule', 'weights', 'thin', 'skipped']);
+});
+
+test('AC2.1: 31 qualifying medium records count the 30 most recently merged; the oldest is over-cap', async () => {
+  const w = world();
+  for (let r = 1; r <= 31; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const b = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+  assert.strictEqual(b.records.length, 30);
+  assert.ok(b.skipped.some((s) => s.record === 1 && s.reason === 'over-cap'));
+});
+
+test('ruleFor: size:low is RULE and size:medium is RULE with its one size:low replaced', () => {
+  assert.deepStrictEqual(SIZES, ['size:low', 'size:medium']);
+  assert.strictEqual(ruleFor('size:low'), RULE);
+  assert.strictEqual(RULE.split('size:low').length, 2);
+  assert.strictEqual(ruleFor('size:medium'), RULE.replace('size:low', 'size:medium'));
+  assert.ok(ruleFor('size:medium').startsWith('The thirty most recently merged size:medium records that v6'));
+  assert.throws(() => ruleFor('size:large'), TypeError);
+});
+
+test('computeBaseline rejects a size outside SIZES with a TypeError', async () => {
+  const w = world();
+  await assert.rejects(computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:large' }), TypeError);
+});
+
+async function mediumFull(n, extra = () => {}) {
+  const w = world();
+  for (let r = 1; r <= n; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  extra(w);
+  return computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW, size: 'size:medium' });
+}
+
+test('AC3.1: the committed form has exactly its keys, no path and no session or run id', async () => {
+  const c = committedBaseline(await mediumFull(3));
+  assert.deepStrictEqual(Object.keys(c), ['v', 'size', 'median', 'count', 'date', 'rule', 'weights', 'thin', 'records', 'skipped']);
+  for (const r of c.records) assert.deepStrictEqual(Object.keys(r), ['record', 'pr', 'mergedAt', 'points']);
+  const text = JSON.stringify(c, null, 2);
+  const ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m;
+  assert.ok(!ABSOLUTE.test(text));
+  assert.ok(!text.includes('sessionId') && !text.includes('runId'));
+  assert.deepStrictEqual(validateCommittedBaseline(c), { ok: true, errors: [] });
+  assert.strictEqual(c.weights, WEIGHTS.measured);
+});
+
+test('AC2.2: nine qualifying medium records give thin: true in the committed form', async () => {
+  const c = committedBaseline(await mediumFull(9));
+  assert.strictEqual(c.count, 9);
+  assert.strictEqual(c.thin, true);
+});
+
+test('AC10.1: three skip reasons come through as { record, reason }, sorted by record number', async () => {
+  const full = await mediumFull(3);
+  const c = committedBaseline({ ...full, skipped: [{ record: 9, reason: 'no-pr' }, { record: 2, reason: 'over-cap' }, { record: 5, reason: 'not-size-medium' }] });
+  assert.deepStrictEqual(c.skipped, [{ record: 2, reason: 'over-cap' }, { record: 5, reason: 'not-size-medium' }, { record: 9, reason: 'no-pr' }]);
+});
+
+test('committedBaseline reads the size from the rule and refuses an unknown rule', async () => {
+  const medium = await mediumFull(2);
+  assert.strictEqual(committedBaseline(medium).size, 'size:medium');
+  const w = world();
+  w.addQualifying(1, { mergedAt: day(1) });
+  const low = await computeBaseline({ archiveDir: w.archive, configDirs: [w.config], weights: WEIGHTS, runner: w.runner, now: NOW });
+  assert.strictEqual(committedBaseline(low).size, 'size:low');
+  assert.throws(() => committedBaseline({ ...medium, rule: 'other' }), TypeError);
+});
+
+test('validateCommittedBaseline refuses each broken field and accepts an unknown one', async () => {
+  const valid = committedBaseline(await mediumFull(3));
+  const broken = [{ v: 0 }, { v: 1.5 }, { size: 'size:large' }, { median: -1 }, { count: 0 }, { count: valid.count + 1 },
+    { date: '2026-1-1' }, { weights: '' }, { weights: '28 Nov' }, { rule: '' }, { rule: 'other' }, { thin: !valid.thin }, { median: '1' }, { median: NaN },
+    { records: [{ record: 1 }], count: 1 }, { skipped: [{ record: 1 }] }];
+  for (const patch of broken) assert.strictEqual(validateCommittedBaseline({ ...valid, ...patch }).ok, false, JSON.stringify(patch));
+  assert.strictEqual(validateCommittedBaseline({ ...valid, extra: 1 }).ok, true);
+  assert.strictEqual(validateCommittedBaseline({ ...valid, v: 2 }).ok, true);
+});
+
+// --size medium (#7006): the committed projection goes under the checkout's plugin/engine/.
+const MEDIUM_FILE = (root) => path.join(root, 'plugin', 'engine', 'baseline-medium.json');
+const sizeIo = (w, root, extra = {}) => { const io = w.io(); io.deps.root = root; Object.assign(io.deps, extra); return io; };
+const sizeArgv = (w, ...more) => [...more, '--archive', w.archive, '--config-dir', w.config, '--engine-dir', w.engine];
+
+test('AC4.1: --size medium writes plugin/engine/baseline-medium.json under root and prints one line', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  for (let r = 1; r <= 10; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 0, io.stderr);
+  const c = JSON.parse(readText(MEDIUM_FILE(root)));
+  assert.deepStrictEqual(validateCommittedBaseline(c), { ok: true, errors: [] });
+  assert.strictEqual(c.size, 'size:medium');
+  assert.strictEqual(c.weights, WEIGHTS.measured);
+  assert.strictEqual(io.stdout, `baseline: size:medium, median ${Number(c.median.toFixed(4))} points over ${c.count} records, measured ${c.date}; written to plugin/engine/baseline-medium.json\n`);
+  assert.deepStrictEqual(fs.readdirSync(w.engine), ['weights.json']);
+});
+
+test('AC4.2: --size large exits 2 with the usage line, and --size with no value exits 2', async () => {
+  const w = world();
+  const io = sizeIo(w, path.join(w.root, 'checkout'));
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'large'), io.deps), 2);
+  assert.ok(io.stderr.includes('usage: node tools/engine-baseline.js'));
+  const io2 = sizeIo(w, path.join(w.root, 'checkout'));
+  assert.strictEqual(await run(['--size'], io2.deps), 2);
+  assert.ok(io2.stderr.includes('usage: node tools/engine-baseline.js'));
+});
+
+test('AC4.3: no --size writes baseline.json in the engine folder as today and nothing under root', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(w.argv(), io.deps), 0, io.stderr);
+  assert.ok(fs.existsSync(path.join(w.engine, 'baseline.json')));
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+});
+
+test('AC7.1: --help names --size', async () => {
+  const w = world();
+  const io = w.io();
+  assert.strictEqual(await run(['--help'], io.deps), 0);
+  assert.ok(io.stdout.includes('--size'));
+});
+
+test('AC8.1, AC8.2: with no root dep the file goes under the folder above tools/, and the archive still resolves through git\'s common dir', async () => {
+  const w = world();
+  const main = path.join(w.root, 'main');
+  fs.mkdirSync(path.join(main, '.claude-tweaks', 'pipelines'), { recursive: true });
+  w.addQualifying(1, { mergedAt: day(1), size: 'size:medium' });
+  fs.renameSync(w.archive, path.join(main, '.claude-tweaks', 'pipelines', 'archive'));
+  const written = [];
+  const io = w.io();
+  io.deps.git = () => `${path.join(main, '.git')}\n`;
+  io.deps.writeFile = (file, text) => { written.push(file); assert.ok(text.endsWith('\n')); };
+  // Run from another folder: under npm test the cwd is the checkout, so a cwd default would pass unnoticed there.
+  const cwd = process.cwd();
+  process.chdir(w.root);
+  try {
+    assert.strictEqual(await run(['--size', 'medium', '--config-dir', w.config, '--engine-dir', w.engine], io.deps), 0, io.stderr);
+  } finally {
+    process.chdir(cwd);
+  }
+  assert.deepStrictEqual(written, [MEDIUM_FILE(path.join(__dirname, '..', '..', '..'))]);
+});
+
+test('AC9.1: nine qualifying records write thin: true, exit 0 and print the thin line', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  for (let r = 1; r <= 9; r++) w.addQualifying(r, { mergedAt: day(r), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 0, io.stderr);
+  assert.strictEqual(JSON.parse(readText(MEDIUM_FILE(root))).thin, true);
+  const lines = io.stdout.trim().split('\n');
+  assert.strictEqual(lines.length, 2);
+  assert.strictEqual(lines[1], 'the baseline is thin: 9 records; the report will say the bar is not readable');
+});
+
+test('AC9.2: no qualifying medium record writes nothing and exits 1', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'medium'), io.deps), 1);
+  assert.strictEqual(io.stderr, 'baseline: no size:medium record qualifies; nothing written\n');
+  assert.strictEqual(io.stdout, '');
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+});
+
+test('--size low behaves exactly as no --size', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1) });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'low'), io.deps), 0, io.stderr);
+  assert.strictEqual(w.written().records.length, 1);
+  assert.strictEqual(fs.existsSync(path.join(root, 'plugin')), false);
+  assert.ok(io.stdout.startsWith('baseline: 1.35 over 1 records, thin -> '));
+});
+
+test('the last --size wins', async () => {
+  const w = world();
+  const root = path.join(w.root, 'checkout');
+  w.addQualifying(1, { mergedAt: day(1), size: 'size:medium' });
+  const io = sizeIo(w, root);
+  assert.strictEqual(await run(sizeArgv(w, '--size', 'low', '--size', 'medium'), io.deps), 0, io.stderr);
+  assert.ok(fs.existsSync(MEDIUM_FILE(root)));
+});
+
+const MEDIUM_BASELINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'baseline-medium.json');
+
+test('AC5.1, AC5.2: the committed medium baseline exists, validates and is size:medium (red while the file is absent)', () => {
+  assert.ok(fs.existsSync(MEDIUM_BASELINE), 'plugin/engine/baseline-medium.json is committed');
+  const text = readText(MEDIUM_BASELINE);
+  const committed = JSON.parse(text);
+  assert.deepStrictEqual(validateCommittedBaseline(committed), { ok: true, errors: [] });
+  assert.strictEqual(committed.size, 'size:medium');
+  const ABSOLUTE = /(^|[\s"'`(])(\/Users\/|\/home\/|[A-Za-z]:\\)/m;
+  assert.ok(!ABSOLUTE.test(text));
+  assert.ok(!text.includes('sessionId'));
+  assert.ok(!text.includes('runId'));
+});
+
+test('AC6.1: the medium baseline is on both guarded lists', () => {
+  const { resolveBlastRadiusConfig } = require('../../../plugin/bin/lib/blast-radius-cli.js');
+  const { isSensitivePath } = require('../../../plugin/bin/lib/issues/blast-radius.js');
+  const { parseProjectCard } = require('../../../plugin/bin/lib/engine/shapes.js');
+  const { matchesAny } = require('../../../plugin/bin/lib/engine/paths.js');
+  const root = path.join(__dirname, '..', '..', '..');
+  const policy = path.join(root, '.claude-tweaks', 'policy.yml');
+  const home = scratchDir('ct-medium-home-');
+  let mergeSensitivePaths;
+  try {
+    ({ mergeSensitivePaths } = resolveBlastRadiusConfig({
+      git: () => root + '\n',
+      readFile: (p) => (p.endsWith(path.join('.claude-tweaks', 'policy.yml')) ? readText(policy) : null),
+      runDir: null,
+      env: { HOME: home },
+      homeDir: home,
+    }));
+  } finally {
+    removeScratchDir(home);
+  }
+  const card = parseProjectCard(readText(path.join(root, '.claude-tweaks', 'project-card.yml')));
+  assert.strictEqual(isSensitivePath('plugin/engine/baseline-medium.json', mergeSensitivePaths), true);
+  assert.strictEqual(matchesAny('plugin/engine/baseline-medium.json', card.guarded), true);
 });
