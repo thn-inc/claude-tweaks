@@ -743,14 +743,11 @@ function substituteVars(tokens, vars, singleQuoted, spanKinds, ambiguous) {
     const name = m[1] || m[2];
     if (!vars.has(name)) return tok;
     // #4248: a BARE reference to a value holding whitespace is word-split by bash, so it is
-    // no single word: a redirect target is an ambiguous redirect (writes nothing). The token
-    // stays unsubstituted, so every other consumer (git targets, mkdir, cd) reads it as the
-    // unresolved variable it already handles; `ambiguous` (token index -> `$` offset) lets
-    // the redirect scan tell this case apart. A quoted reference is one word and substitutes.
-    if (/\s/.test(vars.get(name)) && kinds && kinds[m.index] === 'b') {
-      if (ambiguous) ambiguous.set(i, m.index);
-      return tok;
-    }
+    // no single word: a redirect target is an ambiguous redirect (writes nothing). `ambiguous`
+    // (token index -> `$` offset) lets the redirect scan skip it. Every other consumer (git
+    // targets, mkdir, cd, the direct-test-run guard) keeps the substituted text, which carries
+    // the whole value as its words. A quoted reference is one word and is not recorded.
+    if (ambiguous && /\s/.test(vars.get(name)) && kinds && kinds[m.index] === 'b') ambiguous.set(i, m.index);
     return tok.slice(0, m.index) + vars.get(name) + tok.slice(m.index + m[0].length);
   });
 }
