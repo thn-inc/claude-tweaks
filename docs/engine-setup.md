@@ -216,7 +216,7 @@ A machine with neither a hub identity nor a keychain item has no token to read. 
 
 ## The sandbox check
 
-`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout. It needs no engine folder, no hub and no GitHub call, and it is the same run `tools/engine-test-step-ci.js` makes in CI.
+`engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` runs a checkout's whole test set the way the engine's Test step runs it, under the engine's macOS test sandbox. Type it in the checkout, at its root or in any folder under it. It needs no engine folder, no hub and no GitHub call, and it is the same run `tools/engine-test-step-ci.js` makes in CI.
 
 It clones the checkout standalone at its HEAD (uncommitted edits are not tested) into a temporary folder whose path is as long as an engine item's, reads the project card from that clone, and runs the card's `tests.baseline` through the Test step. `--command` runs that command in its place. A missing or invalid card exits 2 even with `--command`. `--log` writes the test command's output, then every printed line, to the file. `--last-green` names the engine release of the check's last green run, so the release line can say whether the release changed.
 
@@ -225,7 +225,7 @@ It prints:
 - The verdict line: `engine sandbox (macOS) · engine {release} - passed` or `- failed`.
 - The release line: the default branch has no earlier green run, the last green run used this release, or it used another release, which "may be the cause".
 - When the command passed but its output reports failing tests, a line saying so. That run fails.
-- When tests failed and the output is `node --test` output (TAP or spec), the failing tests, at most ten to a list, each with its file, name and first failure line. When the card's `tests.affected` takes files, each failing file is run once more outside the sandbox, and the tests fall into three lists: those that pass in the ordinary test job and fail under the sandbox ("pass in the ordinary test job" means the file passes when run alone outside the sandbox on the same machine), those that fail outside it too, and those that could not be run again. Any other output gets its last twenty lines.
+- When tests failed and the output is `node --test` output (TAP or spec), the failing tests, at most ten to a list, each with its file, name and first failure line. When the card's `tests.affected` takes files, each failing file is run once more outside the sandbox, and the tests fall into three lists: those that pass in the ordinary test job and fail under the sandbox ("pass in the ordinary test job" means the file passes when run alone outside the sandbox on the same machine), those that fail outside it too, and those that could not be run again. Any other output, and `node --test` output that names no failing test, gets its last twenty lines. A test whose rerun failed shows why after its failure line, as `(rerun failed: …)`.
 - When a test fails, a hint on writing tests without what the sandbox refuses, and where a suite that cannot be is listed.
 - The guard check: the settings file, `.claude-tweaks/policy.yml`, and every list the card's test commands name after `--exclude-from` must be in the checkout, in `merge-sensitive-paths` and on the card's guarded list. A miss prints a line and fails the run even when every test passed.
 
