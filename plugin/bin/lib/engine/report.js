@@ -180,9 +180,7 @@ function readInputs(dir, { readText = files.readText } = {}) {
 
 const TRIP_ORDER = ['tests-failed', 'ci-red', 'convention-not-read', 'finding', 'change', 'conflict'];
 const QUESTION_ENDS = new Set(['decided', 'stopped']);
-// A trip back is a sent-back event to Build; one to plan (a change at a Plan hold, #7021) restarts the plan visit and, as the
-// checkpoint's roundTrips, counts no trip.
-const isTripBack = (e) => e.kind === 'sent-back' && e.to !== 'plan';
+const { isTripBack } = shapes;
 const WORK_ENDS = new Set(['finished', 'interrupted', 'sent-back', 'held', 'stopped']);
 const TOKEN_WAITS = new Set(['tokens', 'no-allowance']);
 const ms = (e) => Date.parse(e.at);

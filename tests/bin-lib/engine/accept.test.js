@@ -180,6 +180,13 @@ test('routeLine reads the shipped example events', (t) => {
   assert.deepStrictEqual(accept.itemEvents(dir, 'thn-inc/claude-tweaks', 1), []);
 });
 
+test('routeLine leaves out a sent-back to plan (a change at a Plan hold restarts the plan visit, no trip back), as the report does', () => {
+  const planned = { kind: 'planned', route: 'medium', stations: ['schedule', 'plan', 'build', 'test', 'review', 'merge', 'accept'] };
+  const restart = { kind: 'sent-back', station: 'plan', step: 'write', to: 'plan', reason: 'change' };
+  assert.strictEqual(accept.routeLine([planned, restart]), 'Medium route · 6 stations, no trip back, no restart · 0 workers');
+  assert.strictEqual(accept.routeLine([planned, restart, { kind: 'sent-back', to: 'build', reason: 'finding' }]), 'Medium route · 6 stations, 1 trip back (finding), no restart · 0 workers');
+});
+
 test('cardFields reads a CRLF card as an LF one', () => {
   const lf = cardText('done');
   assert.deepStrictEqual(accept.cardFields(lf), { did: 'a change.', changed: 'src/a.js (1 line)', decided: 'the smallest one.' });

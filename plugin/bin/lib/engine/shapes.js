@@ -391,6 +391,9 @@ const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const NEED_GITHUB = 'github';
 const NEED_SANDBOX = 'sandbox';
 const NEED_OTHER = 'other';
+// A trip back is a sent-back event to Build; one to plan (a change at a Plan hold, #7021) restarts the plan visit and, as the
+// checkpoint's roundTrips, counts no trip. The report and Accept's route line count trips back by it.
+const isTripBack = (e) => e !== null && typeof e === 'object' && e.kind === 'sent-back' && e.to !== 'plan';
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
 // Read by the planner's task need, the plan check, the Limits table and Give-back act; the `given-back` event's `need` reads it too, through GIVEN_BACK_NEEDS.
@@ -1511,7 +1514,7 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, isTripBack, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,

@@ -86,7 +86,7 @@ function routeLine(events, route) {
   const stations = planned && Array.isArray(planned.stations) ? planned.stations.filter((x) => x !== 'accept').length : 0;
   const reasons = [];
   let trips = 0;
-  for (const e of events.filter((x) => x.kind === 'sent-back')) {
+  for (const e of events.filter(shapes.isTripBack)) {
     trips += 1;
     const reason = String(e.reason ?? '').replace(/-/g, ' ');
     if (!reasons.includes(reason)) reasons.push(reason);
