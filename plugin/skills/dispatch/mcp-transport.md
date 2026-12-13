@@ -158,9 +158,9 @@ The CLI's unlanded-blocker pass needs `gh` for its landing judgment: `bin/dispat
 
 The `driver-lane` pass (`queue-pull-notes.md`) checks each driver-routable candidate's trusted escalation marker through `bin/resolve-record-comments.js`, one batched GraphQL call, and the GitHub MCP server has no generic GraphQL bridge (the #2523 section below). On a `gh`-absent firing with `express-driver-runner: script` the read is therefore unavailable: the pass fails open, excludes nothing, and prints one `Warning: driver-lane comment read failed — no driver-lane exclusions this pull: {cause}` line, so the session drain keeps the records. Under the default `session` the pass does nothing and prints nothing.
 
-## Step 2 — engine-small card read (#6395)
+## Step 2 — engine-small door reads (#6395, #7013)
 
-The `engine-small` pass (`queue-pull-notes.md`) reads the project card with `git show` on the integration branch's `origin/` ref and the key with the local policy resolver, so it needs no `gh` and runs unchanged on `--transport files`. A firing with no `origin/` ref for the branch, an unreadable or invalid card, or the key `off` excludes nothing (the first two print one `Warning: engine-small project card unreadable` line).
+The `engine-small` pass (`queue-pull-notes.md`) reads its gate (policy file and project card) with `git show` on the integration branch's `origin/` ref, so the gate needs no `gh`. The door's per-record reads are GitHub reads, which cannot be made on `--transport files`: every in-line record waits as `unread`, neither lane takes it, and the pull prints the unread Warning with the count. Naming a record (`/claude-tweaks:dispatch #N`) still builds it. A cloud routine drains none of these items, by the maintainer's decision. The fail-open posture is the one the sections above describe (a `Warning:` line, the pass continues); no `_shared` convention covers a gh-absent read beyond them. A firing with no `origin/` ref for the branch, an unreadable policy file or card, or the key `off` excludes nothing (the first two print one `Warning: engine-small ...` line).
 
 ## Step 2 — open-linked-PR exclusion (#1224)
 

@@ -2,10 +2,11 @@
 
 // The single definition of the engine's failing-base marker: a one-line HTML
 // comment in the issue body. The engine's filing code writes it with
-// markerLine; the queue reads it with hasBaseFailedMarker (#6999).
+// markerLine; the door (engine/door.js) reads it with hasBaseFailedMarker
+// (#6999, #7013).
 //
-// Requires nothing but Node built-ins, so dispatch/engine-small.js can load it
-// without the engine's dependency tree.
+// Requires nothing but Node built-ins, so engine/door.js can load it at load
+// time without the engine's dependency tree.
 //
 // Trust: the marker only moves a record out of the engine-small exclusion. It
 // is never evidence of who wrote the issue or that it may be built - the queue

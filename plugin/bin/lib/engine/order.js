@@ -21,12 +21,13 @@ function lib() {
     const refs = require('../issues/cross-repo-refs');
     loaded = {
       GithubError: require('./claim').GithubError,
+      settleRead: require('./claim').settleRead, // the one settlement of a read: claim.js's, which the door's client shares
+      parseRead: require('./claim').parseRead,
       parseDependencies: require('../issues/record-dependencies').parseDependencies,
       parseCrossRepoDependencies: refs.parseCrossRepoDependencies,
       parseCrossRepoRef: refs.parseCrossRepoRef,
       GRAPHQL_INT_MAX: refs.GRAPHQL_INT_MAX,
       symbolicBlockerRefs: require('../issues/blocker-lines').symbolicBlockerRefs,
-      oneLine: require('./files').oneLine,
     };
   }
   return loaded;
@@ -191,7 +192,7 @@ function waitsOn({ github, slug, issue, memo }) {
 
 // The sub-issues of an order, every page. -> { parts } | { none: true } | { missing: true }; a failed read throws GithubError.
 function listParts({ github, slug, number }) {
-  const { GithubError, oneLine } = lib();
+  const { GithubError, settleRead, parseRead } = lib();
   const what = `the parts of ${slug}#${number}`;
   const [owner, name] = slug.split('/');
   const parts = [];
@@ -199,9 +200,8 @@ function listParts({ github, slug, number }) {
   for (let page = 0; page < MAX_PAGES; page++) {
     const r = github.api(argsOf(PARTS_QUERY, owner, name, number, cursor), 'list the parts of an order');
     if ((r.failure || r.status) && notFoundAtIssue(r)) return { missing: true }; // an endpoint-level 404 carries no NOT_FOUND entry: a failed read
-    if (r.failure || r.status) throw new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
-    let repository;
-    try { repository = JSON.parse(r.stdout).data.repository; } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
+    const data = parseRead(what, settleRead(what, r));
+    const repository = data && data.data ? data.data.repository : undefined;
     const issue = repository && repository.issue;
     if (issue === null) return { missing: true };
     const subs = issue && issue.subIssues;

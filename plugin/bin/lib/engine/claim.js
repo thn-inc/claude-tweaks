@@ -85,6 +85,26 @@ class GithubError extends Error {
   }
 }
 
+const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number title body } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
+
+// A GraphQL issue node -> { number, title, body, state, author, labels: [names], parent, order, subIssues: count, blockedBy }; the one shape
+// `readIssue` returns and the session's door client (dispatch/door-github.js) shares.
+function shapeIssue(i) {
+  const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
+  return {
+    number: i.number,
+    title: String(i.title || ''),
+    body: String(i.body || ''),
+    state: i.state,
+    author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
+    labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
+    parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
+    order: i.parent && Number.isInteger(i.parent.number) ? { number: i.parent.number, title: String(i.parent.title || ''), body: String(i.parent.body || '') } : null,
+    subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
+    blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
+  };
+}
+
 // Every call the engine makes to GitHub, by name: the permission of the six (ENGINE_PERMISSIONS) it needs and at what level.
 // `api(args, call)` and `gitEnv({ call })` take a key of this table; a name it does not hold is a CallNameError. A refusal
 // names the call, so the line says which one the six do not cover. `keychainOnly` marks the one call only the keychain path makes.
@@ -182,6 +202,82 @@ function checkSlug(slug) {
 }
 
 const encodePath = (p) => String(p).split('/').map(encodeURIComponent).join('/');
+
+// The error entries of a failed gh graphql call's stdout (gh prints the whole answer there): [] when stdout holds no JSON errors.
+function errorEntries(stdout) {
+  try { const b = JSON.parse(stdout); if (b && Array.isArray(b.errors)) return b.errors.filter((e) => e && typeof e === 'object'); } catch { /* no JSON on stdout */ }
+  return [];
+}
+// Whether one entry is NOT_FOUND at exactly the path `p` (repository,issue: a number that is no issue; repository: one the token cannot see).
+const hasNotFoundAt = (errs, ...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
+
+const ghFailure = (r) => ({ code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: r.error, stderr: r.stderr, stdout: r.stdout });
+
+// Why a graphql call failed (shared with dispatch/door-github.js, #7013; r is { stdout, stderr, error }). gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
+// and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
+// repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
+// repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
+// error entry is gh's own line on stderr read as text.
+function issueFailure(what, r) {
+  const errs = errorEntries(r.stdout);
+  const notFoundAt = (...p) => hasNotFoundAt(errs, ...p);
+  const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
+  const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
+  if (errs.length) {
+    if (notFoundAt('repository', 'issue')) return noIssue();
+    if (notFoundAt('repository')) return noRepo();
+    const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
+    const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
+    return new GithubError(what, oneLine(said || r.error), { failure: denied ? 'permission-denied' : 'network-failure' });
+  }
+  if (/Could not resolve to an Issue with the number/.test(r.stderr)) return noIssue();
+  if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
+  const err = { ...ghFailure(r), stdout: '' };
+  const { failure, status } = classifyGhApiError(err);
+  // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
+  if (status === 404) return new GithubError(what, oneLine(ghErrorText(err) || r.error), { failure: 'network-failure' });
+  return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
+}
+
+// The REST reads createGithub and dispatch/door-github.js (#7013) share; each caller checks the slug first.
+// A read's result `r` ({ stdout, failure, status, error? }): a failed read is a value, made a GithubError here.
+const refusedRead = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
+
+// -> stdout, or null for a 404 under allow404; any other failed read throws. Each client's own must makes the call.
+function settleRead(what, r, { allow404 = false } = {}) {
+  if (allow404 && r.status === 404) return null;
+  if (r.failure || r.status) throw refusedRead(what, r);
+  return r.stdout;
+}
+
+function parseRead(what, out) {
+  try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
+}
+
+// The repository's default branch through `read(what, args)` (a client's must), kept in the `defaults` map per slug.
+function readDefaultBranch(read, defaults, slug) {
+  if (defaults.has(slug)) return defaults.get(slug);
+  const out = String(read(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
+  if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
+  defaults.set(slug, out);
+  return out;
+}
+
+// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
+function readFileAtMain(read, defaultBranch, slug, filePath) {
+  const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
+  if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+    throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+  }
+  const branch = defaultBranch(slug);
+  const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
+  if (out === null) return null;
+  const j = parseRead(what, out);
+  if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
+  if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
+  return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+}
 
 const cleanEnvOf = (env) => {
   const out = { ...env };
@@ -386,8 +482,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return { ok: r.code === 0 && !r.error, error: scrub(r.error || ''), stdout: scrub(r.stdout), stderr: scrub(r.stderr), picked };
   }
 
-  const ghFailure = (r) => ({ code: r.error === 'ENOENT' ? 'ENOENT' : undefined, message: r.error, stderr: r.stderr, stdout: r.stdout });
-
   // gh's own line for the integration 403, on stderr only: stdout can carry an issue's own text.
   const integrationRefused = (r) => /^gh: .*Resource not accessible by integration/m.test(r.stderr);
 
@@ -454,50 +548,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     tell('failed');
   }
 
-  const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
-
-  function must(what, args, call, { allow404 = false } = {}) {
-    const r = api(args, call);
-    if (allow404 && r.status === 404) return null;
-    if (r.failure || r.status) throw refused(what, r);
-    return r.stdout;
-  }
-
-  function parse(what, out) {
-    try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
-  }
-
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number title body } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
-
-  // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
-  // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
-  // repository,issue is a number that is no issue (a pull request's included), NOT_FOUND at exactly repository a
-  // repository the token cannot see; any other entry, a partial one included, is a failed read. Only when stdout holds no
-  // error entry is gh's own line on stderr read as text.
-  function errorEntries(stdout) {
-    try { const b = JSON.parse(stdout); if (b && Array.isArray(b.errors)) return b.errors.filter((e) => e && typeof e === 'object'); } catch { /* no JSON on stdout */ }
-    return [];
-  }
-
-  function issueFailure(what, r) {
-    const errs = errorEntries(r.stdout);
-    const notFoundAt = (...p) => errs.some((e) => e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === p.length && e.path.every((x, k) => x === p[k]));
-    const noIssue = () => new GithubError(what, 'GitHub has no such issue (a pull request number is not an issue)', { status: 404 });
-    const noRepo = () => new GithubError(what, 'the repository was not found, or is not visible to the engine\'s token', { failure: 'repository-not-found' });
-    if (errs.length) {
-      if (notFoundAt('repository', 'issue')) return noIssue();
-      if (notFoundAt('repository')) return noRepo();
-      const denied = errs.some((e) => e.type === 'FORBIDDEN' || e.type === 'INSUFFICIENT_SCOPES');
-      const said = errs.map((e) => e.message).filter((m) => typeof m === 'string').join('; ');
-      return new GithubError(what, oneLine(said || r.error), { failure: denied ? 'permission-denied' : 'network-failure' });
-    }
-    if (/Could not resolve to an Issue with the number/.test(r.stderr)) return noIssue();
-    if (/Could not resolve to a Repository/.test(r.stderr)) return noRepo();
-    const err = { ...ghFailure(r), stdout: '' };
-    const { failure, status } = classifyGhApiError(err);
-    // an endpoint-level 404 (a wrong but well-formed host) is no proof the issue is missing: a failed read
-    if (status === 404) return new GithubError(what, oneLine(ghErrorText(err) || r.error), { failure: 'network-failure' });
-    return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
+  function must(what, args, call, opts) {
+    return settleRead(what, api(args, call), opts);
   }
 
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, order: { number, title, body } | null, subIssues: count,
@@ -523,50 +575,24 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       }
       throw issueFailure(what, r);
     }
-    const data = parse(what, r.stdout);
+    const data = parseRead(what, r.stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub answered without the issue'); // exit 0, no issue and no error entry: not proof it is missing
-    const nodes = i.blockedBy && Array.isArray(i.blockedBy.nodes) ? i.blockedBy.nodes : [];
-    return {
-      number: i.number,
-      title: String(i.title || ''),
-      body: String(i.body || ''),
-      state: i.state,
-      author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
-      labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
-      parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
-      order: i.parent && Number.isInteger(i.parent.number) ? { number: i.parent.number, title: String(i.parent.title || ''), body: String(i.parent.body || '') } : null,
-      subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
-      blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
-    };
+    return shapeIssue(i);
   }
 
   // The repository's default branch, resolved once per repository per engine process.
   function defaultBranch(slug) {
     checkSlug(slug);
     mustBeMine(slug);
-    if (defaults.has(slug)) return defaults.get(slug);
-    const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'], 'read the repository')).trim();
-    if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
-    defaults.set(slug, out);
-    return out;
+    return readDefaultBranch((what, args) => must(what, args, 'read the repository'), defaults, slug);
   }
 
-  // -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+  // -> { text, sha7 } | null when the file is not on the default branch.
   function fileAtMain(slug, filePath) {
     checkSlug(slug);
     mustBeMine(slug);
-    const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
-    if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-      throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
-    }
-    const branch = defaultBranch(slug);
-    const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], 'read a file on a branch', { allow404: true });
-    if (out === null) return null;
-    const j = parse(what, out);
-    if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
-    if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
-    return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+    return readFileAtMain((what, args, opts) => must(what, args, 'read a file on a branch', opts), defaultBranch, slug, filePath);
   }
 
   // Branch names (without refs/heads/) that start with `prefix`.
@@ -584,7 +610,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     if (picked.login !== null) return picked.login;
     if (cachedLogin !== null) return cachedLogin;
     const what = 'the engine\'s own account';
-    const j = parse(what, must(what, ['user'], "read the engine's own account"));
+    const j = parseRead(what, must(what, ['user'], "read the engine's own account"));
     if (!j || typeof j.login !== 'string' || j.login === '') throw new GithubError(what, 'GitHub reported no login');
     cachedLogin = j.login;
     return cachedLogin;
@@ -803,5 +829,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, settleRead, parseRead, readDefaultBranch, readFileAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };
