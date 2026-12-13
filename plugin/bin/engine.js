@@ -44,6 +44,7 @@ const path = require('node:path');
 const { run: execRun } = require('./lib/engine-exec/exec');
 const accountPick = require('./lib/engine/account-pick');
 const lock = require('./lib/engine/lock');
+const baseState = require('./lib/engine/base-state');
 const files = require('./lib/engine/files');
 const { collapse, faultText } = files;
 const paths = require('./lib/engine/paths');
@@ -170,6 +171,9 @@ async function once(args, deps) {
   if (!gate.spec) { out(gate.refusal ? `engine once: ${collapse(gate.refusal, 400)}` : 'engine once: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const host = gate.spec.host;
+  // a failing base (#7000): no visit starts there, so a named item is neither claimed nor handed over
+  const failing = numbers.length ? baseState.failingOf(dir, slug) : null;
+  if (failing) { out(`engine once: the base of ${collapse(slug, 100)} fails on this machine (main at ${String(failing.base).slice(0, 7)}); the engine starts no visit there until a base passes · see engine status`); return 0; }
 
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;

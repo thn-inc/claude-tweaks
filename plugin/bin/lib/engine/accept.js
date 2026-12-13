@@ -572,11 +572,13 @@ const changeNotOffered = (c, offers) => !offers.includes('change') && answerHead
 // What each comment of a batch is, by the waiting pass's rules: a reply to every /answer that cannot be carried out, the
 // answers it can carry out collected oldest first (the newest is carried out), `seen` the newest comment id the loop got
 // to the end of (replied to, or no /answer at all). `offers` is what the question, or the window, takes.
-function readAnswers(s, cp, batch, offers, reply) {
+function readAnswers(s, cp, batch, offers, reply, only = null) {
   let seen = null;
   const found = [];
   for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
+    // a failing base (#7000): only the words of `only` are read, no reply goes to any other comment and none is passed
+    if (only) { if (parsed.kind === 'answer' && only.includes(parsed.word)) found.push({ c, parsed }); continue; }
     if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
@@ -633,15 +635,24 @@ async function carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offe
 // verdict labels, and only then `accept:pending` put back when it was taken off by hand:
 // an admin who swapped it for a verdict label is read first, so the put-back never sets it beside a verdict. Nothing else
 // is written; no clock is read and nothing accepts by silence.
-async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
+async function waitingPass(s, cp, { tripBack, materialOf, only = null } = {}) {
   const mine = engineOf(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
   const batch = answerBatch(all, cp, mine);
   const reply = replier(s, all, mine, ASK);
   const newest = Math.max(0, ...all.map((c) => c.id));
   const { offers } = cp.question;
-  const { found, seen } = readAnswers(s, cp, batch, offers, reply);
-  if (found.length > 0) return carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offers, tripBack, materialOf, inWindow: false });
+  const { found, seen } = readAnswers(s, cp, batch, offers, reply, only);
+  if (found.length > 0) {
+    // the words left unread stay unread: this read ends at the newest answer it carries out
+    const upTo = only ? found[found.length - 1].c.id : null;
+    return carryAnswer(s, cp, { found, all, mine, reply, batch: only ? batch.filter((c) => c.id <= upTo) : batch, newest: only ? upTo : newest, offers, tripBack, materialOf, inWindow: false });
+  }
+  if (only) {
+    // no label verdict, no label put back, nothing posted: the waiting words are read once a base passes
+    if (!s.deps.quietWaits) s.say(`held (accept): ${WAITING}`);
+    return { end: 'held', reason: 'accept', text: WAITING, before: true };
+  }
   if (seen !== null) put(s, { lastAnswer: seen });
   const { labels, verdict } = labelVerdict(s.github, s.slug, s.number, cp, all, mine);
   if (verdict !== null) {

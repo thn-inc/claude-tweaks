@@ -294,10 +294,13 @@ test('a new red base after main moved keeps the item\'s wait and moves the repos
   assert.deepStrictEqual([failing.base, failing.tests], [trunk, ['not ok 2 - y']]);
   assert.notStrictEqual(failing.base, oldBase);
   // main stays: the verdict comes from the cache and runs fresh; a pass after that with the same words writes no event
+  const clearState = () => require('../../../plugin/bin/lib/engine/base-state').clearFailing(w.dir, 'acme/widgets'); // the state each Test starts holds the next step back: the engine's retry ends it
+  clearState();
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   w.baseQueue.push(failedOut('not ok 2 - y\n'));
   await goTest(w);
   const count = waitingEvents(w).length;
+  clearState();
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   w.baseQueue.push(failedOut('not ok 2 - y\n'));
   await goTest(w);

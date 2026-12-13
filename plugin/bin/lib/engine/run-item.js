@@ -722,7 +722,7 @@ async function testPhase(s, cp) {
     // a pass that cannot be written is said, never a fault of the item
     const pass = (endedAt) => {
       try { baseState.recordPass(s.dir, s.slug, { base: cp.base, endedAt, command, install: baseState.installOf(card), machine: machine() }, { say: s.say }); } catch (err) {
-        s.say(`the base's pass could not be recorded: ${s.sayScrub(collapse(err.message, 200))}`);
+        s.say(`the base's pass could not be recorded: ${collapse(s.sayScrub(err.message), 200)}`);
       }
     };
     if (c.verdict === 'green') {
@@ -758,7 +758,7 @@ async function testPhase(s, cp) {
       if (fresh.outcome === 'passed') {
         // the base passes now: later items at it read that, not the red the cache still holds
         try { baseTest.record(s.dir, { repo: s.slug, base: cp.base, command, version: engineVersion() }, { outcome: 'passed', lines: [] }, fresh.endedAt); } catch (err) {
-          s.say(`the base's verdict could not be recorded: ${s.sayScrub(collapse(err.message, 200))}`);
+          s.say(`the base's verdict could not be recorded: ${collapse(s.sayScrub(err.message), 200)}`);
         }
         pass(fresh.endedAt);
         return trip();
@@ -949,6 +949,9 @@ async function resumePrelude(s) {
 
 // ---- the loop ----
 
+// The answer words carried out at Accept while a base fails (#7000): the pending question's own read; a window, a take-out and a question not yet asked wait
+const acceptOnly = (cp) => (merge.phaseOfMerge(cp) === 'accept' && cp.question && !cp.takeOut && !cp.verdict ? ['accept', 'stop'] : null);
+
 async function drive(s) {
   for (;;) {
     s.picked = null; // the account picked for this step, set by a Build or Review step once its pick has passed (failure reads it)
@@ -958,6 +961,21 @@ async function drive(s) {
     // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // a failing base (#7000): no step, no comment and no event; only a stop on a held item, and an accept or a stop at Accept, are carried out
+    let failing = null;
+    try { failing = baseState.failingOf(s.dir, s.slug, { say: s.say }); } catch { /* a state that cannot be read or said blocks no item: the step that writes it says so */ }
+    if (failing) {
+      const only = cp.held ? ['stop'] : acceptOnly(cp);
+      if (only) {
+        const out = cp.held ? await answers.carry(s, cp, { tripBack, materialOf, only }) : await merge.runMerge(s, cp, { phase: 'accept', tripBack, materialOf, only });
+        if (out === null) continue;
+        if (['stopped', 'merged', 'accepted'].includes(out.end)) endWaits(s, 'setup');
+        return { ...out, taken: true };
+      }
+      const text = `waits for the failing base of ${s.slug}: see engine status`;
+      if (!s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
+      return { end: 'waiting', reason: 'setup', cause: 'base-failed', text, taken: true };
+    }
     // the deputy's answer a kill cut off before it was carried out, or its refused question not yet posted (#6815): gone on
     // with from the recorded step, after the pause and the grant were asked, as a maintainer's answer is carried after them
     if (deputy.unfinished(cp)) {

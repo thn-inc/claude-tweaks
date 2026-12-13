@@ -114,6 +114,7 @@ test('a cached red whose fresh run passes takes the trip and records lastPass', 
   w.baseQueue.push(failedOut('not ok a - a\n'));
   await go(w);
   const base = w.cp().base;
+  baseState.clearFailing(w.dir, SLUG); // the state the first Test started holds the item back: a base passing here releases it
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   await go(w); // the cached red; the fresh run (an empty queue) passes: the failure is the item's
   assert.strictEqual(w.baseRuns.length, 2);
@@ -135,7 +136,6 @@ test('a cached red whose fresh run cannot be run keeps the unrunnable detail as 
   w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', detail: 'sandbox-exec exit 71' } });
   fs.rmSync(path.join(w.dir, 'bases.json'), { force: true }); // the first go's state is gone: none exists for a base that cannot be run
   const r = await go(w);
-  fs.rmSync(path.join(w.dir, 'bases.json'), { force: true });
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
   assert.ok(r.text.includes('sandbox-exec exit 71') && r.text !== WAITS_FOR(w), r.text);
   assert.ok(!waitingEvents(w).filter((e) => e.item === 7).pop().text.includes('failing base'), JSON.stringify(waitingEvents(w)));
@@ -292,6 +292,7 @@ test('AC5: a second failure on the same base starts no base run', async (t) => {
   w.testQueue.push(failedOut('not ok 1\n'));
   w.baseQueue.push(failedOut('not ok 1\n'), failedOut('not ok 1\n'));
   await go(w);
+  baseState.clearFailing(w.dir, SLUG);
   w.testQueue.push(failedOut('not ok 1\n'));
   const again = await go(w);
   // the cached verdict holds three lines at most: the repository's base is run fresh, once more, and the state keeps its first entry
@@ -324,6 +325,7 @@ test('a throw out of the fresh base run of a cached red clears engine, so the ne
   let boom = false;
   const ctx = { now: () => { if (boom) { boom = false; throw new Error('clock broke'); } return new Date(w.now); } };
   await go(w, { ctx });
+  baseState.clearFailing(w.dir, SLUG);
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   w.baseQueue.push({ act: () => { boom = true; }, ...failedOut('not ok 1 - x\n') }); // the clock throws once, after the fresh run, inside runBaseAt
   const r = await go(w, { ctx });
@@ -335,14 +337,14 @@ test('a throw out of the fresh base run of a cached red clears engine, so the ne
   assert.ok(!seq(w).some((e) => e.startsWith('interrupted:test.affected')), seq(w).join('\n'));
 });
 
-test('a green base whose pass cannot be recorded says so, takes the trip and leaves no engine behind', async (t) => {
+test('a green base whose bases.json says it does not parse through a printer that throws: the item takes the trip and leaves no engine behind', async (t) => {
   const w = world(t);
   w.queue.push(edit('v1'), edit('v2'));
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   fs.writeFileSync(path.join(w.dir, 'bases.json'), 'not json'); // the read says so through the printer, which throws
   const print = (l) => { if (l.includes('does not parse')) throw new Error('print broke'); w.lines.push(l); };
   await go(w, { deps: { print } });
-  assert.ok(w.lines.some((l) => l.includes('the base\'s pass could not be recorded') && l.includes('print broke')), w.lines.join(' | '));
+  // the notice is said once, where the repository's state is first read (the step's gate): its throw blocks nothing, and the pass is not recorded
   assert.ok(seq(w).includes('sent-back:test.affected#1:tests-failed'), seq(w).join('\n'));
   assert.strictEqual(w.cp().engine, null);
   secondEngine(w);

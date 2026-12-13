@@ -477,35 +477,40 @@ function finishDecided(s, cp) {
 
 // One held item's pass. -> null when an answer or a hand action moved it (the loop goes on), else a result: the held one,
 // or the end the answer led to.
-async function carry(s, cp, { tripBack, materialOf }) {
+// `only` (a failing base, #7000): the words carried out, the others left unread: no reply to any comment, `lastAnswer` unmoved, and no hand action.
+async function carry(s, cp, { tripBack, materialOf, only = null }) {
   const { checkpoint, files, state } = lazy();
   const heldOut = () => {
     if (!s.deps.quietWaits) s.say(`held (${cp.held.reason}): ${cp.held.text}`); // the engine's minute retries say it once
     return { end: 'held', reason: cp.held.reason, text: cp.held.text, before: true };
   };
   if (s.ctx.paused === true) return heldOut(); // a paused engine carries out no answer (a caller's seam; see the header)
-  const hand = handAction(s, cp);
-  if (hand.taken) return hand.out;
+  if (!only) {
+    const hand = handAction(s, cp);
+    if (hand.taken) return hand.out;
+  }
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question
   if (cp.question.id === null) return heldOut(); // a deputy answer not yet commented (#6815): nothing on the issue answers it
   const where = whereOf(cp);
   const mine = engineOf(s.github, s.slug);
   const all = pulls.comments(s.github, s.slug, s.number);
-  const batch = answerBatch(all, cp, mine);
+  let batch = answerBatch(all, cp, mine);
   const reply = replier(s, all, mine, where);
   const { offers } = cp.question;
   const found = []; // the read's answers, oldest first: the newest is carried out
   for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
-    if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    if (only) { if (parsed.kind === 'answer' && only.includes(parsed.word)) found.push({ c, parsed }); } else if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') found.push({ c, parsed });
   }
   if (found.length === 0) {
-    if (batch.length > 0) state.put(s, { lastAnswer: batch[batch.length - 1].id });
+    if (batch.length > 0 && !only) state.put(s, { lastAnswer: batch[batch.length - 1].id });
     return heldOut();
   }
+  // the words left unread stay unread: this read ends at the newest answer it carries out
+  if (only) batch = batch.filter((c) => c.id <= found[found.length - 1].c.id);
   if (await state.stopped(s.signal)) return state.interruptedEnd(s);
   // the newest answer, unless a kill cut off one already being carried out: that one keeps its reply and is carried out again
   const again = interruptedCarry(s, all, mine, found.map((f) => f.c));

@@ -1,0 +1,123 @@
+'use strict';
+// A failing base (#7000, AC5 and AC6): no step starts in the repository, nothing is posted, and only a stop on a held item and an accept or a stop at Accept are carried out.
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
+const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
+const merge = require(path.join(LIB, 'engine', 'merge'));
+const { world, cardText, SLUG } = require('./engine-world');
+const { go, edit, kinds, waitingEvents } = require('./run-item-harness');
+const { asked } = require('./accept-fixture');
+
+const TEXT = `waits for the failing base of ${SLUG}: see engine status`;
+const fail = (w, repo = SLUG) => baseState.recordFailing(w.dir, repo, { base: 'abc1234def0', failure: 'tests', tests: ['not ok 1 - x'], changed: 'cannot-tell' });
+const stopAt = (name) => (s, cp) => (name === 'merge' ? (merge.phaseOfMerge(cp) === 'open' ? { end: 'stopped-here' } : null) : (checkpoint.phaseOf(cp) === name && !merge.phaseOfMerge(cp) ? { end: 'stopped-here' } : null));
+const held = async (t) => {
+  const w = world(t);
+  w.permissions.boss = 'admin';
+  w.queue.push(edit('p', cardText('partial')), edit('p', cardText('partial')));
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  return w;
+};
+const posted = (w) => w.comments.filter((c) => !c.body.includes('agent-claim')).length; // the claim at admission is the run's own, before the step
+const say = (w, id, body) => { const c = { number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body }; w.comments.push(c); return c; };
+
+test('AC5.1: a failing repository: an item at Build, Test and Merge starts no worker, no test run, no comment and no event', async (t) => {
+  for (const phase of ['implement', 'test', 'merge']) {
+    const w = world(t, { untilMerge: false });
+    w.queue.push(edit('v1'));
+    if (phase !== 'implement') {
+      const r = await go(w, { deps: { beforeStep: stopAt(phase) } });
+      assert.strictEqual(r.end, 'stopped-here', phase);
+    }
+    const launches = w.launches.length;
+    const comments = posted(w);
+    const events = w.events().length;
+    const tests = w.testRuns ? w.testRuns.length : 0;
+    fail(w);
+    const cpOf = () => { try { return JSON.stringify(w.cp()); } catch { return null; } };
+    const cpBefore = cpOf();
+    const r = await go(w);
+    assert.deepStrictEqual([r.end, r.reason, r.cause, r.text, r.taken], ['waiting', 'setup', 'base-failed', TEXT, true], phase);
+    assert.strictEqual(w.launches.length, launches, phase);
+    assert.strictEqual(posted(w), comments, phase);
+    assert.deepStrictEqual(w.events().slice(events).map((e) => e.kind).filter((k) => k !== 'admitted' && k !== 'claimed' && k !== 'planned'), [], phase); // no step, held or waiting event
+    assert.strictEqual(w.testRuns ? w.testRuns.length : 0, tests, phase);
+    if (cpBefore !== null) assert.strictEqual(cpOf(), cpBefore, phase);
+    else assert.deepStrictEqual([w.cp().last.station, w.cp().starts], ['schedule', 0], phase); // admission's own checkpoint, no step written
+    assert.ok(w.lines.some((l) => l.includes(`waiting (setup): ${TEXT}`)), w.lines.join(' | '));
+    assert.ok(!waitingEvents(w).some((e) => e.text === TEXT));
+  }
+});
+
+test('AC5.2: an item of another repository goes on as before', async (t) => {
+  const w = world(t);
+  fail(w, 'acme/other');
+  w.queue.push(edit('v1'));
+  const r = await go(w, { deps: { beforeStep: stopAt('test') } });
+  assert.strictEqual(r.end, 'stopped-here');
+  assert.strictEqual(w.launches.length, 1);
+});
+
+test('AC6.1: an /answer stop on a held item is carried out with no worker; a held item otherwise stays as it is', async (t) => {
+  const w = await held(t);
+  const launches = w.launches.length;
+  fail(w);
+  const comments = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.strictEqual(w.comments.length, comments);
+  say(w, 90, '/answer stop');
+  const out = await go(w);
+  assert.strictEqual(out.end, 'stopped');
+  assert.strictEqual(w.launches.length, launches);
+});
+
+test('AC6.2 AC6.3: a change and a merge are left unread, with no reply; they are carried out in the first cycle after a base passes', async (t) => {
+  const w = await held(t);
+  fail(w);
+  const last = w.cp().lastAnswer || null;
+  say(w, 91, '/answer change read the top part');
+  say(w, 92, 'not an answer');
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'stranger', type: 'User', body: '/answer run-again' });
+  const comments = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.strictEqual(w.comments.length, comments, 'no reply, not even to the stranger');
+  assert.strictEqual(w.cp().lastAnswer || null, last);
+  assert.ok(!kinds(w).includes('decided'));
+  baseState.clearFailing(w.dir, SLUG);
+  w.queue.push(edit('after'));
+  await go(w);
+  assert.ok(kinds(w).includes('decided'), 'the change is carried out once a base passes');
+});
+
+test('Review Focus 2: a change then a stop: the stop is carried out and the change gets no reply', async (t) => {
+  const w = await held(t);
+  fail(w);
+  say(w, 91, '/answer change read the top part');
+  say(w, 92, '/answer stop');
+  const out = await go(w);
+  assert.strictEqual(out.end, 'stopped');
+  assert.ok(!w.comments.some((c) => c.id > 92 && c.body.includes('c91')), 'no reply keyed to the change');
+  assert.ok(!w.comments.some((c) => c.id > 92 && /superseded|replaced/i.test(c.body)), w.comments.map((c) => c.body.split('\n').pop()).join(' | '));
+});
+
+test('AC6.1: at Accept an /answer accept is carried out with no worker; a change waits unread', async (t) => {
+  const { w } = await asked(t);
+  fail(w);
+  const launches = w.launches.length;
+  say(w, 200, '/answer change fix the thing');
+  const comments = w.comments.length;
+  const waiting = await go(w);
+  assert.deepStrictEqual([waiting.end, waiting.reason], ['held', 'accept']);
+  assert.strictEqual(w.comments.length, comments, 'no reply to the change');
+  const accept = say(w, 201, '/answer accept');
+  const out = await go(w);
+  assert.strictEqual(out.end, 'accepted');
+  assert.strictEqual(w.launches.length, launches);
+  assert.strictEqual(w.cp().lastAnswer, accept.id, 'lastAnswer is past the accept');
+});
