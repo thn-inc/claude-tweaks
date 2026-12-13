@@ -1843,6 +1843,18 @@ test('AC10.1: engine status prints the orders the engine closed as walk 2 draws 
   assert.strictEqual(r.lines.indexOf('working') < at, true, 'after working');
 });
 
+test('#7027: the orders section comes right after the waits section', (t) => {
+  const w = walkWorld(t);
+  orderClose.recordClosed(w.dir, { repo: 'thn-inc/claude-tweaks', number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' });
+  const r = ask(w);
+  const waitsAt = r.lines.indexOf(WAITS_HEADING);
+  const closedAt = r.lines.indexOf('orders the engine closed');
+  assert.ok(waitsAt > 0 && closedAt > waitsAt, r.lines.join('\n'));
+  const between = r.lines.slice(waitsAt + 1, closedAt - 1);
+  assert.ok(between.every((l) => l.startsWith('  ')), 'only the waits rows between the two headings');
+  assert.strictEqual(r.lines[closedAt - 1], '');
+});
+
 test('#7027: no orders section for a broken closed-orders.json', (t) => {
   const w = world(t);
   fs.writeFileSync(path.join(w.dir, 'closed-orders.json'), 'not json');

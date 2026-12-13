@@ -456,6 +456,6 @@ test('#7027: the Paths table has a closed-orders.json row naming its shape, its 
   const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`closed-orders.json`');
   assert.ok(row, 'a Paths row for closed-orders.json');
   const rest = row.slice(1).join(' | ');
-  for (const k of ['`{v: 1, orders}`', '`repo`', '`number`', '`parts`', '`closedAt`', 'at most 20', 'order-close.js', 'engine status']) assert.ok(rest.includes(k), k);
+  for (const k of ['`{v: 1, orders}`', '`repo`', '`number`', '`parts`', '`closedAt`', `at most ${require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).KEEP_PER_REPO}`, 'order-close.js', 'engine status']) assert.ok(rest.includes(k), k);
   assert.strictEqual(require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).CLOSED_ORDERS_FILE, 'closed-orders.json');
 });
