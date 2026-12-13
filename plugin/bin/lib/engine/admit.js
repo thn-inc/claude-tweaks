@@ -154,7 +154,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   try {
     const got = policy === undefined ? readPolicy(github, slug, door.policyRead) : { policy };
     if (got.bad) return setup(got.bad);
-    models = modelsFor(proc, got.policy);
+    models = modelsFor(proc, got.policy, ROUTE);
   } catch (err) {
     if (err && err.name === 'NoCredentialError') throw err;
     if (err instanceof GithubError) return setup(`the policy file could not be read (${oneLine(err.message)})`);

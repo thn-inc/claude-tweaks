@@ -521,15 +521,16 @@ test('#6956: draftOwed gives the patch and the event part of a sent draft\'s out
 });
 
 test('#7021: phaseOf sends a medium item to the plan station after the workspace, a small one to implement', () => {
-  const at = (route, last, extra = {}) => ({ ...EXAMPLE, route, last, ...extra });
+  const cpAt = (route, last, extra = {}) => ({ ...EXAMPLE, route, last, ...extra });
   const ws = { station: 'schedule', step: 'workspace', try: 0 };
-  assert.strictEqual(cp.phaseOf(at('medium', ws)), 'plan');
-  assert.strictEqual(cp.phaseOf(at('small', ws)), 'implement');
+  assert.strictEqual(cp.phaseOf(cpAt('medium', ws)), 'plan');
+  assert.strictEqual(cp.phaseOf(cpAt('small', ws)), 'implement');
+  assert.strictEqual(cp.phaseOf(cpAt(undefined, ws)), 'implement', 'a checkpoint with no route is the small route');
   const pw = { station: 'plan', step: 'write', try: 1 };
-  assert.strictEqual(cp.phaseOf(at('medium', pw)), 'plan');
-  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'written' })), 'plan-check');
-  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'ceiling' })), 'plan-check');
-  assert.strictEqual(cp.phaseOf(at('medium', pw, { planState: 'too-large' })), 'plan-check');
+  assert.strictEqual(cp.phaseOf(cpAt('medium', pw)), 'plan');
+  assert.strictEqual(cp.phaseOf(cpAt('medium', pw, { planState: 'written' })), 'plan-check');
+  assert.strictEqual(cp.phaseOf(cpAt('medium', pw, { planState: 'ceiling' })), 'plan-check');
+  assert.strictEqual(cp.phaseOf(cpAt('medium', pw, { planState: 'too-large' })), 'plan-check');
 });
 
 test('#7021: planState, planInput and planSize are checked when present', () => {
