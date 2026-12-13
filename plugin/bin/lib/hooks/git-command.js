@@ -3623,6 +3623,14 @@ function ambiguousTargetWord(info, raw, from) {
   return fields;
 }
 
+// #4211: the index of the first bare `>` after the first character of a word whose span kinds are
+// known (-1 when none, or when the kinds are not known).
+function bareGtAfterStart(tok, kinds) {
+  if (!kinds || typeof tok !== 'string') return -1;
+  for (let j = 1; j < tok.length; j += 1) if (tok[j] === '>' && kinds[j] === 'b') return j;
+  return -1;
+}
+
 // The redirection targets of one segment as values, before any cwd resolves them: the scan
 // above without its last step. bash-prefilter.js's hasFileRedirection reads them (#4281), and
 // fileWriteTargets builds its entries from them (writeTarget), so a word from a lost cwd keeps
@@ -3747,9 +3755,13 @@ function redirectRawTargets(t, quoting) {
           const first = rawTarget;
           const firstAmbig = ambig;
           i += 1; // the word of `>&` is the next token: consume it so it is not re-scanned
-          const nk = kindsAt(i);
+          let nk = kindsAt(i);
           const nAmbig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
-          let nw = wordBeforeCloser(t[i], nk);
+          let nTok = t[i];
+          // `x>ok>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned.
+          const nCut = bareGtAfterStart(nTok, nk);
+          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk.slice(0, nCut); i -= 1; }
+          let nw = wordBeforeCloser(nTok, nk);
           if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
           const nParen = nk ? nk[0] === 'b' : false;
           if (nw !== '' && nAmbig === null || nAmbig === 1 && nw !== '') {
@@ -3784,7 +3796,11 @@ function redirectRawTargets(t, quoting) {
         i += 1; // consume the word token too, as above
         ambig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
         targetKinds = kindsAt(i);
-        word = t[i] === undefined ? undefined : wordBeforeCloser(t[i], targetKinds);
+        let wTok = t[i];
+        // `x>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned (#4211).
+        const wCut = wTok === undefined ? -1 : bareGtAfterStart(wTok, targetKinds);
+        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds.slice(0, wCut); i -= 1; }
+        word = wTok === undefined ? undefined : wordBeforeCloser(wTok, targetKinds);
       } else if (targetKinds) targetKinds = targetKinds.slice(1);
       const stdout = plainFd === '' || Number(plainFd) === 1; // Number(null) is 0: not stdout
       if (word === undefined || !stdout || isFdDupTarget(word)) continue;

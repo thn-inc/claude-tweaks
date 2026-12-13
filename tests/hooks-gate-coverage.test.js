@@ -4559,4 +4559,6 @@ test('#4211: a later >&file piece resolves like the first one; a later fd dup do
   assert.deepStrictEqual(fileWriteTargets('echo x>ok>& /main/leak', '/r'), w('ok', '/main/leak'));
   assert.deepStrictEqual(fileWriteTargets('echo x>& /main/leak>ok', '/r'), w('/main/leak', 'ok'));
   assert.deepStrictEqual(fileWriteTargets('echo x>ok>& 2', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& /main/leak>z', '/r'), w('ok', '/main/leak', 'z'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>& "/main/le>ak"', '/r'), w('/main/le>ak'));
 });
