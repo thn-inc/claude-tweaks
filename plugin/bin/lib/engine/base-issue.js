@@ -322,6 +322,10 @@ const nameOf = (repo) => slugOf(repo).split('/').pop();
 // Everything published leaves the machine: with no scrubber given, the engine's own (the folder reads <engine folder>, home ~).
 const scrubOf = (ctx) => (typeof ctx.scrub === 'function' ? ctx.scrub : require('./item-state').pathScrubber(ctx.dir));
 
+// A deleted issue answers 410, a transferred one 404 (a token that cannot read the repository also reads 404: the engine stops following either way).
+const isGone = (err) => err instanceof GithubError && (err.status === 404 || err.status === 410);
+const goneLine = (slug, n, err) => collapse(slug + ': the failing-base issue #' + n + ' cannot be read (HTTP ' + err.status + '); the engine no longer follows it', 300);
+
 function readIssue(github, slug, n) {
   const what = slug + '#' + n;
   const j = pulls.json(what, pulls.must(github, what, ['repos/' + slug + '/issues/' + n], 'read an issue'));
@@ -464,7 +468,10 @@ async function follow(ctx, { repo, failing, held = 0, record, say }) {
     issue = readIssue(ctx.github, slug, n);
   } catch (err) {
     // an issue GitHub no longer has (deleted, or moved to another repository) is filed again, not read every hour
-    if (err instanceof GithubError && err.status === 404) return fileNew(ctx, slug, { failing, held, key, record, say });
+    if (isGone(err)) {
+      say(goneLine(slug, n, err));
+      return fileNew(ctx, slug, { failing, held, key, record, say });
+    }
     throw err;
   }
   if (issue.open) {
@@ -500,7 +507,10 @@ async function onPassed(ctx, { repo, failing, held = 0, say }) {
   try {
     issue = readIssue(ctx.github, slug, n);
   } catch (err) {
-    if (err instanceof GithubError && err.status === 404) return; // an issue GitHub no longer has needs no close
+    if (isGone(err)) { // an issue GitHub no longer has needs no close
+      say(goneLine(slug, n, err));
+      return;
+    }
     throw err;
   }
   const claimed = issue.open && claimBlocks(ctx, slug, n, issue.labels);

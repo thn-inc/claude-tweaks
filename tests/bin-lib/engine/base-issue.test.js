@@ -758,11 +758,11 @@ test('an entry point resolves to whether it finished: false after a GitHub failu
 test('an issue GitHub no longer has: a close needs nothing, and a follow files it again', async () => {
   const w = world();
   const passed = await call(issue.onPassed, w, filedFor());
-  assert.deepStrictEqual(passed.said, []);
+  assert.deepStrictEqual(passed.said, ['acme/widgets: the failing-base issue #101 cannot be read (HTTP 404); the engine no longer follows it']);
   assert.deepStrictEqual(log(w), ['read an issue GET /issues/101']);
   const failing = filedFor();
   const r = await call(issue.onRetried, w, failing);
-  assert.deepStrictEqual(r.said, []);
+  assert.deepStrictEqual(r.said, ['acme/widgets: the failing-base issue #101 cannot be read (HTTP 404); the engine no longer follows it']);
   assert.equal(w.issues.size, 1);
   assert.deepStrictEqual(r.patches, [{ issue: 101, filedTests: KEY(failing), filedChanged: 'main' }]);
 });
@@ -815,3 +815,36 @@ test('the wording: one held item, the install still-failing line and the install
   assert.equal(machine[1], 'What you can do, one of two:');
 });
 function issueLead(failing) { return body(failing).split('\n'); }
+
+test('a gone issue (410, or 404) prints one line: a follow files it again, a close counts as finished', async () => {
+  for (const status of [410, 404]) {
+    const w = world();
+    const read = w.api;
+    w.api = (args, call) => (call === 'read an issue' ? bad(status) : read(args, call));
+    const failing = filedFor();
+    const r = await call(issue.onRetried, w, failing);
+    assert.deepStrictEqual(r.said, ['acme/widgets: the failing-base issue #101 cannot be read (HTTP ' + status + '); the engine no longer follows it'], String(status));
+    assert.equal(w.issues.size, 1, 'filed again');
+    assert.equal(failing.issue, 101);
+    const gone = world();
+    const readG = gone.api;
+    gone.api = (args, call) => (call === 'read an issue' ? bad(status) : readG(args, call));
+    const done = [];
+    const ctx = { github: gone, dir: os.tmpdir(), now: () => 0, machine: 'h', machineId: 'i', readClaim: () => ({ state: 'absent' }) };
+    assert.strictEqual(await issue.onPassed(ctx, { repo: SLUG, failing: filedFor(), held: 1, record: () => {}, say: (l) => done.push(l) }), true);
+    assert.equal(done.length, 1);
+    assert.match(done[0], new RegExp('#101 cannot be read \\(HTTP ' + status + '\\)'));
+  }
+});
+
+test('a new failure over an issue whose last comment said the base passes gets one changed comment and no new issue', async () => {
+  const w = world();
+  seed(w, 101);
+  const passedFor = { ...entry('main'), issue: 101 };
+  w.comments.push({ number: 101, id: 90, login: ME, body: issue.commentText('passed', passedFor, { repoName: 'widgets', held: 1 }) });
+  const failing = entry('main', { issue: 101 });
+  await call(issue.onFailing, w, failing);
+  assert.equal(w.issues.size, 1);
+  assert.equal(commentsOf(w, 101).length, 2);
+  assert.ok(commentsOf(w, 101)[1].startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n'));
+});

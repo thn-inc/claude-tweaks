@@ -669,7 +669,7 @@ async function runLoop(args, deps, engine) {
         if (!baseState.closePendingOf(dir, repo, { say: baseSayLine })) continue;
         try {
           const own = deps.createGithub({ host: HUB, slug: repo, dir }); // the repository's own client, as the failing retry builds it
-          await baseState.retryPendingClose({ dir, github: own, now: deps.now, scrub: eventScrub, account }, { repo, say: baseSayLine });
+          await baseState.retryPendingClose({ dir, github: own, now: deps.now, scrub: eventScrub, account }, { repo, say: (line) => baseSayOnce(`${dir}:${repo}:close-pending-line:${line}`, line) });
         } catch (err) {
           if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
           baseSayOnce(`${dir}:${repo}:close-pending:${err.message}`, `${repo}: the failing-base issue could not be closed (${collapse(err.message, 200)}); it is tried again next cycle`);

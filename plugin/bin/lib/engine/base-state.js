@@ -371,7 +371,8 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, installTail
     // the issue a repository's earlier failing state filed is followed by the new one
     ...(existing && Number.isInteger(existing.issue) ? { issue: existing.issue, filedTests: existing.filedTests, filedChanged: existing.filedChanged }
       // the issue a passed base could not close is followed too, so no second one is filed beside it
-      : pending ? { issue: pending.issue, filedTests: pending.filedTests, filedChanged: pending.filedChanged } : {}),
+      // only its number: the issue's last comment said the base passes, so follow tells it this failure
+      : pending ? { issue: pending.issue } : {}),
   };
   // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
@@ -444,7 +445,7 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
     // the close failed (GitHub): the engine goes on, and the open issue is closed in a later cycle
     const left = failingOf(ctx.dir, repo, { say }) || failing;
     if (finished === false && Number.isInteger(left.issue)) {
-      recordClosePending(ctx.dir, repo, { issue: left.issue, base: commit, filedTests: left.filedTests, filedChanged: left.filedChanged }, { say });
+      recordClosePending(ctx.dir, repo, { issue: left.issue, base: commit, filedTests: left.filedTests, filedChanged: left.filedChanged, triedAt: now }, { say });
     }
     const cleared = clearFailing(ctx.dir, repo, { say });
     // false is also an entry a sibling already cleared: only a second read tells a refused write from that
@@ -474,13 +475,19 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
 async function retryPendingClose(ctx, { repo, say = noSay }) {
   const pending = closePendingOf(ctx.dir, repo, { say });
   if (!pending) return 'none';
+  // at most hourly, the failing retry's own rule
+  const tried = Date.parse(pending.triedAt);
+  if (Number.isFinite(tried) && ctx.now() - tried < BASE_RETRY_MS) return 'pending';
   const form = pending.filedChanged;
   const key = typeof pending.filedTests === 'string' ? pending.filedTests : '';
   const [failure, ...tests] = key.split('\n');
   // the entry onPassed reads: the base that passed, and the verdict the issue was filed or last commented for
   const failing = { issue: pending.issue, base: pending.base, failure, tests, changed: form, lastPassed: form === 'cannot-tell' ? null : pending.base, filedTests: pending.filedTests, filedChanged: form };
   const finished = await callIssue(ctx, 'onPassed', repo, failing, say);
-  if (finished === false) return 'pending';
+  if (finished === false) {
+    recordClosePending(ctx.dir, repo, { ...pending, triedAt: isoOf(ctx) }, { say });
+    return 'pending';
+  }
   recordClosePending(ctx.dir, repo, null, { say });
   return 'closed';
 }
