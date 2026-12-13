@@ -1430,11 +1430,49 @@ test('an edit-left a person put on is not listed: nobody parks an item by hand',
   assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}none`]);
 });
 
-test('an issue with no kept checkpoint and no Left-for-you line (a stand-in accept after its window) says its words were not kept', (t) => {
+test('an issue with no kept checkpoint, no edits-left.jsonl line and no Left-for-you line says its words were not kept', (t) => {
   const w = world(t);
   paths_add(w);
   editLeftIssue(w, 12, { days: 3 });
   assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  its words were not kept · open 3 days`]);
+});
+
+// A line of edits-left.jsonl, as accept.js's finish appends it when the item's folder is removed at its window's close.
+const keepLine = (w, line) => fs.appendFileSync(path.join(w.dir, 'edits-left.jsonl'), `${JSON.stringify(line)}\n`);
+
+test('a stand-in accept after its window shows its words from edits-left.jsonl: the newest line for that repository and item', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12, { days: 3 });
+  keepLine(w, { repo: SLUG, item: 12, edits: ['an older word'], at: new Date(w.now - 3 * DAY).toISOString() });
+  keepLine(w, { repo: 'acme/gadgets', item: 12, edits: ['another repository'], at: new Date(w.now).toISOString() });
+  keepLine(w, { repo: SLUG, item: 13, edits: ['another item'], at: new Date(w.now).toISOString() });
+  keepLine(w, { repo: SLUG, item: 12, edits: ['close #13 as done', 'label #14 docs'], at: new Date(w.now - DAY).toISOString() });
+  fs.appendFileSync(path.join(w.dir, 'edits-left.jsonl'), '{"repo": "cut sho');
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done; label #14 docs · open 3 days`]);
+});
+
+test('yours to do prints the words for a terminal: the comment escapes the engine applied are undone, on the checkpoint, kept-file and comment paths', async (t) => {
+  const escaped = 'ask @\u200Bboss to merge &lt;b&gt; &amp;lt;x&gt; &amp; more';
+  const plain = 'ask @boss to merge <b> &lt;x> & more';
+  // the comment path
+  const w1 = world(t);
+  paths_add(w1);
+  editLeftIssue(w1, 12);
+  acceptComment(w1, 12, [escaped]);
+  assert.deepStrictEqual(yoursOf(ask(w1).lines), [YOURS, `${EDIT_LEAD}#12  ${plain} · open 2 days`]);
+  // the kept-file path
+  const w2 = world(t);
+  paths_add(w2);
+  editLeftIssue(w2, 12);
+  keepLine(w2, { repo: SLUG, item: 12, edits: [escaped], at: new Date(w2.now).toISOString() });
+  assert.deepStrictEqual(yoursOf(ask(w2).lines), [YOURS, `${EDIT_LEAD}#12  ${plain} · open 2 days`]);
+  // the checkpoint path
+  const w3 = world(t);
+  await killMidBuild(w3, 7);
+  checkpoint.writeCheckpoint(w3.itemDir, { ...w3.cp(), worker: null, engine: null, ...WINDOWED, editLeft: { edits: [escaped], step: 'replied' } }, now(w3));
+  editLeftIssue(w3, 7);
+  assert.deepStrictEqual(yoursOf(ask(w3).lines), [YOURS, `${EDIT_LEAD}#7  ${plain} · open 2 days`]);
 });
 
 test('a label-events read that fails says could not be read in the section and the code is 1; another repository\'s section still prints', (t) => {
@@ -1507,7 +1545,7 @@ test('yours to do: a kept checkpoint whose editLeft has no edits array falls thr
   paths_add(w);
   editLeftIssue(w, 12);
   acceptComment(w, 12, ['close #13 as done']);
-  const rows = status.yoursRows({ github: fake(w).github, repos: [SLUG], now: now(w), checkpoints: [{ item: `${SLUG}#12`, editLeft: { step: 'replied' } }] });
+  const rows = status.yoursRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), checkpoints: [{ item: `${SLUG}#12`, editLeft: { step: 'replied' } }] });
   assert.strictEqual(rows[0].error, undefined);
   assert.strictEqual(rows[0].rows.length, 1);
   assert.ok(rows[0].rows[0].includes('#12  close #13 as done'), rows[0].rows[0]);

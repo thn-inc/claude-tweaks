@@ -11,7 +11,7 @@ const claim = require(path.join(LIB, 'engine', 'claim'));
 const fs = require('node:fs');
 const { readText } = require('../../helpers/read-skill');
 const { cardText, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
-const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp, answer, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite } = require('./accept-fixture');
+const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp, answer, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite, untilOf } = require('./accept-fixture');
 
 const EXPLAIN = '  No done-when line depends on it. After accept this issue stays open, labelled `edit-left`, until you close it.';
 
@@ -347,6 +347,46 @@ test('Planning Decision 2: a kill inside the window take-out, after ready comes 
   assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
   assert.strictEqual(w.cp().editLeft ?? null, null);
   assert.ok(w.cp().takeOut, 'the take-out is cut');
+});
+
+const keptLines = (w) => { const f = path.join(w.dir, 'edits-left.jsonl'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; };
+
+test('the window\'s close keeps the edits in edits-left.jsonl before the folder goes: one line { repo, item, edits, at }', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  assert.deepStrictEqual(keptLines(w), [], 'nothing is kept while the folder is');
+  w.now = untilOf(w) + 1000;
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.ok(!fs.existsSync(w.itemDir), 'the item\'s folder is removed');
+  assert.deepStrictEqual(keptLines(w), [{ repo: SLUG, item: 7, edits: [EDIT_WORDS], at: new Date(w.now).toISOString() }]);
+  assert.deepStrictEqual(accept.keptEditsLeft(w.dir, SLUG, 7), [EDIT_WORDS]);
+});
+
+test('a plain accept\'s window close keeps no line', async (t) => {
+  const { w } = await toAccept(t);
+  await run(w);
+  answer(w, '/answer accept');
+  await run(w);
+  w.now = untilOf(w) + 1000;
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(keptLines(w), []);
+});
+
+test('a failed keep is said on the terminal and the item still finishes, its folder removed', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  fs.mkdirSync(path.join(w.dir, 'edits-left.jsonl')); // a directory in the file's place: the append fails
+  w.now = untilOf(w) + 1000;
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.ok(!fs.existsSync(w.itemDir), 'the item\'s folder is removed');
+  assert.ok(w.lines.some((l) => l.includes('the edits left for you could not be kept (') && l.includes("the item's folder is removed all the same")), w.lines.join('\n'));
+});
+
+test('editsLeftOf: a missing admit.json is not wider: no edits, not a failed read', (t) => {
+  const itemDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'edits-left-'));
+  t.after(() => fs.rmSync(itemDir, { recursive: true, force: true }));
+  assert.strictEqual(checkpoint.readAdmit(itemDir), null);
+  assert.deepStrictEqual(accept.editsLeftOf({ itemDir, scrub: (x) => x }), []);
 });
 
 test('AC6.1 AC6.2: merge.js still opens its pull request with Closes #{n}.; the reopen in accept.js names "Parts of an order" beside it', () => {

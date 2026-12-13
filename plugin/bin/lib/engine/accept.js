@@ -226,8 +226,10 @@ function editWords(s, words) {
 
 // The edits to list at this item's Accept: none unless the admitted plan was wider (the setting line as it was at admission,
 // never as it is now). A failed read throws; its callers decide.
+// A missing admit.json (an item admitted before it was written) is not wider: no edits, not a failed read.
 function editsLeftOf(s) {
-  if (checkpoint.readAdmit(s.itemDir).wider !== true) return [];
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (!admitted || admitted.wider !== true) return [];
   return collectEdits([checkpoint.readCard(s.itemDir)]).map((words) => editWords(s, words));
 }
 
@@ -504,6 +506,28 @@ function labelVerdict(github, slug, number, cp, all, mine) {
   return { labels, verdict };
 }
 
+// The edits an accept left, kept on this machine past the item's folder (#7019): edits-left.jsonl in the engine's folder, one
+// line { repo, item, edits, at } per item whose window closed with edits left, appended (files.appendLine). The words are the
+// checkpoint's editLeft.edits, as the question showed them. `engine status` reads the newest line of an item once its folder is gone.
+const editsLeftFile = (dir) => path.join(dir, 'edits-left.jsonl');
+function keepEditsLeft(s) {
+  const cp = checkpoint.readCheckpoint(s.itemDir);
+  const edits = cp && cp.editLeft && Array.isArray(cp.editLeft.edits) ? cp.editLeft.edits : [];
+  if (edits.length === 0) return;
+  files.appendLine(editsLeftFile(s.dir), JSON.stringify({ repo: s.slug, item: s.number, edits, at: new Date(s.now()).toISOString() }));
+}
+// The newest kept edits of one item ([] when none): a line that does not parse, or is not of that shape, is skipped.
+function keptEditsLeft(dir, repo, item) {
+  const text = files.readText(editsLeftFile(dir));
+  let found = [];
+  for (const line of (text || '').split(/\r?\n/)) {
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (o && o.repo === repo && o.item === item && Array.isArray(o.edits) && o.edits.length > 0 && o.edits.every((e) => typeof e === 'string')) found = o.edits;
+  }
+  return found;
+}
+
 // The item's end at Accept: its waits ended and its folder removed. Reached by a changes-requested verdict and by the closing
 // pass of an accept's window (#6810); a pass that finds a changes-requested verdict recorded (a kill after the move) does only this: no event, no reply.
 function finish(s, verdict) {
@@ -511,6 +535,7 @@ function finish(s, verdict) {
   endWaits(s, 'setup', 'item');
   const kept = workspace.keepBuildStreams({ dir: s.dir, itemDir: s.itemDir, slug: s.slug, number: s.number });
   if (kept.failed) s.say(`the Build streams could not be kept (${s.sayScrub(kept.failed)}); the item's folder is removed all the same`);
+  try { keepEditsLeft(s); } catch (err) { s.say(`the edits left for you could not be kept (${s.sayScrub(files.faultText(err))}); the item's folder is removed all the same`); }
   workspace.remove(s.itemDir);
   sayColumns(s, `${'accept'.padEnd(21)}${text}`);
   return { end: 'accepted', reason: verdict, text };
@@ -882,5 +907,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, keptEditsLeft, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };

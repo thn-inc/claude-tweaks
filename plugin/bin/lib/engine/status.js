@@ -23,7 +23,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
-const { pendingAccepts, ageText, leftForYouOf } = require('./accept');
+const { pendingAccepts, ageText, leftForYouOf, keptEditsLeft } = require('./accept');
 const pulls = require('./pulls');
 const { engineLabelState } = require('./admin-labels');
 
@@ -171,10 +171,15 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   return lines;
 }
 
+// The words as the engine cleaned them for a GitHub comment, for a terminal: the comment escapes the engine applied (holds'
+// model-words path: `&lt;`, and the driver's neutralize: a zero-width space after every @) undone, `&gt;` and `&amp;` with them.
+const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&(lt|gt|amp);/g, (m, name) => ({ lt: '<', gt: '>', amp: '&' })[name]);
+
 // The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
-// issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest engine
-// comment that holds Left-for-you lines, else none kept. A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
-function yoursRows({ github, repos, now, checkpoints }) {
+// issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest line of
+// edits-left.jsonl for the item (kept when its folder was removed), else the newest engine comment that holds Left-for-you lines, else
+// none kept; each printed for a terminal (forTerminal). A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
+function yoursRows({ github, dir, repos, now, checkpoints }) {
   const ms = files.msOf(now);
   return repos.map((repo) => {
     try {
@@ -187,12 +192,14 @@ function yoursRows({ github, repos, now, checkpoints }) {
         if (!state.on) continue;
         const kept = checkpoints.find((cp) => cp.item === `${repo}#${issue.number}`);
         let edits = kept && kept.editLeft && Array.isArray(kept.editLeft.edits) ? kept.editLeft.edits : [];
+        // a kept file that cannot be read (a directory in its place, say) is no kept words: the comment is read next
+        if (edits.length === 0) { try { edits = keptEditsLeft(dir, repo, issue.number); } catch (err) { if (!err || typeof err.code !== 'string') throw err; } }
         if (edits.length === 0) {
           const mine = pulls.comments(github, repo, issue.number).filter((c) => isMine(c.login)).reverse();
           const found = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0);
           edits = found || [];
         }
-        const words = edits.length ? edits.join('; ') : WORDS_NOT_KEPT;
+        const words = edits.length ? edits.map(forTerminal).join('; ') : WORDS_NOT_KEPT;
         const at = state.at === null ? NaN : Date.parse(state.at);
         rows.push(`${EDIT_LEAD}#${issue.number}  ${collapse(words, 200)}${Number.isNaN(at) ? '' : ` · open ${ageText(ms - at)}`}`);
       }
@@ -398,7 +405,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const claimedLines = claimed.rows;
   const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
   if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
-  const yoursBlocks = yoursRows({ github, repos: readable, now, checkpoints: cps });
+  const yoursBlocks = yoursRows({ github, dir, repos: readable, now, checkpoints: cps });
   if (yoursBlocks.some((b) => b.error !== undefined)) code = 1;
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
