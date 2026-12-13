@@ -150,6 +150,20 @@ test('keyFileTexts returns a held file and null for every path it does not hold'
   t.after(() => { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
 });
 
+test('planVisit builds the visit both callers send: the brief, the done-when lines, the key files read from the copy, and its size', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const issue = '## Acceptance Criteria\n\n- one\n- two\n';
+  const v = plan.planVisit({ proc, issue, workDir: work, keyFiles: ['a.js', 'gone.js'], conventions: [] });
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  const doneWhen = plan.doneWhenLines(issue);
+  assert.deepStrictEqual(v.doneWhen, doneWhen);
+  assert.deepStrictEqual(v.input, plan.planInput({ proc, brief, issue, doneWhen, keyFiles: plan.keyFileTexts(work, ['a.js', 'gone.js']), conventions: [] }));
+  assert.deepStrictEqual({ fits: v.fits, size: v.size }, plan.sizePlanVisit({ proc, parts: v.input.parts }));
+  assert.ok(v.input.text.includes('#### a.js\nAAA') && v.input.text.includes('Not in the working copy: gone.js'));
+});
+
 test('sizePlanVisit names the large part and says whether the visit fits', () => {
   const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
   assert.strictEqual(big.fits, false);

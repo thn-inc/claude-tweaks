@@ -154,7 +154,7 @@ test('a convention over its limit is a setup wait at plan · write, no try and n
 
 test('any other throw while the visit is built is a fault line, not a setup wait', async (t) => {
   const w = await mediumAt(t);
-  t.mock.method(planMod, 'planInput', () => { throw new TypeError('a bug in the input'); });
+  t.mock.method(planMod, 'planVisit', () => { throw new TypeError('a bug in the input'); });
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'error']);
   assert.ok(r.text.includes('a bug in the input'), r.text);

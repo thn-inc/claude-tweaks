@@ -9,7 +9,7 @@ const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
-const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
+const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS, BRIEFS_DIR } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { replyText, launchReadOnly, launchResult } = require('./review');
 const judgeTry = require('./judge-try');
@@ -117,6 +117,16 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note }
   return { text, parts, sha256: crypto.createHash('sha256').update(text).digest('hex') };
 }
 
+// The planner's visit as both callers build it (run-item's planPhase and the replay harness's planTries): the plan brief, the
+// done-when lines, the key files read from `workDir` (`keyFiles` being their paths), planInput's text and its size. It throws
+// what planInput throws (PLAN_MATERIAL_OVER for a convention or a note over its limit). -> { doneWhen, input, fits, size }
+function planVisit({ proc, issue, workDir, keyFiles, conventions, note }) {
+  const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${planStep(proc).brief}.md`), 'utf8');
+  const doneWhen = doneWhenLines(issue);
+  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note });
+  return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
+}
+
 // -> { fits, size } with `size` as the checkpoint's planSize: tokens, what the visit may be, and each part's tokens, a
 // part that has a name carrying it, so a hold or a give-back can name the large part.
 function sizePlanVisit({ proc, parts }) {
@@ -191,4 +201,4 @@ function planEnd(r) {
   return { entry: { outcome: 'ended', reason: r.reason, card: 'invalid' } };
 }
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, parsePlan, scrubPlan, writePlan, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };

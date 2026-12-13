@@ -305,23 +305,19 @@ async function planPhase(s, cp) {
   }
   const admitted = admittedForPlan(s);
   ensureCopy(s, cp); // the key files are read from the working copy
-  const issue = admitted.issue.body;
-  const doneWhen = planMod.doneWhenLines(issue);
-  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-  const keyFiles = planMod.keyFileTexts(s.workDir, admitted.keyFiles || []);
   const conventions = (admitted.conventions || []).map((c) => ({ read: c.read, text: c.text }));
   // a change answer at a Plan hold left its note in material.json (planAgain); none before that
   const material = checkpoint.readMaterial(s.itemDir);
   const note = material === null ? undefined : material.note;
-  let input;
+  let visit;
   try {
-    input = planMod.planInput({ proc: s.proc, brief, issue, doneWhen, keyFiles, conventions, note });
+    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note });
   } catch (err) {
     // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
     throw err;
   }
-  const { fits, size } = planMod.sizePlanVisit({ proc: s.proc, parts: input.parts });
+  const { doneWhen, input, fits, size } = visit;
   if (!fits) {
     put(s, { last: { ...PLAN_WRITE, try: 0 }, planState: 'too-large', planInput: input.sha256, planSize: size });
     s.say(`${stepColumn(PLAN_WRITE)}too large to send · ${size.tokens} tokens, the visit may be ${size.may}`);

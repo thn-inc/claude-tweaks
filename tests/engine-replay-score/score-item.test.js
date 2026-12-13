@@ -1276,14 +1276,14 @@ test('a convention over the plan step\'s limit is not run; any other throw while
   const fx = fixture({ files: { 'docs/b-conv.md': 'x'.repeat(400000) } });
   const over = await score({ fx, launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, issue: '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n', card: { ...CARD, conventions: [{ paths: ['src/a.js'], read: 'docs/b-conv.md' }] } });
   assert.match(over.r.notRun, /the Plan visit could not be built: convention is 400000 characters/);
-  // planInput's own throw with no code (a fault, not a refusal) is not a not-run: with the filter gone both halves would read alike
+  // planVisit's own throw with no code (a fault, not a refusal) is not a not-run: with the filter gone both halves would read alike
   const planMod = require('../../plugin/bin/lib/engine/plan');
-  const real = planMod.planInput;
-  planMod.planInput = () => { throw new Error('boom'); };
+  const real = planMod.planVisit;
+  planMod.planVisit = () => { throw new Error('boom'); };
   try {
     const bad = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS });
     assert.strictEqual(bad.r.notRun, 'the scoring threw: boom');
-  } finally { planMod.planInput = real; }
+  } finally { planMod.planVisit = real; }
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

@@ -287,7 +287,8 @@ function silencesInARow(ends) {
   return k;
 }
 
-// The plan station as the engine runs it (run-item's planPhase; each end read by plan.js's planEnd, the one decision both
+// The plan station as the engine runs it (run-item's planPhase; the visit built by plan.js's planVisit, as the engine builds it,
+// and each end read by plan.js's planEnd, the one decision both
 // callers use, which run-item's judgePlan also calls): up to the step's `tries`. A reply that is not a plan, a dead worker or
 // a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card); a ceiling is final, never
 // another try; a fault or a stop is never tried again. The visit's size is checked before the first launch (the input is the
@@ -298,19 +299,17 @@ function silencesInARow(ends) {
 // plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.
 async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub }) {
   const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
-  const doneWhen = planMod.doneWhenLines(issue);
-  const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${stepDef.brief}.md`), 'utf8');
-  let input;
+  let visit;
   try {
-    input = planMod.planInput({ proc, brief, issue, doneWhen, keyFiles: planMod.keyFileTexts(workDir, keyFiles), conventions });
+    visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions }); // the engine's own visit assembly, shared
   } catch (err) {
     // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
     throw err;
   }
+  const { doneWhen, input, fits } = visit;
   const blocks = [];
   const done = (extra) => ({ held: false, ...extra, tokens: sumTokens(...blocks) });
-  const { fits } = planMod.sizePlanVisit({ proc, parts: input.parts });
   if (!fits) return done({ planState: 'too-large' });
   const ends = [];
   let why = null;
