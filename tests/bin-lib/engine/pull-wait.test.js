@@ -126,6 +126,17 @@ test('the newest claimedAt wins over commit order', () => {
   assert.equal(pw.lastSessionClaim(mk([blobs[3]]), 'o/n', { now: NOW }), null);
 });
 
+test('two claims with the same claimedAt: the newer commit, the first listed, wins', () => {
+  const same = hoursAgo(5);
+  const g = { api(a, call) {
+    const good = (s) => ({ stdout: s, stderr: '', failure: null, status: null });
+    if (call === 'read the claims branch') return good([0, 1].map((i) => JSON.stringify({ sha: `sha${i}`, message: `Claim issue #${200 + i}`, date: NOW })).join('\n'));
+    const i = Number(/ref=sha(\d+)/.exec(a[0])[1]);
+    return good(JSON.stringify({ content: JSON.stringify({ runId: 'r' + i, claimedAt: same, release: '6.2.0' }), sha: 'b' }));
+  } };
+  assert.equal(pw.lastSessionClaim(g, 'o/n', { now: NOW }).issue, 200);
+});
+
 test('AC9 (plan review decision 1): a claims read failure leaves the heading and one could-not-be-read line', () => {
   assert.deepEqual(pw.blockLines(args({ last: { error: 'gh: Server Error (HTTP 502)' } })), [HEAD, '  (could not be read: gh: Server Error (HTTP 502))']);
 });
