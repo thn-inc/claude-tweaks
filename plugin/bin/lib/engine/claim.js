@@ -263,17 +263,26 @@ function readDefaultBranch(read, defaults, slug) {
   return out;
 }
 
-// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
-// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
-function readFileAtMain(read, defaultBranch, slug, filePath) {
+// The read both file readers start with: the path check, the contents URL at the default branch and the allow404 read -> { what, j } | null when
+// the file is not on the default branch. `tagged`: the path refusal carries `refusal: 'path'` (the size reader's, which the door counts as no size).
+function contentsAtMain(read, defaultBranch, slug, filePath, tagged) {
   const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
   if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-    throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    const err = new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    throw tagged ? Object.assign(err, { refusal: 'path' }) : err;
   }
   const branch = defaultBranch(slug);
   const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
   if (out === null) return null;
-  const j = parseRead(what, out);
+  return { what, j: parseRead(what, out) };
+}
+
+// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
+function readFileAtMain(read, defaultBranch, slug, filePath) {
+  const got = contentsAtMain(read, defaultBranch, slug, filePath, false);
+  if (got === null) return null;
+  const { what, j } = got;
   if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
   if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
   return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
@@ -282,14 +291,9 @@ function readFileAtMain(read, defaultBranch, slug, filePath) {
 // -> { size: integer | null } | null when the file is not on the default branch. The contents API's size field, never the text:
 // GitHub leaves the content out of a large file's answer but still reports its size. Same path check and read as readFileAtMain.
 function readSizeAtMain(read, defaultBranch, slug, filePath) {
-  const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
-  if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-    throw Object.assign(new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)'), { refusal: 'path' });
-  }
-  const branch = defaultBranch(slug);
-  const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
-  if (out === null) return null;
-  const j = parseRead(what, out);
+  const got = contentsAtMain(read, defaultBranch, slug, filePath, true);
+  if (got === null) return null;
+  const { what, j } = got;
   if (!j || Array.isArray(j) || j.type !== 'file') throw Object.assign(new GithubError(what, 'is not a file'), { refusal: 'not-file' }); // `refusal`: the two answers a reader may count as no size (the door); any other GithubError is a failed read
   return { size: Number.isInteger(j.size) ? j.size : null };
 }

@@ -90,14 +90,7 @@ function createDoorGithub({ gh }) {
   return { issue, api, fileAtMain, fileSizeAtMain, isEngine: () => false, engineMatcher: () => () => false };
 }
 
-// One read per slug and path per client; a failed read throws and is not kept (the shape engine/status.js's doorRows uses).
-function withFileCache(client) {
-  const files = new Map();
-  const sizes = new Map();
-  const cached = (map, read) => (slug, p) => { const key = `${slug}\0${p}`; if (!map.has(key)) map.set(key, read(slug, p)); return map.get(key); };
-  const out = { ...client, fileAtMain: cached(files, (slug, p) => client.fileAtMain(slug, p)) };
-  if (client.fileSizeAtMain) out.fileSizeAtMain = cached(sizes, (slug, p) => client.fileSizeAtMain(slug, p));
-  return out;
-}
+// One read per slug and path per client: the door's own cachedFiles (door.js loads nothing that spawns, but it is required on first use).
+const withFileCache = (client) => require('../engine/door').cachedFiles(client);
 
 module.exports = { createDoorGithub, withFileCache };

@@ -25,7 +25,8 @@
 //    (DoorSetupError from the reader), never a verdict (a screen-path item reads no convention document); the reader takes
 //    `now` and the `issue` / `policy` / `process` seams; `facts` carries `claimDetail`, and `card`, `keyFiles` and
 //    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
-const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
+//    `granted`, `setAside` and `editLeft` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
+//    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
 const { routeWorkerSteps, routeSteps, parseProjectCard, validateProjectCard } = require('./shapes');
@@ -38,8 +39,7 @@ const { routeVerdict } = require('./stamps');
 const { sizeVisit } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-//    `granted`, `setAside` and `editLeft` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
-//    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
+const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
   'no-write-path': 'a path no worker may write',
@@ -112,6 +112,7 @@ function routeOf(facts, release) {
 }
 
 const session = (reason, text) => ({ verdict: 'session', reason, text });
+const notLabelledSmall = (ctx) => session('not-small', `${ctx.where} is not labelled ${SMALL}`); // the line-off mark and the size mark say it alike
 const outside = (state, text, why) => (why === undefined ? { verdict: null, outside: state, text } : { verdict: null, outside: state, text, why }); // `why`: which check refused a not-in-line item
 
 // The door's marks, in the order they are read (a contract: the first that matches decides; a sibling part adds its mark here and its
@@ -154,7 +155,7 @@ const MARKS = Object.freeze([
     name: 'given-back', card: false, comments: true,
     read: (facts, release, ctx) => (facts.givenBack ? session('given-back', `${ctx.where} was given back by the engine: it is the session lane's while that comment stands`) : null),
   },
-  { name: 'not-small', line: 'off', card: false, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : session('not-small', `${ctx.where} is not labelled ${SMALL}`)) },
+  { name: 'not-small', line: 'off', card: false, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : notLabelledSmall(ctx)) },
   { name: 'set-aside', card: false, read: (facts, release, ctx) => (facts.setAside ? session('set-aside', `${ctx.where} is set aside: put it back to have it taken`) : null) },
   {
     name: 'part-of-an-order', card: false,
@@ -198,7 +199,7 @@ const MARKS = Object.freeze([
       const { labels } = facts.issue;
       if (labels.includes(LARGE)) return session('large', `${ctx.where} is labelled ${LARGE}`);
       if (labels.includes(MEDIUM_SIZE)) return session('not-small', `${ctx.where} is labelled ${MEDIUM_SIZE}; the medium route of this release has not met its bar`);
-      return session('not-small', `${ctx.where} is not labelled ${SMALL}`);
+      return notLabelledSmall(ctx);
     },
   },
 ].map((m) => Object.freeze(m)));

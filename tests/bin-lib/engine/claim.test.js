@@ -926,6 +926,12 @@ test('repoOfArgs finds the repository after a flag\'s value', () => {
   assert.deepStrictEqual(made, ['acme/gadgets']);
 });
 
+test('a router sends fileSizeAtMain, like fileAtMain, to the client of the slug it is asked about', () => {
+  const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => ({ fileAtMain: (s, p) => ({ via: slug, read: 'file', p }), fileSizeAtMain: (s, p) => ({ via: slug, read: 'size', p }) }) });
+  assert.deepStrictEqual(router.fileSizeAtMain('acme/gadgets', 'a.md'), { via: 'acme/gadgets', read: 'size', p: 'a.md' });
+  assert.deepStrictEqual(router.fileAtMain('acme/widgets', 'b.md'), { via: 'acme/widgets', read: 'file', p: 'b.md' });
+});
+
 test('a router makes one client per repository and sends each call to the client of the repository it names; a call naming no repository on the hub path is NoCredentialError', () => {
   const dir = hubTmp();
   writeIdentityFile(dir);
