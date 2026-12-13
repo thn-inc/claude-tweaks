@@ -331,7 +331,11 @@ stays best-effort and the claim read stays the authoritative hold check:
   target's own write, so the target is named in `released` when that release lands, or in
   `releaseFailed` when it does not (a failed release leaves that claim to its TTL). Under
   `--keep-going` the unverified target's release is skipped and its write stays as the write left
-  it (`_shared/issue-claims.md`'s Post-write verification paragraph). Render:
+  it (`_shared/issue-claims.md`'s Post-write verification paragraph). (#4265) Every release in this
+  abort re-reads the blob and tombstones it only when it is live under this run's `runId`; any other
+  state — a competing run's live claim included — is left untouched (label kept) and named in
+  `releaseFailed` as `{issue, error: "not this run's live claim (<state>)"}`, `<state>` being `live`,
+  `absent`, `stale`, `tombstone` or `unreadable`. Render:
 
   ```markdown
   ## Flow: Claim unverified
