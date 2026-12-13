@@ -22,6 +22,11 @@ test('AC1: doneWhenLines numbers the list items of Acceptance Criteria from 1 an
   assert.deepStrictEqual(plan.doneWhenLines('## Summary\n\n- a\n'), []);
 });
 
+test('doneWhenLines skips list-looking lines inside a fenced code block', () => {
+  const body = '## Acceptance Criteria\n\n- a\n```\n- foo\n  - bar\n```\n- b\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }]);
+});
+
 test('doneWhenLines takes items indented 0 to 3 spaces, not 4 or more, and a bare checkbox gives empty text', () => {
   assert.deepStrictEqual(
     plan.doneWhenLines('## Acceptance Criteria\n\n - a\n   - [x] b\n    - nested\n- [ ]\n- [x]\n1. [ ] c\n'),

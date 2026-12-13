@@ -6,7 +6,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { findSection } = require('../markdown-blocks');
+const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
 const { workerSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
@@ -23,12 +23,15 @@ const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
-// Only an item indented 0 to 3 spaces counts: one indented 4 or more is detail of the item above it, or code.
+// A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is detail of the item above it, or code.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
   const out = [];
-  for (const line of section.split('\n')) {
+  const lines = section.split('\n');
+  const fenced = fencedLineMask(lines);
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
     const m = /^ {0,3}(?:[-*+]|\d+[.)])(?:[ \t]+(.*))?$/.exec(line);
     if (m === null) continue;
     out.push({ n: out.length + 1, text: (m[1] ?? '').replace(/^\[[ xX]\](?:[ \t]+|$)/, '').trim() });
