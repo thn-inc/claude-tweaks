@@ -1,0 +1,70 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const build = require('../../../plugin/bin/lib/engine/build');
+const judgeTry = require('../../../plugin/bin/lib/engine/judge-try');
+const { cardText } = require('./engine-world');
+
+// A card text holding the six labels plus a Needs: line between Open: and STATUS:.
+function cardWith({ status = 'partial', needs = 'Needs: network to add the package yaml', open = 'nothing.', did = 'Did: a change.', changed = 'Changed: src/a.js (1 line)' } = {}) {
+  const lines = ['CARD 1', 'Item: x#7 — Do a thing', did, changed, 'Decided: the smallest one.', 'For the next step: nothing.', `Open: ${open}`];
+  if (needs) lines.push(needs);
+  lines.push(`STATUS: ${status}`);
+  return `${lines.join('\n')}\n`;
+}
+const endedWith = (text, outcome = 'ended') => ({ outcome, card: build.cardResult({ kind: 'text', text }, 4000) });
+
+test('AC1.1-wider: a partial card with Needs: network gives back with the word, the words and the built text', () => {
+  const r = endedWith(cardWith());
+  assert.deepEqual(judgeTry.givesBackAtBuild(r, { wider: true }), { need: 'network', words: 'to add the package yaml', built: 'a change. Changed: src/a.js (1 line)' });
+});
+
+for (const need of ['network', 'tool', 'remove', 'rename', 'protected', 'sandbox']) {
+  for (const status of ['done', 'partial', 'gap']) {
+    test(`Needs: ${need} on a ${status} card gives back`, () => {
+      const r = endedWith(cardWith({ status, needs: `Needs: ${need} some words`, open: status === 'gap' ? 'which one?' : 'nothing.' }));
+      assert.equal(judgeTry.givesBackAtBuild(r, { wider: true }).need, need);
+    });
+  }
+}
+
+test('AC5.1: Needs: github with done-when: no gives nothing back; with done-when: yes gives back without the tail', () => {
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(cardWith({ needs: 'Needs: github open the issue; done-when: no' })), { wider: true }), null);
+  const got = judgeTry.givesBackAtBuild(endedWith(cardWith({ needs: 'Needs: github open the issue; done-when: yes' })), { wider: true });
+  assert.equal(got.need, 'github');
+  assert.equal(got.words, 'open the issue');
+});
+
+test('AC3.1: Needs: other gives nothing back', () => {
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(cardWith({ needs: 'Needs: other something' })), { wider: true }), null);
+});
+
+test('wider false, undefined or the string "true" gives nothing back', () => {
+  const r = endedWith(cardWith());
+  for (const wider of [false, undefined, 'true']) assert.equal(judgeTry.givesBackAtBuild(r, { wider }), null);
+  assert.equal(judgeTry.givesBackAtBuild(r), null);
+});
+
+test('a died or interrupted try gives nothing back; a ceiling with a valid card does', () => {
+  const text = cardWith();
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(text, 'died'), { wider: true }), null);
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(text, 'interrupted'), { wider: true }), null);
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(text, 'ceiling'), { wider: true }).need, 'network');
+});
+
+test('an invalid, missing or too-long card, or a card with no Needs: line, gives nothing back', () => {
+  const wider = true;
+  assert.equal(judgeTry.givesBackAtBuild({ outcome: 'ended', card: build.cardResult({ kind: 'invalid', why: 'x' }, 4000) }, { wider }), null);
+  assert.equal(judgeTry.givesBackAtBuild({ outcome: 'ended', card: build.cardResult({ kind: 'none' }, 4000) }, { wider }), null);
+  assert.equal(judgeTry.givesBackAtBuild({ outcome: 'ended', card: build.cardResult({ kind: 'text', text: cardWith() }, 10) }, { wider }), null);
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(cardWith({ needs: null })), { wider }), null);
+  assert.equal(judgeTry.givesBackAtBuild({ outcome: 'ended' }, { wider }), null);
+});
+
+test('built is the Did and Changed sections whole, whitespace collapsed; null when both are empty', () => {
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(cardText('partial').replace('Open: nothing.\n', 'Open: nothing.\nNeeds: tool a thing\n')), { wider: true }).built, 'a change. Changed: src/a.js (1 line)');
+  const wrapped = cardWith({ did: 'Did: first\n  second   line', changed: 'Changed: a.js\n  b.js' });
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(wrapped), { wider: true }).built, 'first second line Changed: a.js b.js');
+  const empty = cardWith({ did: 'Did:', changed: 'Changed:' });
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(empty), { wider: true }).built, null);
+});
