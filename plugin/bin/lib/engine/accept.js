@@ -574,11 +574,12 @@ const changeNotOffered = (c, offers) => !offers.includes('change') && answerHead
 // to the end of (replied to, or no /answer at all). `offers` is what the question, or the window, takes.
 function readAnswers(s, cp, batch, offers, reply, only = null) {
   let seen = null;
+  let newestWord = null; // `only`: an answer newer than the carried one, of another word, is carried out as today, so nothing is
   const found = [];
   for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
     // a failing base (#7000): only the words of `only` are read, no reply goes to any other comment and none is passed
-    if (only) { if (parsed.kind === 'answer' && only.includes(parsed.word)) found.push({ c, parsed }); continue; }
+    if (only) { if (parsed.kind === 'answer') { newestWord = parsed.word; if (only.includes(parsed.word)) found.push({ c, parsed }); } continue; }
     if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable' && Number.isInteger(parsed.length)) reply(`c${c.id}`, REPLY_ACCEPT.noteTooLong(parsed.length, NOTE_MAX));
@@ -588,6 +589,7 @@ function readAnswers(s, cp, batch, offers, reply, only = null) {
     else if (parsed.kind === 'answer') { found.push({ c, parsed }); continue; }
     seen = c.id;
   }
+  if (only && !only.includes(newestWord)) found.length = 0;
   return { found, seen };
 }
 

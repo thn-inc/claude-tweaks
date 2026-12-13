@@ -342,9 +342,13 @@ test('a green base whose bases.json says it does not parse through a printer tha
   w.queue.push(edit('v1'), edit('v2'));
   w.testQueue.push(failedOut('not ok 1 - x\n'));
   fs.writeFileSync(path.join(w.dir, 'bases.json'), 'not json'); // the read says so through the printer, which throws
-  const print = (l) => { if (l.includes('does not parse')) throw new Error('print broke'); w.lines.push(l); };
+  let tried = 0;
+  const print = (l) => { if (l.includes('does not parse')) { tried++; throw new Error('print broke'); } w.lines.push(l); };
   await go(w, { deps: { print } });
-  // the notice is said once, where the repository's state is first read (the step's gate): its throw blocks nothing, and the pass is not recorded
+  // the notice is said once, where the repository's state is first read (the step's gate): its throw blocks nothing, is said, and the pass is not recorded
+  assert.strictEqual(tried, 1, 'the printer was tried with the notice');
+  assert.strictEqual(readText(path.join(w.dir, 'bases.json')), 'not json', 'the unreadable state was left alone: no pass recorded');
+  assert.ok(w.lines.some((l) => l.includes('could not be read') && l.includes('print broke')), w.lines.join(' | '));
   assert.ok(seq(w).includes('sent-back:test.affected#1:tests-failed'), seq(w).join('\n'));
   assert.strictEqual(w.cp().engine, null);
   secondEngine(w);

@@ -498,13 +498,15 @@ async function carry(s, cp, { tripBack, materialOf, only = null }) {
   const reply = replier(s, all, mine, where);
   const { offers } = cp.question;
   const found = []; // the read's answers, oldest first: the newest is carried out
+  let newestWord = null; // `only`: the newest answer's word; one outside `only` is carried out as today, so nothing is
   for (const c of batch) {
     const parsed = readComment(s.github, s.slug, c, offers);
-    if (only) { if (parsed.kind === 'answer' && only.includes(parsed.word)) found.push({ c, parsed }); } else if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
+    if (only) { if (parsed.kind === 'answer') { newestWord = parsed.word; if (only.includes(parsed.word)) found.push({ c, parsed }); } } else if (parsed.kind === 'not-admin' || parsed.kind === 'unreadable') reply(`c${c.id}`, REPLY.notAdmin);
     else if (parsed.kind === 'edited') reply(`c${c.id}`, REPLY.edited(takesLine(offers)));
     else if (parsed.kind === 'unusable') reply(`c${c.id}`, REPLY.unusable(files.collapse(parsed.why, 200), takesLine(offers)));
     else if (parsed.kind === 'answer') found.push({ c, parsed });
   }
+  if (only && !only.includes(newestWord)) found.length = 0;
   if (found.length === 0) {
     if (batch.length > 0 && !only) state.put(s, { lastAnswer: batch[batch.length - 1].id });
     return heldOut();

@@ -81,7 +81,8 @@ test('AC6.2 AC6.3: a change and a merge are left unread, with no reply; they are
   fail(w);
   const last = w.cp().lastAnswer || null;
   say(w, 91, '/answer change read the top part');
-  say(w, 92, 'not an answer');
+  say(w, 92, '/answer merge');
+  say(w, 93, 'not an answer');
   w.comments.push({ number: 7, id: ++w.commentIds, login: 'stranger', type: 'User', body: '/answer run-again' });
   const comments = w.comments.length;
   const r = await go(w);
@@ -95,7 +96,7 @@ test('AC6.2 AC6.3: a change and a merge are left unread, with no reply; they are
   assert.ok(kinds(w).includes('decided'), 'the change is carried out once a base passes');
 });
 
-test('Review Focus 2: a change then a stop: the stop is carried out and the change gets no reply', async (t) => {
+test('AC6.1 (Review Focus 2): a change then a stop: the stop is carried out and the change gets no reply', async (t) => {
   const w = await held(t);
   fail(w);
   say(w, 91, '/answer change read the top part');
@@ -106,10 +107,11 @@ test('Review Focus 2: a change then a stop: the stop is carried out and the chan
   assert.ok(!w.comments.some((c) => c.id > 92 && /superseded|replaced/i.test(c.body)), w.comments.map((c) => c.body.split('\n').pop()).join(' | '));
 });
 
-test('AC6.1: at Accept an /answer accept is carried out with no worker; a change waits unread', async (t) => {
+test('AC6.1: at Accept an /answer accept is carried out with no worker; a change waits unread; no held event is written', async (t) => {
   const { w } = await asked(t);
   fail(w);
   const launches = w.launches.length;
+  const heldEvents = w.events().filter((e) => e.kind === 'held').length;
   say(w, 200, '/answer change fix the thing');
   const comments = w.comments.length;
   const waiting = await go(w);
@@ -120,4 +122,47 @@ test('AC6.1: at Accept an /answer accept is carried out with no worker; a change
   assert.strictEqual(out.end, 'accepted');
   assert.strictEqual(w.launches.length, launches);
   assert.strictEqual(w.cp().lastAnswer, accept.id, 'lastAnswer is past the accept');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, heldEvents, 'no held event');
+});
+
+test('AC6.1: stop-then-change on a held item: the newest answer is a change, so nothing is carried out and nothing is replied to; once a base passes the change is carried out as today', async (t) => {
+  const w = await held(t);
+  fail(w);
+  say(w, 0, '/answer stop');
+  say(w, 0, '/answer change read the top part');
+  const comments = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.strictEqual(w.comments.length, comments, 'no reply');
+  baseState.clearFailing(w.dir, SLUG);
+  w.queue.push(edit('after'));
+  await go(w);
+  assert.ok(kinds(w).includes('decided') && !kinds(w).includes('stopped'), kinds(w).join(','));
+});
+
+test('AC6.1: accept-then-change at Accept: the newest answer is a change, so nothing is carried out; once a base passes the change is carried out as today', async (t) => {
+  const { w } = await asked(t);
+  fail(w);
+  say(w, 0, '/answer accept');
+  say(w, 0, '/answer change fix the thing');
+  const comments = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
+  assert.strictEqual(w.comments.length, comments, 'no reply');
+  assert.ok(!w.cp().verdict && !w.cp().afterAccept, 'not accepted');
+  baseState.clearFailing(w.dir, SLUG);
+  w.queue.push(edit('after'));
+  await go(w);
+  assert.ok(w.events().some((e) => e.kind === 'decided' && e.decision === 'change'), kinds(w).join(','));
+});
+
+test('AC6.2: at Accept an /answer stop is no Accept word: left unread with no reply, as it is with no failing base', async (t) => {
+  const { w } = await asked(t);
+  fail(w);
+  say(w, 0, '/answer stop');
+  const comments = w.comments.length;
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept']);
+  assert.strictEqual(w.comments.length, comments);
+  assert.ok(w.cp().question, 'still asked');
 });

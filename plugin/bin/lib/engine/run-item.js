@@ -963,7 +963,13 @@ async function drive(s) {
     if (gate) return { ...gate, taken: true };
     // a failing base (#7000): no step, no comment and no event; only a stop on a held item, and an accept or a stop at Accept, are carried out
     let failing = null;
-    try { failing = baseState.failingOf(s.dir, s.slug, { say: s.say }); } catch { /* a state that cannot be read or said blocks no item: the step that writes it says so */ }
+    try { failing = baseState.failingOf(s.dir, s.slug, { say: s.say }); } catch (err) {
+      // a state that cannot be read blocks no item: the read error is said once, and a printer that fails on it is not a fault of the item
+      if (!s.failingReadSaid) {
+        s.failingReadSaid = true;
+        try { s.say(`the repository's failing base could not be read: ${collapse(s.sayScrub(err.message), 200)}`); } catch { /* the printer is what failed */ }
+      }
+    }
     if (failing) {
       const only = cp.held ? ['stop'] : acceptOnly(cp);
       if (only) {
