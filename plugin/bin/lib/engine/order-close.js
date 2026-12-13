@@ -146,4 +146,21 @@ function lookRepo({ github, slug, dir, now, say = () => {} }) {
   return { looked: parents.length };
 }
 
-module.exports = { ORDER_LOOK_MS, lookRepo, CLOSED_ORDERS_FILE, KEEP_PER_REPO, markerOf, orderToClose, commentText, closeOrder, readClosedOrders, recordClosed };
+// The look right after a part lands (#7027): the same setting gate as lookRepo, then closeOrder on the one parent. Only a
+// GithubError (by name, as the setting read may come from a module that is not loaded here) is said and read as 'unreadable';
+// anything else, a NoCredentialError included, is thrown so a token refused right after a land reaches the caller's refusal path.
+// -> { outcome }, 'off' when the setting is unread or wider is not on (no further call).
+function lookAfterLand({ github, slug, parent, dir, now, say = () => {} }) {
+  const { door } = lib();
+  try {
+    const read = door.readSetting(github, slug);
+    if (read.settingUnread || !read.setting.wider) return { outcome: 'off' };
+    return closeOrder({ github, slug, parent, dir, now, say });
+  } catch (err) {
+    if (!err || err.name !== 'GithubError') throw err;
+    say(`${slug}: order #${parent} was not looked at after the land (${err.message}); the hourly look reads it`);
+    return { outcome: 'unreadable' };
+  }
+}
+
+module.exports = { ORDER_LOOK_MS, lookRepo, lookAfterLand, CLOSED_ORDERS_FILE, KEEP_PER_REPO, markerOf, orderToClose, commentText, closeOrder, readClosedOrders, recordClosed };
