@@ -56,7 +56,7 @@ files:
 - **Should understand:**
   - While the comment stands, the door gives the item to the session lane with reason `given-back`, whatever the setting line says. The door reads the comment only when a claim, the issue's state, a blocker or a failing base has not already decided.
   - A blocker still waits first (mark 4 before mark 6), and given-back wins over `set-aside` (mark 6 before mark 7).
-  - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan.
+  - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan. After a give-back at Build, the comment says a builder gives it back again instead: at the price of another plan and build, or, for a small item, which has no plan, of another build.
   - When the engine takes the item again, it starts from main with a new checkpoint. Nothing of the given-back visit is kept.
 - **Red flags:**
   - The engine taking the item while the comment stands.
