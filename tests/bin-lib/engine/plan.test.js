@@ -184,8 +184,9 @@ test('runPlan: no checkpoint is a setup fault; a launcher that throws is one too
   const w = world(t);
   const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-plan-bare-'));
   t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
-  const none = await plan.runPlan({ ctx: w.ctx({ itemDir: bare }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  const none = await plan.runPlan({ ctx: w.ctx({ itemDir: bare, launchWorker: async () => { throw new Error('launched without a checkpoint'); } }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
   assert.strictEqual(none.setupFault, true);
+  assert.match(none.detail, /no checkpoint on disk/);
   const w2 = world(t);
   const threw = await plan.runPlan({ ctx: w2.ctx({ launchWorker: async () => { throw new Error('boom\nmore'); } }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
   assert.deepStrictEqual(threw, { setupFault: true, detail: 'boom' });

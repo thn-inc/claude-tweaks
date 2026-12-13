@@ -10,10 +10,8 @@ const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
 const { workerSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
-const { readObject, writeObject, named, readCheckpoint, writeCheckpoint, bump } = require('./checkpoint');
-const { launchWorker } = require('./worker');
-const { setup } = require('./worker-material');
-const { replyText } = require('./review');
+const { readObject, writeObject, named } = require('./checkpoint');
+const { replyText, launchReadOnly, launchResult } = require('./review');
 const judgeTry = require('./judge-try');
 const { redactOrWithhold, WITHHELD_TEXT } = require('../walkthrough/redact');
 const { resolveWithin } = require('../path-guard');
@@ -23,7 +21,8 @@ const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
-// A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is detail of the item above it, or code.
+// A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is
+// detail of the item above it, or code.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
@@ -139,42 +138,15 @@ function readPlan(itemDir, { doneWhenCount, planLimit }) {
   return plan;
 }
 
-// The planner's read-only launch (#7021), review.js's runReview for the plan.write step: Read, Grep and Glob only, no test
-// command. `input` is planInput's text. `starts` is written to disk before the launch, so a name `plan-{number}-{starts}`
-// is never used twice. A reply is read only from a worker that ended.
-// ctx: as runReview's, less card. -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts, try }
+// The planner's read-only launch (#7021): review.js's launchReadOnly for the plan.write step, `input` being planInput's text
+// (name `plan-{number}-{starts}`). A reply is read only from a worker that ended.
+// ctx: as runReview's, less card and brief. -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts, try }
 //    | { setupFault: true, detail }
 async function runPlan({ ctx, try: tryNo, input, doneWhen, signal }) {
-  const step = planStep(ctx.proc);
-  const { itemDir, workDir } = ctx;
-  let launch;
-  let starts;
-  let name;
-  try {
-    const onDisk = readCheckpoint(itemDir);
-    if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a plan launch');
-    starts = (onDisk.starts || 0) + 1;
-    writeCheckpoint(itemDir, bump(onDisk, { starts }), ctx.now);
-    name = `plan-${ctx.number}-${starts}`;
-    const opts = {
-      step, worker: ctx.proc.worker, input, model: ctx.model, account: ctx.account, name,
-      workingCopy: workDir, outDir: ctx.outDir || itemDir, settingsDir: ctx.settingsDir, readPaths: ctx.readPaths || [],
-      testCommand: null, signal,
-      ...(ctx.effort !== undefined ? { effort: ctx.effort } : {}),
-      ...(ctx.platform !== undefined ? { platform: ctx.platform } : {}),
-      ...(ctx.env !== undefined ? { env: ctx.env } : {}),
-      ...(ctx.bin !== undefined ? { bin: ctx.bin } : {}),
-    };
-    launch = await (ctx.launchWorker || launchWorker)(opts, ctx.deps);
-  } catch (err) {
-    return setup(err && (err.message || err.code) ? String(err.message || err.code).split('\n')[0] : String(err), err && err.code ? { code: err.code } : {});
-  }
-  const reply = launch.outcome === 'ended' ? parsePlan(replyText(launch.outputFile), { doneWhen, limits: ctx.proc.limits }) : null;
-  return {
-    outcome: launch.outcome, reason: launch.reason, detail: launch.detail || null, block: launch.block, reply,
-    outputFile: launch.outputFile, tallyFile: launch.tallyFile, name, starts, try: tryNo,
-    ...(launch.authFailed ? { authFailed: launch.authFailed } : {}),
-  };
+  const r = await launchReadOnly({ ctx, step: planStep(ctx.proc), prefix: 'plan', input, signal });
+  if (r.setupFault) return r;
+  const reply = r.launch.outcome === 'ended' ? parsePlan(replyText(r.launch.outputFile), { doneWhen, limits: ctx.proc.limits }) : null;
+  return launchResult({ ...r, tryNo, reply });
 }
 
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
@@ -187,7 +159,7 @@ function planEnd(r) {
   if (r.outcome === 'interrupted') return { entry: { outcome: 'interrupted', reason: 'silence', card: null } };
   if (r.outcome === 'died') return { entry: { outcome: 'died', reason: r.reason, card: 'none' } };
   if (r.reply && r.reply.ok) return { passed: true, plan: r.reply.plan };
-  return { entry: { outcome: 'ended', reason: null, card: 'invalid' } };
+  return { entry: { outcome: 'ended', reason: r.reason, card: 'invalid' } };
 }
 
 module.exports = { runPlan, planEnd, PLAN_STEP, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, parsePlan, scrubPlan, writePlan, readPlan };
