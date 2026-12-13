@@ -13,8 +13,14 @@ flowchart TD
     schedule__claim["claim<br/>code"]:::code
     schedule__workspace["workspace<br/>code"]:::code
   end
+  subgraph plan["plan"]
+    plan__write(["write<br/>worker: plan"]):::worker
+    plan__check["check<br/>code"]:::code
+    plan__split(["split<br/>worker: plan"]):::worker
+  end
   subgraph build["build"]
-    build__implement(["implement<br/>worker: implement"]):::worker
+    build__implement(["implement<br/>worker: implement<br/>small"]):::worker
+    build__task(["task<br/>worker: task<br/>medium"]):::worker
     build__commit["commit<br/>code"]:::code
   end
   subgraph test["test"]
@@ -35,16 +41,21 @@ flowchart TD
   end
   schedule__admit --> schedule__claim
   schedule__claim --> schedule__workspace
-  build__implement --> build__commit
+  plan__write --> plan__check
+  plan__check --> plan__split
+  build__implement -- small --> build__commit
+  build__task -- medium --> build__commit
   merge__open --> merge__ci
   merge__ci --> merge__facts
   merge__facts --> merge__land
   merge__land --> merge__clean_up
-  schedule__workspace --> build__implement
-  build__commit --> test__affected
-  test__affected --> review__read
-  review__read --> merge__open
-  merge__clean_up --> accept__ask
+  schedule__workspace -- small --> build__implement
+  build__commit -- small, medium --> test__affected
+  test__affected -- small, medium --> review__read
+  review__read -- small, medium --> merge__open
+  merge__clean_up -- small, medium --> accept__ask
+  schedule__workspace -- medium --> plan__write
+  plan__split -- medium --> build__task
   build__commit -. back .-> build
   test__affected -. back .-> build
   review__read -. back .-> build

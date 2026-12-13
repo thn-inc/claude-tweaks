@@ -6,7 +6,7 @@ const path = require('node:path');
 const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
-  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR, BRIEF_FRAGMENTS,
+  validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR, BRIEF_FRAGMENTS, routeSteps, routeWorkerSteps, LIMIT_KEYS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -111,7 +111,7 @@ test('checkFit rounds each character count up separately', () => {
 test('AC2.1: the shipped numbers fit under half of every worker step\'s context', () => {
   const proc = loadProcess();
   assertFits(proc);
-  assert.deepStrictEqual(checkFit(proc).map((e) => e.step), ['build.implement', 'review.read']);
+  assert.deepStrictEqual(checkFit(proc).map((e) => e.step), ['plan.write', 'plan.split', 'build.implement', 'build.task', 'review.read']);
 });
 
 test('AC2.1: raising one material limit past half the context ceiling goes red', () => {
@@ -191,3 +191,116 @@ test('fit.trialRewrittenShare: 0 and 1 pass, -0.1, 1.1, NaN and a string fail, a
   delete absent.fit.trialRewrittenShare;
   assert.strictEqual(validateProcess(absent).ok, true);
 });
+
+// ---- route tags and limits (#7014) ----
+const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 });
+// the shipped data carries the medium route, so a medium copy is a copy of it
+const errorsOf = (p) => validateProcess(p).errors;
+
+test('route tags and limits: a valid medium copy validates', () => {
+  assert.deepStrictEqual(validateProcess(copy(loadProcess())), { ok: true, errors: [] });
+});
+
+test('route tags and limits: a copy with no limits key still validates, and the required lists are unchanged', () => {
+  const p = copy(loadProcess());
+  delete p.limits;
+  assert.deepStrictEqual(validateProcess(p), { ok: true, errors: [] });
+  assert.deepStrictEqual([...PROCESS_REQUIRED], ['process', 'version', 'routes', 'roundTrips', 'waitingForYou', 'worker', 'stations', 'handoffCard', 'fit']);
+  assert.deepStrictEqual([...WORKER_STEP_REQUIRED], ['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
+  assert.deepStrictEqual([...LIMIT_KEYS], ['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
+});
+
+const rejects = (name, mutate, expected) => test(`route tags and limits: ${name}`, () => {
+  const p = copy(loadProcess());
+  mutate(p);
+  assert.ok(errorsOf(p).includes(expected), `${expected} not in ${JSON.stringify(errorsOf(p))}`);
+});
+const task = (p) => p.stations.build.find((s) => s.step === 'task');
+rejects('AC5.1 an unknown route in a tag', (p) => { task(p).routes = ['large']; }, 'build.task: routes names unknown route "large"');
+rejects('AC5.2 a tag for a route whose list lacks the station', (p) => {
+  p.routes.medium = p.routes.medium.filter((s) => s !== 'test');
+  p.stations.test[0].routes = ['medium'];
+}, 'test.affected: routes names medium, whose list does not name station test');
+rejects('AC5.3 a route station left with no step for it', (p) => {
+  p.stations.build[0].routes = ['medium'];
+  p.stations.build.find((s) => s.step === 'commit').routes = ['medium'];
+}, 'routes.small: station build has no step for this route');
+rejects('AC5.4 a limits key that is not a route', (p) => { p.limits.large = VALID_LIMITS(); }, 'limits.large: not a route');
+rejects('AC5.5 a missing key', (p) => { delete p.limits.medium.tasks; }, 'limits.medium: missing key tasks');
+rejects('AC5.6 an unknown key', (p) => { p.limits.medium.extra = 1; }, 'limits.medium: unknown key extra');
+rejects('AC5.7 charsPerToken is not a limit', (p) => { p.limits.medium.charsPerToken = 3; }, 'limits.medium: unknown key charsPerToken');
+rejects('AC5.8 tasks 0', (p) => { p.limits.medium.tasks = 0; }, 'limits.medium.tasks must be a positive integer');
+for (const bad of [0, 1.5, '0.5', NaN, -0.2]) {
+  rejects(`AC5.9 sendShare ${String(bad)}`, (p) => { p.limits.medium.sendShare = bad; }, 'limits.medium.sendShare must be a number greater than 0 and at most 1');
+}
+for (const bad of ['small', [], [3], [''], {}]) {
+  rejects(`RF1 routes ${JSON.stringify(bad)}`, (p) => { p.stations.build[0].routes = bad; }, 'build.implement: routes must be a non-empty array of route names');
+}
+rejects('limits not an object', (p) => { p.limits = []; }, 'limits must be an object');
+rejects('a limits block not an object', (p) => { p.limits.medium = 3; }, 'limits.medium must be an object');
+test('route tags and limits: sendShare 1 and a small share pass', () => {
+  for (const ok of [1, 0.01]) {
+    const p = copy(loadProcess());
+    p.limits.medium.sendShare = ok;
+    assert.deepStrictEqual(validateProcess(p), { ok: true, errors: [] }, String(ok));
+  }
+});
+
+test('routeSteps / routeWorkerSteps over a medium copy', () => {
+  const p = copy(loadProcess());
+  assert.deepStrictEqual([...routeSteps(p, 'small').keys()], ['schedule.admit', 'schedule.claim', 'schedule.workspace', 'build.implement', 'build.commit', 'test.affected', 'review.read', 'merge.open', 'merge.ci', 'merge.facts', 'merge.land', 'merge.clean-up', 'accept.ask']);
+  assert.deepStrictEqual([...routeSteps(p, 'medium').keys()].filter((k) => k.startsWith('build.')), ['build.task', 'build.commit']);
+  assert.deepStrictEqual([...routeSteps(p, 'medium').keys()].filter((k) => k.startsWith('plan.')), ['plan.write', 'plan.check', 'plan.split']);
+  assert.deepStrictEqual([...routeWorkerSteps(p, 'small').keys()], ['build.implement', 'review.read']);
+  assert.deepStrictEqual([...routeWorkerSteps(p, 'medium').keys()], ['plan.write', 'plan.split', 'build.task', 'review.read']);
+});
+
+test('RF2b: routeSteps throws when a route is not a list of stations', () => {
+  const p = copy(loadProcess());
+  p.routes.small = 'build';
+  assert.throws(() => routeSteps(p, 'small'), /routes\.small is not a list of stations/);
+});
+
+test('RF2: routeSteps throws naming an unknown route', () => {
+  assert.throws(() => routeSteps(loadProcess(), 'large'), /unknown route "large"/);
+  assert.throws(() => routeWorkerSteps(loadProcess(), 'toString'), /unknown route "toString"/);
+});
+
+test('checkFit takes the share of a step from the limits of the routes that run it', () => {
+  const p = copy(loadProcess());
+  p.limits.medium.sendShare = 0.4;
+  const byStep = new Map(checkFit(p).map((e) => [e.step, e]));
+  assert.strictEqual(byStep.get('build.task').ok, false);
+  assert.strictEqual(byStep.get('build.task').sum, 57768);
+  assert.strictEqual(byStep.get('build.task').limit, 48000);
+  assert.strictEqual(byStep.get('build.implement').ok, true);
+  assert.strictEqual(byStep.get('build.implement').limit, loadProcess().stations.build[0].context / 2);
+});
+
+// ---- the shipped medium route (#7014) ----
+
+const SMALL_KEYS = ['schedule.admit', 'schedule.claim', 'schedule.workspace', 'build.implement', 'build.commit', 'test.affected', 'review.read', 'merge.open', 'merge.ci', 'merge.facts', 'merge.land', 'merge.clean-up', 'accept.ask'];
+const MEDIUM_KEYS = ['schedule.admit', 'schedule.claim', 'schedule.workspace', 'plan.write', 'plan.check', 'plan.split', 'build.task', 'build.commit', 'test.affected', 'review.read', 'merge.open', 'merge.ci', 'merge.facts', 'merge.land', 'merge.clean-up', 'accept.ask'];
+
+test('AC1.1: the shipped process data validates and names the medium route', () => {
+  assert.deepStrictEqual(validateProcess(loadProcess()), { ok: true, errors: [] });
+  assert.deepStrictEqual(loadProcess().routes.medium, ['schedule', 'plan', 'build', 'test', 'review', 'merge', 'accept']);
+});
+
+test('AC8.1/AC8.2: routeSteps of the shipped data', () => {
+  assert.deepStrictEqual([...routeSteps(loadProcess(), 'small').keys()], SMALL_KEYS);
+  assert.deepStrictEqual([...routeSteps(loadProcess(), 'medium').keys()], MEDIUM_KEYS);
+});
+
+test('AC9.1/AC9.2: routeWorkerSteps of the shipped data', () => {
+  assert.deepStrictEqual([...routeWorkerSteps(loadProcess(), 'small').keys()], ['build.implement', 'review.read']);
+  assert.deepStrictEqual([...routeWorkerSteps(loadProcess(), 'medium').keys()], ['plan.write', 'plan.split', 'build.task', 'review.read']);
+});
+
+test('AC13.1 (shipped half): limits.medium holds no charsPerToken; fit.charsPerToken is 3', () => {
+  assert.ok(!('charsPerToken' in loadProcess().limits.medium));
+  assert.strictEqual(loadProcess().fit.charsPerToken, 3);
+});
+
+test('limits.medium values', () => assert.deepStrictEqual(loadProcess().limits.medium,
+  { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 }));

@@ -26,7 +26,7 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
 const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
-const { parseProjectCard, workerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, routeWorkerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
@@ -215,7 +215,7 @@ function startFrom({ itemDir, workDir, github, start, now }) {
 // -> buildTries' result over every visit: the last visit's pass or hold, every try's worker block, the ceilings of every
 // visit, the trip count and the material the last visit was handed.
 async function buildVisits({ ctx, itemDir, workDir, github, base, material: first, start: from = null, trips: tripsSoFar, streams, signal, proc, projectCard, root, deps }) {
-  const implement = workerSteps(proc).get('build.implement');
+  const implement = routeWorkerSteps(proc, 'small').get('build.implement');
   const read = (rel) => {
     try { return fs.readFileSync(path.join(root, rel), 'utf8'); } catch (err) { if (err && err.code === 'ENOENT') return null; throw err; }
   };

@@ -43,6 +43,8 @@ const PROCESS_REQUIRED = Object.freeze([
   'process', 'version', 'routes', 'roundTrips', 'waitingForYou', 'worker', 'stations', 'handoffCard', 'fit',
 ]);
 const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
+// The keys of a route's limits block (#7014): each is pinned by validateProcess; sendShare is a share, the rest are counts.
+const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
 const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
 
 function loadProcess(file = PROCESS_PATH) {
@@ -123,13 +125,68 @@ function validateProcess(proc) {
       }
     }
   }
+  if (stations && isObject(proc.routes)) errors.push(...routeErrors(proc.routes, stations));
+  if ('limits' in proc) errors.push(...limitErrors(proc.limits, proc.routes));
   return result(errors);
+}
+
+// A step's `routes` tag (#7014) names the routes it belongs to; an untagged step belongs to every route that lists its station.
+const routesTag = (step) => (isObject(step) && Array.isArray(step.routes) && step.routes.length > 0 && step.routes.every(isNonEmptyString) ? step.routes : null);
+
+function routeErrors(routes, stations) {
+  const errors = [];
+  for (const [station, steps] of Object.entries(stations)) {
+    if (!Array.isArray(steps)) continue;
+    for (const step of steps) {
+      const tag = routesTag(step);
+      if (!tag || !isNonEmptyString(step.step)) continue;
+      for (const r of tag) {
+        if (!hasOwn(routes, r)) errors.push(`${station}.${step.step}: routes names unknown route ${JSON.stringify(r)}`);
+        else if (Array.isArray(routes[r]) && !routes[r].includes(station)) {
+          errors.push(`${station}.${step.step}: routes names ${r}, whose list does not name station ${station}`);
+        }
+      }
+    }
+  }
+  for (const [route, list] of Object.entries(routes)) {
+    if (!Array.isArray(list)) continue;
+    for (const station of list) {
+      if (!hasOwn(stations, station) || !Array.isArray(stations[station])) continue;
+      const served = stations[station].some((step) => !isObject(step) || !('routes' in step) || (routesTag(step) || []).includes(route));
+      if (!served) errors.push(`routes.${route}: station ${station} has no step for this route`);
+    }
+  }
+  return errors;
+}
+
+function limitErrors(limits, routes) {
+  if (!isObject(limits)) return ['limits must be an object'];
+  const errors = [];
+  for (const [route, block] of Object.entries(limits)) {
+    if (!isObject(routes) || !hasOwn(routes, route)) { errors.push(`limits.${route}: not a route`); continue; }
+    if (!isObject(block)) { errors.push(`limits.${route} must be an object`); continue; }
+    for (const key of LIMIT_KEYS) {
+      if (!(key in block)) errors.push(`limits.${route}: missing key ${key}`);
+    }
+    for (const key of Object.keys(block)) {
+      if (!LIMIT_KEYS.includes(key)) errors.push(`limits.${route}: unknown key ${key}`);
+    }
+    const share = block.sendShare;
+    if ('sendShare' in block && !(typeof share === 'number' && Number.isFinite(share) && share > 0 && share <= 1)) {
+      errors.push(`limits.${route}.sendShare must be a number greater than 0 and at most 1`);
+    }
+    for (const key of LIMIT_KEYS) {
+      if (key !== 'sendShare' && key in block && !isPosInt(block[key])) errors.push(`limits.${route}.${key} must be a positive integer`);
+    }
+  }
+  return errors;
 }
 
 function validateStep(station, step, stations, briefs) {
   if (!isObject(step)) return [`${station}: every step must be an object`];
   const name = isNonEmptyString(step.step) ? `${station}.${step.step}` : `${station}.?`;
   const errors = [];
+  if ('routes' in step && !routesTag(step)) errors.push(`${name}: routes must be a non-empty array of route names`);
   if (!isNonEmptyString(step.step)) errors.push(`${name}: step must be a non-empty string`);
   if ('back-to' in step && !hasOwn(stations, step['back-to'])) {
     errors.push(`${name}: back-to names unknown station ${JSON.stringify(step['back-to'])}`);
@@ -182,13 +239,31 @@ function stepsWhere(proc, keep) {
   return out;
 }
 
+// workerSteps/knownSteps are for checks over the whole file (checkFit, the event validator's step index) and for reading
+// one named step (workerSteps(proc).get('build.implement')); anything that depends on a route reads routeSteps/routeWorkerSteps.
 const workerSteps = (proc) => stepsWhere(proc, (s) => s.by === 'worker');
 const knownSteps = (proc) => new Set(stepsWhere(proc, () => true).keys());
+
+// The steps of one route, in route order then file order, less any step tagged for other routes only (#7014).
+function routeSteps(proc, route) {
+  if (!isObject(proc.routes) || !hasOwn(proc.routes, route)) throw new Error(`unknown route ${JSON.stringify(route)}`);
+  if (!Array.isArray(proc.routes[route])) throw new Error(`routes.${route} is not a list of stations`);
+  stepsWhere(proc, () => true); // throws on a malformed station or a duplicate step
+  const out = new Map();
+  for (const station of proc.routes[route]) {
+    for (const step of proc.stations[station] || []) {
+      if (Array.isArray(step.routes) && !step.routes.includes(route)) continue;
+      out.set(`${station}.${step.step}`, step);
+    }
+  }
+  return out;
+}
+const routeWorkerSteps = (proc, route) => new Map([...routeSteps(proc, route)].filter(([, s]) => s.by === 'worker'));
 
 // The steps the engine's code moves an item through, by the process data's own names (a test holds each one to it), as
 // the { station, step } an event and a checkpoint's `last` carry. The step machine spells no station itself.
 const STEPS = Object.freeze(Object.fromEntries(Object.entries({
-  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', IMPLEMENT: 'build.implement', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
+  ADMIT: 'schedule.admit', CLAIM: 'schedule.claim', WORKSPACE: 'schedule.workspace', PLAN_WRITE: 'plan.write', PLAN_CHECK: 'plan.check', PLAN_SPLIT: 'plan.split', IMPLEMENT: 'build.implement', TASK: 'build.task', COMMIT: 'build.commit', AFFECTED: 'test.affected', READ: 'review.read',
   OPEN: 'merge.open', CI: 'merge.ci', FACTS: 'merge.facts', LAND: 'merge.land', CLEAN_UP: 'merge.clean-up', ASK: 'accept.ask',
 }).map(([name, key]) => {
   const [station, step] = key.split('.');
@@ -203,14 +278,28 @@ const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
 
 // A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
-// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
-// the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
-// of its pinned size and its measured size, so a brief written longer than its pin fails the fit instead of hiding
-// behind the pin.
+// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under the
+// share of the step's context ceiling its routes let a visit be sent (the smallest limits.{route}.sendShare among the
+// routes that run the step, half for a step on no route with a limits block): the rest is the worker's room to read
+// and reply. A brief counts at the larger of its pinned size and its measured size, so a brief written longer than
+// its pin fails the fit instead of hiding behind the pin.
+function stepSendShares(proc) {
+  const shares = new Map();
+  for (const route of Object.keys(isObject(proc.limits) ? proc.limits : {})) {
+    const block = proc.limits[route];
+    if (!isObject(block) || !hasOwn(proc.routes || {}, route)) continue;
+    for (const name of routeSteps(proc, route).keys()) {
+      shares.set(name, Math.min(shares.get(name) ?? Infinity, block.sendShare));
+    }
+  }
+  return shares;
+}
+
 function checkFit(proc, { measuredBriefs = {} } = {}) {
   const { fixedLoad, charsPerToken, briefs } = proc.fit;
   const cardTokens = tokensFor(proc.handoffCard, charsPerToken);
   const out = [];
+  const shares = stepSendShares(proc);
   for (const [name, step] of workerSteps(proc)) {
     if (!isPosInt(briefs[step.brief])) {
       throw new Error(`${name}: brief ${JSON.stringify(step.brief)} has no pinned size in fit.briefs`);
@@ -222,7 +311,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
       sum += Math.max(briefs[f], measuredBriefs[f] ?? 0);
     }
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
-    const limit = step.context / 2;
+    const limit = step.context * (shares.get(name) ?? 0.5);
     out.push({ step: name, sum, limit, ok: sum < limit });
   }
   return out;
@@ -1361,7 +1450,7 @@ function validateProjectCard(card) {
 module.exports = {
   result, checkVersion, isIsoTime, isSlug, timeErrors,
   PROCESS_PATH, BRIEFS_DIR, BRIEF_FRAGMENTS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
-  loadProcess, validateProcess, workerSteps, knownSteps, STEPS,
+  loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,
