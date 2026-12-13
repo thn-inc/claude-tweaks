@@ -3,8 +3,8 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | ops | Pre-flight branch-divergence-check: origin/main was 17 commits ahead of local HEAD at run start | fixed | Post-creation catch-up merged origin/main into the worktree branch (59afa0b2bc to 3d9912b12c) before any build commit |
-| 2 | build | SDD ruling — worker words' backticks render as quotes in the given-back comment (AC1.1 words are examples): ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
-| 3 | build | SDD ruling — status test pins column 45 as a literal, not COUNT_LEAD.length: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
+| 2 | build | SDD ruling — worker words' backticks render as quotes in the given-back comment (AC1.1 words are examples): ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | accepted | ratified at the Review Console (unattended, Approve-all default; Defers: no) |
+| 3 | build | SDD ruling — status test pins column 45 as a literal, not COUNT_LEAD.length: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | accepted | ratified at the Review Console (unattended, Approve-all default; Defers: no) |
 | 4 | review | Arch plugin/bin/lib/engine/end.js:341 — end.js and give-back.js require each other; the cycle survives only through a lazy require inside endFor | fixed | severity=medium; fixed in c32d0e6572 (review Step 3 AUTO; scoped re-review: ADDRESSED) |
 | 5 | review | Own plugin/bin/lib/engine/give-back.js:117 — no comment on the rule large !== (first[1] === undefined) | fixed | severity=low; fixed in c32d0e6572 (review Step 3 AUTO; scoped re-review: ADDRESSED) |
 | 6 | review | Conv plugin/bin/lib/engine/give-back.js:171 — stays(...) detail lines print raw through s.say, not sayScrub; line 194 can print the real item folder path | fixed | severity=low; fixed in c32d0e6572 (review Step 3 AUTO; scoped re-review: ADDRESSED) |
