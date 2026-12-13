@@ -194,7 +194,7 @@ test('fit.trialRewrittenShare: 0 and 1 pass, -0.1, 1.1, NaN and a string fail, a
 
 // ---- route tags and limits (#7014) ----
 const base = () => structuredClone(loadProcess());
-const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 6, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 2, fixReads: 2, plan: 3, card: 2 });
+const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 });
 // the shipped data carries the medium route, so a medium copy is a copy of it
 const medium = () => base();
 const errorsOf = (p) => validateProcess(p).errors;
