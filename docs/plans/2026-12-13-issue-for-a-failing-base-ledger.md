@@ -19,3 +19,4 @@
 | 15 | build | SDD ruling (procedural) carried as audit, not staged: one more targeted fix round beyond /build's single residual override | observation | — |
 | 16 | build | SDD ruling (procedural) carried as audit, not staged: a final targeted round | observation | — |
 | 17 | build | SDD ruling — final re-review minors "no red run shown for claim.test.js's 410 mapping test" and "base-issue.test.js:852 com: ratify or reverse at the Review Console (staged/sdd-ruling-16.md) | open | — |
+| 18 | build/skill | engine-github-call-naming extends: a gh status claim-store's classifyGhApiError does not classify (HTTP 410) reaches the engine client as network-failure; a status the engine must act on is mapped in claim.js's api and undone in claimStoreApi so v6 claim code keeps its reading (#7001) | observation | skill enrichment candidate for wrap-up |
