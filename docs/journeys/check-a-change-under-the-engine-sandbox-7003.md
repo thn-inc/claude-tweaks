@@ -20,7 +20,7 @@ files:
 - **URL:** `node plugin/bin/engine.js sandbox [--last-green {release}] [--command {cmd}] [--log {file}]` from the checkout root; needs no engine folder, hub or GitHub call
 - **Action:** commit the change, then run the command. It clones HEAD standalone into a temporary folder as long as an engine item's and runs the project card's `tests.baseline` (or `--command`) through the engine's Test step, using the same runners the engine's worker runs.
 - **Should feel:** like running the engine's own Test step on demand: the whole test set runs, nothing in the checkout is written, and the only output before the verdict is the test run itself.
-- **Should understand:** uncommitted edits are not tested; paths in the output read `<clone>`, `<checkout>` and `~`; the temporary folder is gone when the command ends.
+- **Should understand:** uncommitted edits are not tested; run from a folder under the checkout root, it still clones the whole checkout (the top folder git names); paths in the output read `<clone>`, `<checkout>` and `~`; the temporary folder is gone when the command ends.
 - **Red flags:** `usage: engine sandbox [--last-green <release>] [--command <cmd>] [--log <file>]` (exit 2) for a mistyped flag; `engine sandbox: the project card cannot be read: …` (exit 2) even with `--command`.
 
 ### 2. Read the verdict and release lines
@@ -32,7 +32,7 @@ files:
 ### 3. On failure, read the lists
 - **Action:** read the lists under the release line. When the output is `node --test` output (TAP or spec) the failing tests are named, at most ten to a list, each as file, test name and first failure line; `--log {file}` keeps the full output.
 - **Should feel:** like the failure is already sorted. Each failing file was run once more outside the sandbox, so every test sits under exactly one heading: `N tests pass in the ordinary test job and fail under the engine's test sandbox:` (the sandbox is the cause), `N tests fail outside the sandbox too:` (the change is the cause), or `N tests could not be run again outside the sandbox:`.
-- **Should understand:** other output is not named; the command prints its last twenty lines after `the command's output is not node --test output`. A file name with a glob character is never run again.
+- **Should understand:** other output is not named; the command prints its last twenty lines after `the command's output is not node --test output`, and after `the engine cannot name the failing tests in the command's node --test output` when the output is `node --test` output but names no failing test. A file name with a glob character is never run again; a test whose rerun failed shows why after its failure line, as `(rerun failed: …)`.
 - **Red flags:** every failing test under `could not be run again`; `(the output was cut)`; a list with `... N more`.
 
 ### 4. Act on the hint and the guard lines
