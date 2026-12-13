@@ -15,7 +15,7 @@
 // damaged file.
 //
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
-// starts, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
+// starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
@@ -24,7 +24,8 @@
 // non-negative integer. `startCard` is the card the next or running step starts from (null: it starts with none),
 // written in the same checkpoint write as `startTree` so the two never disagree. `bootId` is the boot of the last
 // `engine` entry and stays when `engine` is cleared: the boot the recorded processes are of. `ending` is
-// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js); `claimRunId`, when
+// null or {reason, commented, claimRunId?, eventDue?, superseded?}: an end without a merge has begun (end.js; reason may be
+// `given-back` (#7017), whose `given-back` event also carries `where`, `need` and `points`; `branchRemoved`, true when present, says the branch is deleted); `claimRunId`, when
 // present, is the run id of the claim it began under, kept so the retry of a closing comment that did not post can tell a later
 // claim from its own; `eventDue`, when present, is true: a stop's `decided` move recorded the end, and its `stopped` event is
 // still to be written; `superseded`, when present, is true: that retry found the issue claimed again, so no repeat of the end
@@ -32,7 +33,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const files = require('./files');
-const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, DRAFT_USES, DRAFT_OUTCOMES, BEHIND_STATES, branchFieldErrors } = require('./shapes');
+const { validateCheckpoint, validateEvent, STEPS, HELD_REASONS, STAND_IN_REASONS, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, DRAFT_USES, DRAFT_OUTCOMES, BEHIND_STATES, branchFieldErrors } = require('./shapes');
 const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -70,6 +71,10 @@ const isDeputyCall = (v) => isObject(v) && atLeast(1)(v.ask) && isHeld(v.hold) &
   && optional(isStr, v.text) && optional((p) => p === true, v.posted) && optional(isCallDesc, v.desc) && optional(isDay, v.day);
 const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
+// What give-back.js writes onto a `given-back` ending, beside the fields every ending has.
+const isGivenBackEnding = (v) => GIVEN_BACK_WHERE.includes(v.where) && GIVEN_BACK_NEEDS.includes(v.need) && orNull(isStr)(v.words) && orNull(isStr)(v.built)
+  && typeof v.points === 'number' && Number.isFinite(v.points) && v.points >= 0 && (v.closed === undefined || v.closed === true);
+
 // key -> [check, description]; a key is checked only when present.
 const ADDITIVE = Object.freeze({
   base: [isStr, 'a string'],
@@ -86,8 +91,10 @@ const ADDITIVE = Object.freeze({
   reviewed: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
-    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)),
-  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present'],
+    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)
+    && (v.reason !== 'given-back' || isGivenBackEnding(v))),
+  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present, and for a given-back ending where (plan or build), a need from the given-back needs, words and built (a string or null), points (a number of 0 or more) and closed (true) when present'],
+  branchRemoved: [(v) => v === true, 'true'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
     && (v.where === undefined || isWhere(v.where))), 'null or {id, kind, offers, where?} with an integer id of 1 or more, a held reason as kind, offers from run-again, merge, change, stop, accept, take-out and a where of {station, step}'],
