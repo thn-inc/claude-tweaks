@@ -9,3 +9,4 @@
 | 5 | build | SDD ruling — final-review minors 6-7 accepted, record AC13 wording corrected: ratify or reverse at the Review Console (staged/sdd-ruling-4.md) | open | — |
 | 6 | build | SDD ruling (procedural) carried as audit, not staged: heading-reset branch restored after a self-made regression | observation | — |
 | 7 | build | SDD ruling — short setext underline after an item stays joined (as on base): ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
+| 8 | build/skill | extends engine-replay-harness: planTries is a new hand mirror of run-item.js planPhase (skill text updated on this branch); planEnd is the shared decision | observation | skill already updated in-branch; wrap-up confirms |
