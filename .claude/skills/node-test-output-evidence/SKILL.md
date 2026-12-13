@@ -52,6 +52,10 @@ From Node 21, `node --test` reads each file argument as a glob, so the file it r
 
 A caller that runs `node --test` on a path it does not control refuses, before it spawns, every character that makes a path match anything but itself: `[ ] { } ( ) ! + @`, plus `*`, `?` and `\`. `plugin/bin/lib/driver/review.js`'s `PATH_RULES` does this with its `glob-char` rule, after `reserved-char` (`*` `?`) and `backslash`. Its comment records the probe over every printable ASCII character (#5222).
 
+### The engine's composed output repeats its failure blocks
+
+The engine's `runTestCommand` and `runPlainTestCommand` (`plugin/bin/lib/engine/worker.js`) return the failure collector's composed text (`plugin/bin/lib/engine/failing-output.js`'s `composeFailingOutput`): the kept failure blocks first, then a tail of the raw output. When the output fits the limit, that tail holds the same `not ok` blocks again, so a reader that counts or lists failing tests from it sees each one twice, and with a cut output anywhere between once and twice. A consumer de-duplicates by file and test name before counting or listing, and its fixtures are built in the composed form (`createFailureCollector` + `composeFailingOutput`, as `worker.js` builds it), never raw reporter output. #7003's `engine sandbox` listed every TAP failure twice until review's gap sweep caught it (`sandbox-check.js`'s `distinctTests`); its tests had fed raw TAP.
+
 ### Reconcile the failing list against an independent count
 
 An extracted list of failures cannot report that it missed one. `adjudicate` refuses to classify the full run unless:
