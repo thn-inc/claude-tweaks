@@ -1862,5 +1862,6 @@ test('#7027: a token refused right after the land is not swallowed by the look',
   const r = await go(w, { ctx: { github: noCredential } });
   assert.ok(refused > 0, 'the look read the order, and its token was refused');
   assert.strictEqual(r.end, 'waiting', JSON.stringify(r));
+  assert.ok(w.cp().mergeCommit, 'the land is recorded');
   assert.strictEqual(w.issues.get(7000).state, 'OPEN');
 });
