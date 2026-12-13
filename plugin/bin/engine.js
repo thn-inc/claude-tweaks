@@ -574,7 +574,8 @@ async function statusVerb(args, deps) {
   let order = null; // --order N (this repository) | --order owner/name#N
   if (args[0] === '--order' && args.length <= 2 && !args.includes('--not-taken')) {
     const ref = args.length === 2 ? parseCrossRepoRef(args[1]) : null;
-    if (args.length === 2 && /^#?[1-9]\d*$/.test(args[1]) && Number(args[1].replace('#', '')) <= GRAPHQL_INT_MAX) order = { number: Number(args[1].replace('#', '')), slug: null };
+    const bare = args.length === 2 ? /^#?([1-9]\d*)$/.exec(args[1]) : null;
+    if (bare && Number(bare[1]) <= GRAPHQL_INT_MAX) order = { number: Number(bare[1]), slug: null };
     else if (ref && ref.number >= 1 && ref.number <= GRAPHQL_INT_MAX) order = { number: ref.number, slug: ref.repository };
     else { out(statusModule.USAGE_ORDER); return 2; }
   } else if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }

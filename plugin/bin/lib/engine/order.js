@@ -104,7 +104,12 @@ function blockingRefs(issue, slug) {
     out.push({ repo: same ? slug : repo, number: n.number, text: `${same ? '' : repo}#${n.number}` });
   }
   const seen = new Set();
-  return out.filter((e) => { const key = e.text.toLowerCase(); return seen.has(key) ? false : (seen.add(key), true); });
+  return out.filter((e) => {
+    const key = e.text.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // The blocking references that still hold the item: unreadable ones and those not merged, in blockingRefs order.
@@ -116,13 +121,12 @@ function waitsOn({ github, slug, issue }) {
     if (ref.unreadable) { holding.push({ repo, number, text: ref.text, unreadable: true }); continue; }
     const state = mergedState({ github, ref: { repo, number } });
     if (state === 'merged') continue;
-    if (state === 'unreadable') holding.push({ repo, number, text: `${ref.text}${UNREADABLE}`, unreadable: true });
-    else holding.push({ repo, number, text: ref.text, unreadable: false });
+    const unreadable = state === 'unreadable';
+    holding.push({ repo, number, text: unreadable ? `${ref.text}${UNREADABLE}` : ref.text, unreadable });
   }
   return holding;
 }
 
-// The sub-issues of an order, every page. -> { parts } | { none: true } | { missing: true }; a failed read throws GithubError.
 // A GraphQL reply whose errors carry NOT_FOUND at exactly repository,issue (claim.js's issueFailure reads the same).
 function notFoundAtIssue(stdout) {
   let body;
@@ -131,6 +135,7 @@ function notFoundAtIssue(stdout) {
   return errs.some((e) => e && e.type === 'NOT_FOUND' && Array.isArray(e.path) && e.path.length === 2 && e.path[0] === 'repository' && e.path[1] === 'issue');
 }
 
+// The sub-issues of an order, every page. -> { parts } | { none: true } | { missing: true }; a failed read throws GithubError.
 function listParts({ github, slug, number }) {
   const { GithubError, oneLine } = lib();
   const what = `the parts of ${slug}#${number}`;

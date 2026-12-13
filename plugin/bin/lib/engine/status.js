@@ -520,13 +520,17 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
       if (part.state === 'CLOSED') {
         const merged = mergedState({ github: client, ref: { repo: part.repo, number: part.number } });
         if (merged === 'unreadable') code = 1;
-        holds.push(merged === 'merged' ? 'merged' : merged === 'unreadable' ? 'merged state could not be read' : 'closed');
+        if (merged === 'merged') holds.push('merged');
+        else if (merged === 'unreadable') holds.push('merged state could not be read');
+        else holds.push('closed');
       } else {
         if (facts.claim !== 'none') holds.push('claimed'); // this machine's own claim holds it here as well
         if (!labels.includes(LABELS.READY)) holds.push('not ready');
         else if (!facts.granted) holds.push('no grant');
         // not in line, the door reads no blocker: the one it will meet once it is ready is read here
-        const held = facts.blockedBy.length ? got.waits : facts.setting.wider && !labels.includes(LABELS.READY) ? waitsOn({ github: client, slug: part.repo, issue: got.issue }) : [];
+        let held = [];
+        if (facts.blockedBy.length) held = got.waits;
+        else if (facts.setting.wider && !labels.includes(LABELS.READY)) held = waitsOn({ github: client, slug: part.repo, issue: got.issue });
         if (held.some((h) => h.unreadable)) code = 1; // a blocker whose state cannot be read is a state unknown, as the waits rows count it
         const blocking = facts.blockedBy.length ? facts.blockedBy : held.map((h) => h.text);
         if (blocking.length) holds.push(`waits for ${refsText(blocking)}`);
