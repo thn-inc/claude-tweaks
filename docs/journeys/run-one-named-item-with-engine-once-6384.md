@@ -47,11 +47,12 @@ files:
 
 ### 2. Read why an item was not admitted
 - **URL:** the line `refused ({reason}): ...`
-- **Action:** match the reason (`claimed`, `not-ready`, `not-granted`, `blocked`, `failing-base`, `not-small`, `set-aside`, `part-of-an-order`, `body-too-long`, `screen-path`, `conventions-too-long`), fix it on the issue, and name the item again.
+- **Action:** match the reason (`claimed`, `not-ready`, `not-granted`, `edit-left`, `blocked`, `failing-base`, `not-small`, `set-aside`, `part-of-an-order`, `body-too-long`, `screen-path`, `conventions-too-long`), fix it on the issue, and name the item again.
 - **Should feel:** specific. The line names the number or the path that decided it.
 - **Should understand:**
   - The project card, the convention documents and the policy are read from main on GitHub, so an edit in the checkout changes nothing until it is merged.
-  - The reasons come from one function, the door (`plugin/bin/lib/engine/door.js`), read in the order listed above: the first that matches decides. A foreign claim comes first, then an issue that is closed, not `ready` or not granted, then an open blocker. An item with two reasons is refused with the earlier one. A blocked item that is also set aside or a part of an order is refused `blocked`.
+  - The reasons come from one function, the door (`plugin/bin/lib/engine/door.js`), read in the order listed above: the first that matches decides. A foreign claim comes first, then an issue that is closed, not `ready` or not granted, then the engine's own `edit-left` label, then an open blocker. An item with two reasons is refused with the earlier one. A blocked item that is also set aside or a part of an order is refused `blocked`.
+  - `edit-left` reads `{owner/name}#N carries the engine's edit-left: an edit on GitHub is left for the maintainer, who closes the issue once it is made`. It counts only when the label's latest change was the engine's own `labeled`, so one a person puts on or puts back is no match, and it is read whatever the setting line `engine-takes-wider` now says (`leave-an-edit-for-the-maintainer-at-accept-7019.md`, step 3).
   - `failing-base` reads `{owner/name}#N carries the engine's failing-base marker: it is the session lane's whatever its size`. It is given to an issue whose body holds the engine's `<!-- engine-base-failed … -->` line as a whole line, whatever its size label.
   - `not-granted` reads `{owner/name}#N has no auto:build grant from an account with admin rights`: `auto:build` counts only as the last change an admin made to it, on or off, so a label a non-admin, a bot or a deleted account put on is refused, and a non-admin's take-off of an admin's grant is not (#6812).
 - **Red flags:** a second `refused` event for the same item and reason; a claim on a refused item; an item admitted on an `auto:build` only a non-admin put on.
@@ -105,3 +106,4 @@ files:
 - Updated at wrap-up of #6812 (run `2026-12-07T184122-spec-6812`): step 2 says `not-granted` means no `auto:build` counted on by an admin's last change. `files:` adds `plugin/bin/lib/engine/admin-labels.js`.
 - Updated during the build of #7012 (run `2026-12-12T140838-spec-7012`): step 2 lists the reasons in the door's reading order, adds `failing-base`, and says the earlier reason decides for an item with two.
 - Updated during the build of #7005 (run `2026-12-12T145615-spec-7005`): step 3 says the Build worker's brief opens with the limits of its working copy — the Bash rule, the test command's form, and that the whole suite is not the worker's to prove.
+- Updated at wrap-up of #7019 (run `2026-12-13T054459-spec-7019`): step 2 adds `edit-left`, the engine's own label on an accepted issue with an edit left for the maintainer, read after not granted and before an open blocker.
