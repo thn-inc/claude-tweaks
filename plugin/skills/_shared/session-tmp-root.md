@@ -150,4 +150,6 @@ in step 1.
 (`pr-checks-{n}.txt`), head-runs capture (`pr-runs-{n}.json`) and park-comment body (`park-comment-{n}.md`)
 in one CLI call at the state read.
 
+**Extended (#4269):** `skills/flow/polish-execution.md` (`polish-suggestion-{n}.md`, the staged body) and `skills/wrap-up/verification-brief.md`'s timing comment body (`pr-timing-{issue}.md`); `tests/session-tmp-root-migration.test.js` also pins every `skills/**/*.md` file against the literal shape.
+
 **Extended (#4559):** `skills/build/dispatch.md`'s stash guard (`stash-guard-{id}.json`, the standalone /build snapshot path) and `skills/build/stash-guard.md` (`stash-guard-{id}-note.txt`, the dirty-tree note's `--text-file`).

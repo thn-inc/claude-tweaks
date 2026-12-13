@@ -121,7 +121,7 @@ const UPDATE_PINS = [
   ['marker-body-out-before-write', 0, (s) => s.includes('read --comments-file "{comments-path}" --body-out "{prior-body-path}"')
     && s.includes('The Read that precedes each pending write passes `--body-out "{prior-body-path}"`')],
   ['marker-restore-verbatim', 0, (s) => s.includes('A restore posts that saved `{prior-body-path}` file as the comment body, unchanged and never recomposed')],
-  ['marker-clear-saved-body', 0, (s) => s.includes('the found comment\'s body, which a `read --body-out` run just before the clear saved')],
+  ['marker-clear-saved-body', 0, (s) => s.includes('else run `clear` on that Find\'s payload and post `{body-path}` as the body')],
   ['marker-unrepresentable-paths', 0, (s) => s.includes('A path holding a comma or leading or trailing whitespace, or named exactly `none` or `unknown`, cannot be recorded by name')
     && s.includes('pass `--conflicted-files unknown` for that update')],
   ['offer-options', 1, (s) => s.includes('`DIRTY`: options `"Update from {base} (Recommended)"` / `"Stop"`')
@@ -400,9 +400,9 @@ const UPDATE_MUTATIONS = [
   ['marker-clear-noop', ' a no-op when Find returns none (a `{wt}` from before the marker existed); else', ''],
   ['marker-failed-landing-restores', 'so restore the marker to the body `read --body-out` saved before this run\'s write — or, when step 2 found no pending marker, clear it', 'so clear it'],
   ['marker-conflicted-files-file', ' — never composed in the shell, since a path is attacker-nameable and `posts.$slug.tsx` expands inside a double-quoted argument', ''],
-  ['marker-body-out-before-write', '\nThe Read that precedes each pending write passes `--body-out "{prior-body-path}"`, saving the body that write replaces; a Clear\'s Read passes it too.', ''],
+  ['marker-body-out-before-write', '\nThe Read that precedes each pending write passes `--body-out "{prior-body-path}"`, saving the body that write replaces.', ''],
   ['marker-restore-verbatim', '\nA restore posts that saved `{prior-body-path}` file as the comment body, unchanged and never recomposed (the re-Find overwrites `{comments-path}`, so the saved file is the only copy).', ''],
-  ['marker-clear-saved-body', 'the found comment\'s body, which a `read --body-out` run just before the clear saved (an earlier Read\'s file predates any pending write since), with its second line', 'the second line'],
+  ['marker-clear-saved-body', 'else run `clear` on that Find\'s payload and post `{body-path}` as the body', 'else rewrite the body by hand'],
   ['marker-unrepresentable-paths', '\nA path holding a comma or leading or trailing whitespace, or named exactly `none` or `unknown`, cannot be recorded by name: `write` exits 1 on the paths file, so pass `--conflicted-files unknown` for that update.', ''],
   ['marker-conflicted-files-file-push', ' (the paths recorded at step 3 or recovered at step 2, written to `--conflicted-files-file "{paths-path}"` with the Write tool, one per line; `none` or `unknown` through `--conflicted-files`)', ''],
   ['resume-pending-unknown-no-stop', ', or a `rev-list` that exits non-zero: `unknown`, never a stop.', ': `unknown`.'],
@@ -514,7 +514,7 @@ test('#4331 prose-code twin go-red control: a renamed or reordered field key in 
 // (#4331): the pins above hold the prose's clauses, not that the flags it shows exist.
 function markerCliFlags(update) {
   const found = [];
-  for (const m of update.matchAll(/bin\/close-out-marker\.js" (read|write|resolve-pending)([^\n]*)/g)) {
+  for (const m of update.matchAll(/bin\/close-out-marker\.js" (read|write|resolve-pending|clear)([^\n]*)/g)) {
     for (const f of m[2].matchAll(/(?:^| )(--[a-z][a-z-]*)/g)) found.push([m[1], f[1]]);
   }
   return found;
@@ -522,8 +522,8 @@ function markerCliFlags(update) {
 
 function assertMarkerCliFlags(update) {
   const flags = markerCliFlags(update);
-  assert.ok(flags.length >= 11, `the doc passes at least 11 marker CLI flags (found ${flags.length})`);
-  assert.deepEqual([...new Set(flags.map(([verb]) => verb))].sort(), ['read', 'resolve-pending', 'write']);
+  assert.ok(flags.length >= 14, `the doc passes at least 14 marker CLI flags (found ${flags.length})`);
+  assert.deepEqual([...new Set(flags.map(([verb]) => verb))].sort(), ['clear', 'read', 'resolve-pending', 'write']);
   for (const [verb, flag] of flags) {
     const parsed = parseMarkerArgs([verb, flag, 'v']);
     assert.ok(!(parsed.error && /unknown argument/.test(parsed.error)), `close-out-marker.js ${verb} accepts ${flag}`);
