@@ -479,6 +479,21 @@ test('#4248: an unquoted variable holding whitespace is an ambiguous redirect ta
   // A value without whitespace still substitutes unquoted.
   assert.deepStrictEqual(fileWriteTargets('NAME=ab; echo x > $NAME', '/r'),
     [{ action: 'write', file: path.resolve('/r', 'ab') }]);
+  // Whitespace only at an end of the value leaves one field: bash writes that file.
+  for (const [command, name] of [
+    ['NAME=" a"; echo x > $NAME', 'a'],
+    ['NAME="a "; echo x > $NAME', 'a'],
+    ['NAME=" a"; echo x >$NAME', 'a'],
+    ['NAME=" a"; echo x > $NAME/f', 'a/f'],
+    ['NAME="a "; echo x > $NAME/f', null],
+    ['NAME="a "; echo x > f$NAME', 'fa'],
+  ]) {
+    if (name === null) { assert.deepStrictEqual(fileWriteTargets(command, '/r'), [], command); continue; }
+    assert.deepStrictEqual(fileWriteTargets(command, '/r'), [{ action: 'write', file: path.resolve('/r', name) }], command);
+  }
+  // Glued text can still make two fields, or none.
+  assert.deepStrictEqual(fileWriteTargets('NAME=" a"; echo x > f$NAME', '/r'), []);
+  assert.deepStrictEqual(fileWriteTargets('NAME="a b"; echo x > f$NAME', '/r'), []);
 });
 
 test('#3080: a `>` inside a quoted string is not mistaken for a redirection', () => {

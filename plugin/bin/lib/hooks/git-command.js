@@ -747,7 +747,11 @@ function substituteVars(tokens, vars, singleQuoted, spanKinds, ambiguous) {
     // (token index -> `$` offset) lets the redirect scan skip it. Every other consumer (git
     // targets, mkdir, cd, the direct-test-run guard) keeps the substituted text, which carries
     // the whole value as its words. A quoted reference is one word and is not recorded.
-    if (ambiguous && /\s/.test(vars.get(name)) && kinds && kinds[m.index] === 'b') ambiguous.set(i, m.index);
+    // Only bash's default IFS whitespace (space, tab, newline) splits; the redirect scan decides
+    // from the text around the reference whether the word still comes out as exactly one field.
+    if (ambiguous && /[ \t\n]/.test(vars.get(name)) && kinds && kinds[m.index] === 'b') {
+      ambiguous.set(i, { at: m.index, len: m[0].length, value: vars.get(name) });
+    }
     return tok.slice(0, m.index) + vars.get(name) + tok.slice(m.index + m[0].length);
   });
 }
@@ -3599,6 +3603,26 @@ function maskArithmetic(words, spanKinds) {
   });
 }
 
+// #4248: how many fields an unquoted `$NAME` reference (recorded by substituteVars) inside the
+// word `raw` makes of it (null when the word holds no such reference). Anything but one is an
+// ambiguous redirect target: bash splits the expansion on IFS whitespace, and a
+// redirect needs exactly one field. Whitespace at the value's ends only separates the value from
+// the text around it, so `NAME=" a"; > $NAME` is still the one word `a`. `from` is where the
+// target word starts in `raw` (after a glued operator); a reference before it is not the target.
+function ambiguousTargetWord(info, raw, from) {
+  if (!info || info.at < from) return null;
+  const prefix = raw.slice(from, info.at);
+  const suffix = raw.slice(info.at + info.len);
+  const parts = info.value.split(/[ \t\n]+/);
+  const last = parts.length - 1;
+  let fields = 0;
+  parts.forEach((p, k) => {
+    const text = (k === 0 ? prefix : '') + p + (k === last ? suffix : '');
+    if (text !== '') fields += 1;
+  });
+  return fields;
+}
+
 // The redirection targets of one segment as values, before any cwd resolves them: the scan
 // above without its last step. bash-prefilter.js's hasFileRedirection reads them (#4281), and
 // fileWriteTargets builds its entries from them (writeTarget), so a word from a lost cwd keeps
@@ -3622,7 +3646,7 @@ function redirectRawTargets(t, quoting) {
     // substitution cannot leave bare in any command bash parses); null when no span kinds are
     // known, which reads every `(` as a process substitution, as before.
     let bareParen = null;
-    let ambig = false; // #4248: the target word is an unquoted reference to a value with whitespace
+    let ambig = null; // #4248: field count of a target word holding an unquoted whitespace-value reference
     if (!kindsOf) {
       const op = matchRedirectOperator(t[i]);
       if (op) ({ plainFd, target: rawTarget } = op);
@@ -3653,14 +3677,13 @@ function redirectRawTargets(t, quoting) {
         ampOp = raw[opEnd] === '&' && kinds[opEnd] === 'b';
         bareParen = raw[opEnd] === '(' && kinds[opEnd] === 'b';
         // #4248: a bare reference inside the glued target is an ambiguous redirect.
-        const at = amb && amb.get(i);
-        if (at !== undefined && at >= opEnd) ambig = true;
+        ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
       }
     }
     if (rawTarget === null) continue;
     if (rawTarget === '') {
       i += 1; // consume the target token too — never re-scan it as its own operator
-      ambig = !!(amb && amb.has(i));
+      ambig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
       rawTarget = t[i];
       targetKinds = kindsAt(i);
       // The target is a word of its own: an `&` starting it is literal unless bare.
@@ -3679,7 +3702,7 @@ function redirectRawTargets(t, quoting) {
       if (word === '') {
         if (rawTarget !== whole) continue; // `>&)`: the word ends at the closer, a syntax error
         i += 1; // consume the word token too, as above
-        ambig = !!(amb && amb.has(i));
+        ambig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
         targetKinds = kindsAt(i);
         word = t[i] === undefined ? undefined : wordBeforeCloser(t[i], targetKinds);
       } else if (targetKinds) targetKinds = targetKinds.slice(1);
@@ -3690,7 +3713,11 @@ function redirectRawTargets(t, quoting) {
     // #4460: only a bare `(` opens a process substitution (`>(cat)`); a quoted or escaped one is file text.
     // A `(` a `$` expansion put there is never bare (`A='(x'; echo x > $A` writes the file `(x`).
     if (rawTarget.startsWith('(') && (targetKinds ? targetKinds[0] === 'b' : bareParen !== false)) continue;
-    if (ambig) continue;
+    if (ambig !== null) {
+      if (ambig !== 1) continue;
+      // One field: the value's edge whitespace only separated it from the rest, so it is no part of the file name.
+      rawTarget = rawTarget.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+    }
     out.push(rawTarget);
   }
   return out;
