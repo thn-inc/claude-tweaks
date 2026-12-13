@@ -229,8 +229,8 @@ test('a platform outside the probed ones is refused with exit 1', async () => {
 
 test('a bad route is exit 2 before the platform check', async () => {
   const s = setup({ platform: 'plan9' });
-  assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
-  assert.deepEqual(s.err, ['no route medium in the process data']);
+  assert.equal(await run([replaySet([1]), '--route', 'large', '--items', 'small'], s.deps), 2);
+  assert.deepEqual(s.err, ['no route large in the process data']);
 });
 
 test('an empty replay set is exit 1 with no stamp', async () => {
@@ -418,11 +418,11 @@ test('usage: --route twice, --route with no value, or an unknown flag is exit 2 
   }
 });
 
-test("AC11.1: --route medium with today's process data is exit 2", async () => {
+test("AC11.1: --route large with today's process data is exit 2", async () => {
   let scored = 0;
   const s = setup({ scoreItem: async () => { scored += 1; return { notRun: 'x' }; } });
-  assert.equal(await run([replaySet([1]), '--route', 'medium'], s.deps), 2);
-  assert.deepEqual(s.err, ['no route medium in the process data']);
+  assert.equal(await run([replaySet([1]), '--route', 'large', '--items', 'small'], s.deps), 2);
+  assert.deepEqual(s.err, ['no route large in the process data']);
   assert.equal(scored, 0);
   assert.deepEqual(fs.readdirSync(s.homeDir), []);
 });
