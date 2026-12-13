@@ -222,6 +222,24 @@ Expected: FAIL after Step 1 (the document does not name the Needs line)
 - [ ] **Step 4: Run tests to verify they pass** (same command). Expected: PASS
 - [ ] **Step 5: Commit** `git commit -m "Document the limits table, the Needs line and the sent-back note — engine-files.md"`
 
+
+### Task 7: The replay harness mirrors the new trip and can score the wider brief
+
+**Review risk:** high
+
+Added after the whole-branch review (controller ruling, `engine-replay-harness` project skill: a change to testPhase's order, conventionTrip or the Build input is made in the harness mirror in the same change; the spec's manual step scores the small route "in both forms of the brief, without the Needs lines and with them").
+
+**Files:**
+- Modify: `tools/engine-replay-score/score-item.js` (score()'s trip loop: the sandbox-refusal trip before the base comparison; buildVisits' conventionTrip mirror and every material carry drop `limit-note`; buildCtx carries `wider`)
+- Modify: `tools/engine-replay-score.js` (a `--wider` flag: every Build gets `wider: true`, so the builder's input carries `plugin/engine/briefs/needs.md`; usage line and header comment name it)
+- Test: `tests/engine-replay-score/score-item.test.js`, `tests/engine-replay-score/cli.test.js`
+
+- [ ] **Step 1: Write the failing tests**: (a) a harness item whose failing Test output has a block for a changed test file holding `ps: operation not permitted` trips back to Build once with material `limit-note` equal to the table's ps refusal note, without running the base comparison, counted on the one trip counter; the same output for an unchanged file runs the base comparison as today; (b) the next visit after a convention trip that followed a sandbox trip carries no `limit-note`; (c) `--wider` makes the Build launch's input contain needs.md's `- Needs: other` line, and without it the input does not; (d) usage names `--wider`.
+- [ ] **Step 2: Run** `node tools/run-tests.js tests/engine-replay-score/score-item.test.js tests/engine-replay-score/cli.test.js` — Expected: FAIL
+- [ ] **Step 3: Implement.** Reuse the engine's shared decision: `limits.sandboxRefusal`, `limits.refusalsOf(limits.loadLimits())`, and the item's changed files as the harness already computes them (or `workspace.changedFiles` when the harness has the same inputs); a throw falls through to today's path. The mirror's comment names `run-item.js` testPhase. The stamp rule is unchanged: only the default route and items write it, with or without `--wider`.
+- [ ] **Step 4: Run** the same command — Expected: PASS
+- [ ] **Step 5: Commit** `git commit -m "Mirror the sandbox-refusal trip in the replay harness — and score the wider brief with --wider"`
+
 ## Not in this plan (manual)
 
 `plugin/bin/lib/engine/about.js` is read-only context for Task 2 (no change). `docs/superpowers/plans/2026-12-11-held-questions-carry-card.md` is an earlier plan the keyword sweep matched; no change.
