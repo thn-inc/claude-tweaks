@@ -1441,8 +1441,8 @@ test('AC1.1 (status): engine status prints the pull block after the not-with-the
   const at26 = new Date(w.now - 26 * HOUR_MS).toISOString();
   const at28 = new Date(w.now - 28 * HOUR_MS).toISOString();
   const at30 = new Date(w.now - 30 * HOUR_MS).toISOString();
-  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: at28, number: 5302 });
   const at10 = new Date(w.now - 10 * HOUR_MS).toISOString();
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: at28, number: 5302 });
   w.events_.push({ id: 901, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at30, number: 5302 }, { id: 902, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at10, number: 5303 });
   w.grants = { 5302: [{ at: at30, name: 'auto:build', by: 'build-admin' }], 5303: [{ at: at10, name: 'auto:build', by: 'build-admin' }] };
   w.comments[0].createdAt = at26;
