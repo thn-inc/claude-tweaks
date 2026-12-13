@@ -599,7 +599,12 @@ function world(t, opts = {}) {
     const b = (isBase ? w.baseQueue : w.testQueue).shift() || {};
     (isBase ? w.baseRuns : w.testRuns).push(o);
     if (b.act) await b.act({ opts: o, w });
-    if (b.hang) { b.onHang && b.onHang(); await new Promise(() => {}); }
+    if (b.hang) {
+      b.onHang && b.onHang();
+      // a run that hangs ends as interrupted when its signal aborts, as the real runner does
+      await new Promise((resolve) => { if (o.signal && o.signal.aborted) resolve(); else if (o.signal) o.signal.addEventListener('abort', () => resolve(), { once: true }); });
+      return { outcome: 'interrupted', reason: 'signal', code: null, signal: 'SIGTERM', output: '', cut: false, detail: null };
+    }
     w.testDone = true;
     return { outcome: 'passed', reason: null, code: 0, signal: null, output: '', cut: false, detail: null, ...(b.result || {}) };
   };

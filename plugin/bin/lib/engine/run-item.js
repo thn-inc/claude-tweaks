@@ -62,6 +62,7 @@ const endMod = require('./end');
 const build = require('./build');
 const { runTest, installStep } = require('./test-step');
 const baseTest = require('./base-test');
+const baseState = require('./base-state');
 const shapes = require('./shapes');
 const limitsMod = require('./limits');
 const tries = require('./tries');
@@ -737,26 +738,69 @@ async function testPhase(s, cp) {
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
       throw err;
     }
-    if (c.verdict === 'green') return trip();
+    // a base that passed is recorded as the last pass of the repository, with this machine's facts (a cached verdict ran nothing now)
+    const card = admitted.projectCard;
+    let facts = null;
+    const machine = () => facts || (facts = baseState.machineFacts({ runCmd: s.exec }));
+    // a pass that cannot be written is said, never a fault of the item
+    const pass = (endedAt) => {
+      try { baseState.recordPass(s.dir, s.slug, { base: cp.base, endedAt, command, install: baseState.installOf(card), machine: machine() }, { say: s.say }); } catch (err) {
+        s.say(`the base's pass could not be recorded: ${collapse(s.sayScrub(err.message), 200)}`);
+      }
+    };
+    if (c.verdict === 'green') {
+      if (c.ran) pass(c.endedAt);
+      return trip();
+    }
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
+    let failure = 'tests';
+    let tests = c.all;
     if (c.verdict === 'setup') {
       // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
       if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
       put(s, { engine: null });
       if (c.treeMoved) return faulted(s, 'tree-moved', `${s.where}: HEAD or the index moved while the test command ran on the base; the item stays at its checkpoint`);
-      return waitSetup(s, c.detail, AFFECTED);
+      // only a failed install of the base is the repository's failure; any other setup fault is this item's wait alone
+      if (c.faultStep !== 'install') return waitSetup(s, c.detail, AFFECTED);
+      failure = 'install';
+      tests = [];
+    }
+    const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
+    const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
+    // the base state's printed lines (an unrunnable base's detail, the block) keep the engine folder and read the home as ~
+    const baseSay = (line) => s.say(s.sayScrub(line));
+    let unrunnable = null;
+    if (c.cached && c.verdict === 'red') {
+      // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
+      let fresh;
+      try {
+        fresh = await baseState.runBaseAt(ctx, { repo: s.slug, commit: cp.base, card });
+      } catch (err) {
+        // `engine` is cleared before the throw reaches failure(), as the comparison's is
+        try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+        throw err;
+      }
+      if (fresh.outcome === 'passed') {
+        // the base passes now: later items at it read that, not the red the cache still holds
+        try { baseTest.record(s.dir, { repo: s.slug, base: cp.base, command, version: engineVersion() }, { outcome: 'passed', lines: [] }, fresh.endedAt); } catch (err) {
+          s.say(`the base's verdict could not be recorded: ${collapse(s.sayScrub(err.message), 200)}`);
+        }
+        pass(fresh.endedAt);
+        return trip();
+      }
+      if (fresh.outcome === 'interrupted') return interruptedMove(await stopped(s.signal) ? stopReason(s.signal) : fresh.reason);
+      if (fresh.outcome === 'unrunnable') unrunnable = fresh.detail;
+      else { failure = fresh.failure; tests = fresh.tests; }
     }
     // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
     put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
-    // the verdict leads, the paths follow it and the failing lines come last in the suffix, which the event never cuts: the printed
-    // line's 300 cut then takes failing-line tails, never the paths the person acts on; the command is in baseRed and on the card
-    const text = `the base ${cp.base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted`;
-    const failing = ` · failing: ${c.lines.join('; ') || 'no failing test line in its output'}`;
-    // the output file is this item's and written only by a run; a verdict read from the cache (shared by every item of the engine folder) has none here
-    const suffix = c.ran
-      ? ` · the base's output: ${baseTest.outFile(s.itemDir)} · its verdict is kept in ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`
-      : ` · this verdict came from ${baseTest.cacheFile(s.dir)}; remove that entry to test the base again${failing}`;
-    return waitSetup(s, text, AFFECTED, { suffix, replace: true });
+    // no failing state exists for a base that cannot be run: the item's wait keeps the detail and points at nothing
+    if (unrunnable !== null) return waitSetup(s, unrunnable, AFFECTED, { replace: true });
+    // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
+    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: baseSay });
+    // bases.json may not be written: no failing state exists, so the wait says why rather than pointing at engine status
+    if (entered.blocked) return waitSetup(s, `the base ${String(cp.base).slice(0, 7)} fails on this machine, but ${baseState.BASES_FILE} may not be written: no failing state is kept for ${s.slug}`, AFFECTED, { replace: true });
+    return waitsOnBase();
   }
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);
@@ -932,6 +976,9 @@ async function resumePrelude(s) {
 
 // ---- the loop ----
 
+// The answer words carried out at Accept while a base fails (#7000): the pending question's own read (Accept offers accept, change and take-out; only accept is read); a window, a take-out and a question not yet asked wait
+const acceptOnly = (cp) => (merge.phaseOfMerge(cp) === 'accept' && cp.question && !cp.takeOut && !cp.verdict ? ['accept'] : null);
+
 async function drive(s) {
   for (;;) {
     s.picked = null; // the account picked for this step, set by a Build or Review step once its pick has passed (failure reads it)
@@ -941,6 +988,27 @@ async function drive(s) {
     // the pause first, then the grant and an unfinished end (engine.js beforeStep -> grantStep), before anything is written
     const gate = s.deps.beforeStep ? await s.deps.beforeStep(s, cp) : null;
     if (gate) return { ...gate, taken: true };
+    // a failing base (#7000): no step, no comment and no event; only a stop on a held item, and an accept at Accept, are carried out (a stop at Accept stays unread)
+    let failing = null;
+    try { failing = baseState.failingOf(s.dir, s.slug, { say: s.say }); } catch (err) {
+      // a state that cannot be read blocks no item: the read error is said once, and a printer that fails on it is not a fault of the item
+      if (!s.failingReadSaid) {
+        s.failingReadSaid = true;
+        try { s.say(`the repository's failing base could not be read: ${collapse(s.sayScrub(err.message), 200)}`); } catch { /* the printer is what failed */ }
+      }
+    }
+    if (failing) {
+      const only = cp.held ? ['stop'] : acceptOnly(cp);
+      if (only) {
+        const out = cp.held ? await answers.carry(s, cp, { tripBack, materialOf, only }) : await merge.runMerge(s, cp, { phase: 'accept', tripBack, materialOf, only });
+        if (out === null) continue;
+        if (['stopped', 'merged', 'accepted'].includes(out.end)) endWaits(s, 'setup');
+        return { ...out, taken: true };
+      }
+      const text = `waits for the failing base of ${s.slug}: see engine status`;
+      if (!s.deps.quietWaits) s.say(`waiting (setup): ${text}`);
+      return { end: 'waiting', reason: 'setup', cause: 'base-failed', text, taken: true };
+    }
     // the deputy's answer a kill cut off before it was carried out, or its refused question not yet posted (#6815): gone on
     // with from the recorded step, after the pause and the grant were asked, as a maintainer's answer is carried after them
     if (deputy.unfinished(cp)) {
