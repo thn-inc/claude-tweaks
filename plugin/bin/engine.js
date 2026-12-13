@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // engine — the command of the engine (#6384). One verb in this part, `once`; the verbs that come later (status, check,
-// pause, run, report) are rows of VERBS, not branches of `run`.
+// pause, run, report, sandbox) are rows of VERBS, not branches of `run`.
 //
 //   engine once [#N ...]
 //
@@ -41,7 +41,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { run: execRun } = require('./lib/engine-exec/exec');
+const { run: execRun, childEnv } = require('./lib/engine-exec/exec');
 const accountPick = require('./lib/engine/account-pick');
 const lock = require('./lib/engine/lock');
 const baseState = require('./lib/engine/base-state');
@@ -66,6 +66,7 @@ const loopModule = require('./lib/engine/loop');
 const periodModule = require('./lib/engine/period');
 const answerRead = require('./lib/engine/answer-read');
 const word = require('./lib/engine/word');
+const sandboxCheck = require('./lib/engine/sandbox-check');
 const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
@@ -77,8 +78,6 @@ const USAGE = 'usage: engine once [#N ...]';
 const STAY_UP = new Set(['tokens', 'no-allowance', 'ci']);
 
 const hhmm = (iso) => { const m = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(typeof iso === 'string' ? iso : ''); return m ? m[1] : '--:--'; };
-const pick = (env, keys) => Object.fromEntries(keys.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
-const childEnv = (env) => pick(env, ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
 
 function parseArgs(args) {
   const numbers = [];
@@ -692,6 +691,7 @@ const VERBS = {
   check: { run: checkVerb, usage: checkModule.USAGE_CHECK },
   period: { run: periodVerb, usage: periodModule.USAGE_PERIOD },
   identity: { run: identityVerb, usage: identity.USAGE_IDENTITY },
+  sandbox: { run: sandboxCheck.runSandboxVerb, usage: sandboxCheck.USAGE_SANDBOX },
   run: { run: (args, deps) => loopModule.runLoop(args, deps, { engineMain, pauseLinesOf, SIGNAL_CODES, STAY_UP, retryPauseComment }), usage: loopModule.USAGE_RUN },
 };
 
