@@ -462,5 +462,5 @@ test('#7019: the doc names the label edit-left and its door verdict, the decided
   assert.ok(fields.includes('`branchVisit`, `editLeft`, `askedEdits`. `base` is'), 'askedEdits in the additive keys');
   assert.ok(fields.includes('`askedEdits` is `null` or a list of strings (#7019)'), 'the askedEdits sentence');
   for (const step of CP.EDIT_LEFT_STEPS) assert.ok(fields.includes('`' + step + '`'), step);
-  assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is added the same way'), 'the add-only note (Task 2)');
+  assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is the newest'), 'the add-only note (Task 2)');
 });
