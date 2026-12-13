@@ -65,6 +65,21 @@ test('routeLimits returns the block and throws for a route with none', () => {
   assert.throws(() => routeLimits({ ...proc, limits: undefined }, 'medium'), /the medium route has no limits block/);
 });
 
+test('the fits boundary: a visit of exactly may fits, one token more does not', () => {
+  const size = (chars) => sizeVisit({ proc: loadProcess(), route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] });
+  assert.deepStrictEqual(size(180000), { tokens: 60000, byPart: [{ kind: 'key-file', tokens: 60000 }], holds: 120000, may: 60000, fits: true });
+  assert.deepStrictEqual(size(180003), { tokens: 60001, byPart: [{ kind: 'key-file', tokens: 60001 }], holds: 120000, may: 60000, fits: false });
+});
+
+test('may is the floor of context times sendShare (a fractional product is rounded down)', () => {
+  const proc = structuredClone(loadProcess());
+  proc.limits.medium.sendShare = 0.3333333; // 120000 * 0.3333333 = 39999.996
+  const size = (chars) => sizeVisit({ proc, route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] });
+  assert.strictEqual(size(0).may, 39999);
+  assert.strictEqual(size(119997).fits, true); // 39999 tokens
+  assert.strictEqual(size(120000).fits, false); // 40000 tokens: a Math.round or Math.ceil may of 40000 would fit it
+});
+
 test('review.read on the medium route may be sent 40,000', () => {
   const r = sizeVisit({ proc: loadProcess(), route: 'medium', step: 'review.read', parts: [] });
   assert.strictEqual(r.holds, 80000);
