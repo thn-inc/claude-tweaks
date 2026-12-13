@@ -67,9 +67,8 @@ const argsOf = (query, owner, name, number, cursor) => [
 
 // `memo`: one read per blocker per pass (keyed repo#number, the repository lowercased); a new pass hands a new Map.
 function mergedState({ github, ref, memo }) {
-  if (!(memo instanceof Map)) return readMergedState(github, ref);
-  const key = ref && typeof ref.repo === 'string' ? `${ref.repo.toLowerCase()}#${ref.number}` : null;
-  if (key === null) return readMergedState(github, ref);
+  if (!(memo instanceof Map) || !ref || typeof ref.repo !== 'string') return readMergedState(github, ref);
+  const key = `${ref.repo.toLowerCase()}#${ref.number}`;
   if (!memo.has(key)) memo.set(key, readMergedState(github, ref));
   return memo.get(key);
 }
