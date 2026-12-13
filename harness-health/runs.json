@@ -1,25 +1,5 @@
 [
   {
-    "runId": "2026-12-09T19:39:32.087Z",
-    "runAt": "2026-12-09T19:39:32.551Z",
-    "fingerprints": []
-  },
-  {
-    "runId": "2026-12-09T19:39:33.473Z",
-    "runAt": "2026-12-09T19:39:33.962Z",
-    "fingerprints": []
-  },
-  {
-    "runId": "2026-12-09T19:39:34.972Z",
-    "runAt": "2026-12-09T19:39:35.446Z",
-    "fingerprints": []
-  },
-  {
-    "runId": "2026-12-09T19:39:36.332Z",
-    "runAt": "2026-12-09T19:39:36.826Z",
-    "fingerprints": []
-  },
-  {
     "runId": "2026-12-09T20:10:40.735Z",
     "runAt": "2026-12-09T20:10:41.422Z",
     "fingerprints": [
@@ -470,6 +450,34 @@
   {
     "runId": "2026-12-13T01:11:46.004Z",
     "runAt": "2026-12-13T01:11:46.530Z",
+    "fingerprints": []
+  },
+  {
+    "runId": "2026-12-13T01:56:19.765Z",
+    "runAt": "2026-12-13T01:56:20.252Z",
+    "fingerprints": [
+      "harnesshealth-7f2fee28",
+      "harnesshealth-f3b46039",
+      "harnesshealth-a9f2ee59"
+    ]
+  },
+  {
+    "runId": "2026-12-13T01:56:21.172Z",
+    "runAt": "2026-12-13T01:56:21.674Z",
+    "fingerprints": [
+      "harnesshealth-33f33c5d"
+    ]
+  },
+  {
+    "runId": "2026-12-13T01:56:22.634Z",
+    "runAt": "2026-12-13T01:56:23.050Z",
+    "fingerprints": [
+      "harnesshealth-e882d782"
+    ]
+  },
+  {
+    "runId": "2026-12-13T01:56:23.967Z",
+    "runAt": "2026-12-13T01:56:24.423Z",
     "fingerprints": []
   }
 ]
