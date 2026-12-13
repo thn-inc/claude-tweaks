@@ -67,11 +67,80 @@ test('several marks at once: the first in the table order decides, and without t
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN, setAside: true }), RELEASE)), ['session', 'set-aside']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN }), RELEASE)), ['session', 'screen-path']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, WIDER), RELEASE)), ['session', 'not-small']);
-  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
-  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
+  // behind the line a length limit binds the small route only (#7015 decision 1): a medium item is read by the size mark
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
+  assert.deepStrictEqual(said(verdict(issue({ body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
   const plain = { setting: { small: false, wider: false } };
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...plain, ...SCREEN }), RELEASE)), ['session', 'not-small']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, { ...plain, setAside: true }), RELEASE)), ['session', 'not-small']);
+});
+
+// What each mark gives when it is the first present; factsWith(set, line) is base() with every named mark put on
+// (claim 'foreign'; granted false; blockedBy ['#5']; a body ending in MARKER; size:medium for not-small and size;
+// setAside; subIssues 2; a body of LONG; the SCREEN card; OVER conventions), the setting line as given.
+const CARRY = {
+  claim: ['outside', 'claimed'], 'not-in-line': ['outside', 'not-in-line'],
+  blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
+  'failing-base': ['session', 'failing-base'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
+  'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
+  paths: ['session', 'screen-path'], 'conventions-too-long': ['session', 'conventions-too-long'],
+  'too-long': ['session', 'body-too-long'], size: ['session', 'not-small'],
+};
+// Behind the line a length mark and a medium-only mark cannot be on one issue (Plan review decision 1): the line-on walk runs once on
+// a size:low issue and once on a size:medium one, each skipping the other's marks. Taking the size mark off relabels the issue size:low.
+const ONLY = { 'too-long': 'small', size: 'medium' };
+const wantOf = (name, line) => (Array.isArray(CARRY[name]) ? CARRY[name] : CARRY[name][line]);
+const factsWith = (on, line) => {
+  const labels = on.has('not-small') || on.has('size') ? MEDIUM : ['ready', 'size:low', 'auto:build'];
+  const body = `${on.has('body-too-long') || on.has('too-long') ? LONG : 'A body.'}\n${on.has('failing-base') ? `${MARKER}\n` : ''}`;
+  return base({
+    ...(on.has('paths') ? SCREEN : {}), ...(on.has('conventions-too-long') ? OVER : {}),
+    issue: { state: 'OPEN', labels, body, parent: null, subIssues: on.has('part-of-an-order') ? 2 : 0 },
+    ...(on.has('claim') ? { claim: 'foreign', claimDetail: 'claimed by run r-1' } : {}),
+    granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'),
+    setting: { small: line === 'on', wider: line === 'on' },
+  });
+};
+test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'on').map((m) => m.name),
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'size']);
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'off').map((m) => m.name),
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
+  // a size:low issue with a body of LONG and a screen-path key file: screen-path behind the line, body-too-long without it
+  const longScreen = (line) => issue({ body: LONG }, { ...SCREEN, setting: { small: line === 'on', wider: line === 'on' } });
+  assert.deepStrictEqual(said(verdict(longScreen('on'), RELEASE)), ['session', 'screen-path']);
+  assert.deepStrictEqual(said(verdict(longScreen('off'), RELEASE)), ['session', 'body-too-long']);
+  // a size:low issue with OVER conventions and a screen-path key file: screen-path either way (paths came first already)
+  for (const line of ['on', 'off']) assert.deepStrictEqual(said(verdict(base({ ...SCREEN, ...OVER, setting: { small: line === 'on', wider: line === 'on' } }), RELEASE)), ['session', 'screen-path'], line);
+  // behind the line the conventions limit is read after the body's, for a small item
+  assert.deepStrictEqual(said(verdict(base({ ...OVER, ...WIDER }), RELEASE)), ['session', 'conventions-too-long']);
+});
+test('MARKS: every mark has a CARRY row and every row a mark; the list and its entries are frozen', () => {
+  assert.deepStrictEqual(Object.keys(CARRY), door.MARKS.map((m) => m.name));
+  assert.ok(Object.isFrozen(door.MARKS) && door.MARKS.every((m) => Object.isFrozen(m) && typeof m.card === 'boolean' && typeof m.read === 'function'));
+});
+for (const line of ['off', 'on']) {
+  for (const route of line === 'off' ? ['all'] : ['small', 'medium']) {
+    test(`AC5.3 MARKS (line ${line}${route === 'all' ? '' : `, ${route} item`}): one issue carrying every mark gives each mark's verdict as the marks are removed one by one`, () => {
+      const marks = door.MARKS.filter((m) => (!m.line || m.line === line) && (!ONLY[m.name] || ONLY[m.name] === route)).map((m) => m.name);
+      const on = new Set(marks);
+      for (const name of marks) {
+        assert.deepStrictEqual(said(verdict(factsWith(on, line), RELEASE)), wantOf(name, line), name);
+        on.delete(name);
+      }
+      assert.deepStrictEqual(verdict(factsWith(on, line), RELEASE), { verdict: 'engine', route: 'small' });
+    });
+  }
+}
+test('AC2.1: with the line absent every fixture keeps the verdict the door gave before MARKS', () => {
+  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict(facts, RELEASE)), want, id);
+});
+test('a card mark on facts with no card throws only when the walk reaches one; an early verdict needs no card', () => {
+  const noCard = { card: null, keyFiles: null, conventionChars: null };
+  assert.deepStrictEqual(said(verdict(base({ ...noCard, setAside: true }), RELEASE)), ['session', 'set-aside']);
+  for (const setting of [{ small: false, wider: false }, WIDER.setting]) assert.throws(() => verdict(base({ ...noCard, setting }), RELEASE), TypeError);
 });
 
 test('with the setting line on, a parent of an order keeps part-of-an-order, also when it has a parent', () => {

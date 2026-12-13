@@ -7,14 +7,15 @@
 //    file, no environment.
 //  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
 //    'blocked' | 'part-not-merged', on, text } | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
-//  - Reading order (a contract: the first match decides; siblings add their reasons in place, never reorder): a foreign
-//    claim (outside), closed / not ready / not granted (outside), blocked (waits), the failing-base marker, not small,
-//    set aside, a part of an order, a body over the limit (early marks, needing no card), then a screen path and
-//    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
+//  - Reading order (a contract: the first match decides; siblings add their marks in place, never reorder): MARKS, below. A foreign
+//    claim (outside), closed / not ready / not granted (outside), blocked (waits), the failing-base marker, not small (line off),
+//    set aside, a part of an order, a body over the limit (line off; early, needing no card), then a screen path and conventions over
+//    the limit (line off) -- the card marks. An own claim falls through like no claim.
 //    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
-//    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), and the later rows follow the
-//    table: the failing-base marker, set aside, a parent of an order, a body over the limit, a screen path, conventions over the
-//    limit, then not small last (size is read after the card, so a missing or broken card waits on setup for a medium item). Without the line the order above is kept exactly.
+//    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), not small is read last (`size`,
+//    after the card, so a missing or broken card waits on setup for a medium item), and the path checks come before the length
+//    checks: a screen path, then `too-long` (the body, then the conventions, against the small route's limits, for an item on the
+//    small route only). Without the line the order above is kept exactly.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
 //  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup
@@ -22,7 +23,7 @@
 //    `now` and the `issue` / `policy` / `process` seams; `facts` carries `claimDetail`, and `card`, `keyFiles` and
 //    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
 //    `granted` and `setAside` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
-//    body-too-long is an early mark (skipped when `release` is null).
+//    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
 const { routeWorkerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
@@ -86,53 +87,99 @@ function limits(proc) {
 const session = (reason, text) => ({ verdict: 'session', reason, text });
 const outside = (state, text, why) => (why === undefined ? { verdict: null, outside: state, text } : { verdict: null, outside: state, text, why }); // `why`: which check refused a not-in-line item
 
-// The marks that need no card: the first that matches decides, else null.
-function early(facts, release) {
-  const where = `${facts.repo}#${facts.number}`;
-  const { issue } = facts;
-  const labels = issue.labels;
-  if (facts.claim === 'foreign') return outside('claimed', `${where} is claimed: ${facts.claimDetail}`);
-  if (issue.state !== 'OPEN') return outside('not-in-line', `${where} is closed`, 'closed');
-  if (!labels.includes(LABELS.READY)) return outside('not-in-line', `${where} is not labelled ${LABELS.READY}`, 'not-ready');
-  if (!facts.granted) return outside('not-in-line', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
-  const wider = facts.setting.wider;
-  if (facts.blockedBy.length) {
-    const refs = facts.blockedBy.map(oneLine).join(', ');
-    return wider
-      ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${where} waits for ${refs}: a blocking issue is not merged` }
-      : { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${refs}` };
-  }
-  if (hasBaseFailedMarker(issue.body)) return session('failing-base', `${where} carries the engine's failing-base marker: it is the session lane's whatever its size`);
-  if (!wider && !labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`);
-  if (facts.setAside) return session('set-aside', `${where} is set aside: put it back to have it taken`);
-  if (wider) {
-    if (issue.subIssues > 0) return session('part-of-an-order', `${where} is the parent of ${issue.subIssues} part(s)`);
-  } else if (issue.parent !== null || issue.subIssues > 0) {
-    return session('part-of-an-order', issue.parent !== null ? `${where} is a part of order #${issue.parent}` : `${where} is the parent of ${issue.subIssues} part(s)`);
-  }
-  if (release !== null) {
-    const max = limits(release.process);
-    if (issue.body.length > max.issue) return session('body-too-long', `${where} has a body of ${issue.body.length} characters; the limit is ${max.issue}`);
+// The door's marks, in the order they are read (a contract: the first that matches decides; a sibling part adds its mark here and its
+// row to CARRY in tests/bin-lib/engine/door.test.js in the same change, never reorders). `line` ('on' | 'off') names the setting line
+// (facts.setting.wider) the mark is read under, absent for both; `card` marks need the project card and the convention documents,
+// the others are read before the card. read(facts, release, ctx) -> a verdict or null, with ctx = { where }.
+const outsideNot = (ctx, text, why) => outside('not-in-line', `${ctx.where} ${text}`, why);
+const MARKS = Object.freeze([
+  { name: 'claim', card: false, read: (facts, release, ctx) => (facts.claim === 'foreign' ? outside('claimed', `${ctx.where} is claimed: ${facts.claimDetail}`) : null) },
+  {
+    name: 'not-in-line', card: false,
+    read: (facts, release, ctx) => {
+      const { issue } = facts;
+      if (issue.state !== 'OPEN') return outsideNot(ctx, 'is closed', 'closed');
+      if (!issue.labels.includes(LABELS.READY)) return outsideNot(ctx, `is not labelled ${LABELS.READY}`, 'not-ready');
+      if (!facts.granted) return outsideNot(ctx, `has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
+      return null;
+    },
+  },
+  {
+    name: 'blocked', card: false,
+    read: (facts, release, ctx) => {
+      if (!facts.blockedBy.length) return null;
+      const refs = facts.blockedBy.map(oneLine).join(', ');
+      return facts.setting.wider
+        ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${ctx.where} waits for ${refs}: a blocking issue is not merged` }
+        : { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${ctx.where} is blocked by ${refs}` };
+    },
+  },
+  {
+    name: 'failing-base', card: false,
+    read: (facts, release, ctx) => (hasBaseFailedMarker(facts.issue.body) ? session('failing-base', `${ctx.where} carries the engine's failing-base marker: it is the session lane's whatever its size`) : null),
+  },
+  { name: 'not-small', line: 'off', card: false, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : session('not-small', `${ctx.where} is not labelled ${SMALL}`)) },
+  { name: 'set-aside', card: false, read: (facts, release, ctx) => (facts.setAside ? session('set-aside', `${ctx.where} is set aside: put it back to have it taken`) : null) },
+  {
+    name: 'part-of-an-order', card: false,
+    read: (facts, release, ctx) => {
+      const { issue } = facts;
+      if (facts.setting.wider) return issue.subIssues > 0 ? session('part-of-an-order', `${ctx.where} is the parent of ${issue.subIssues} part(s)`) : null;
+      if (issue.parent === null && !(issue.subIssues > 0)) return null;
+      return session('part-of-an-order', issue.parent !== null ? `${ctx.where} is a part of order #${issue.parent}` : `${ctx.where} is the parent of ${issue.subIssues} part(s)`);
+    },
+  },
+  { name: 'body-too-long', line: 'off', card: false, read: (facts, release, ctx) => (release === null ? null : bodyTooLong(facts, release, ctx)) },
+  {
+    name: 'paths', card: true,
+    read: (facts, release, ctx) => {
+      for (const file of facts.keyFiles) {
+        if (matchesAny(file, facts.card.screens)) return session('screen-path', `${ctx.where} names ${oneLine(file)}, a screen path of the project card`);
+      }
+      return null;
+    },
+  },
+  { name: 'conventions-too-long', line: 'off', card: true, read: (facts, release, ctx) => conventionsTooLong(facts, release, ctx) },
+  // behind the line a length limit binds an item on the small route only (a medium item is read by `size`)
+  {
+    name: 'too-long', line: 'on', card: true,
+    read: (facts, release, ctx) => {
+      if (release === null || !facts.issue.labels.includes(SMALL)) return null;
+      return bodyTooLong(facts, release, ctx) || conventionsTooLong(facts, release, ctx);
+    },
+  },
+  { name: 'size', line: 'on', card: true, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : session('not-small', `${ctx.where} is not labelled ${SMALL}`)) }, // behind the setting line size is read last
+].map((m) => Object.freeze(m)));
+
+function bodyTooLong(facts, release, ctx) {
+  const max = limits(release.process);
+  return facts.issue.body.length > max.issue ? session('body-too-long', `${ctx.where} has a body of ${facts.issue.body.length} characters; the limit is ${max.issue}`) : null;
+}
+function conventionsTooLong(facts, release, ctx) {
+  const max = limits(release.process);
+  return facts.conventionChars > max.convention ? session('conventions-too-long', `${ctx.where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`) : null;
+}
+
+// Walk the marks read under the facts' setting line; the first that matches decides, else null. `cardOk` false stops at the first card mark.
+function walk(facts, release, cardOk) {
+  const line = facts.setting.wider ? 'on' : 'off';
+  const ctx = { where: `${facts.repo}#${facts.number}` };
+  for (const mark of MARKS) {
+    if (mark.line && mark.line !== line) continue;
+    if (mark.card) {
+      if (!cardOk) return null;
+      if (facts.card === null) throw new TypeError('the facts hold no card: the reader stopped at an early mark');
+    }
+    const v = mark.read(facts, release, ctx);
+    if (v !== null) return v;
   }
   return null;
 }
 
-// The marks that need the card, read only when no early mark decided.
-function late(facts, release) {
-  if (facts.card === null) throw new TypeError('the facts hold no card: the reader stopped at an early mark');
-  const where = `${facts.repo}#${facts.number}`;
-  const max = limits(release.process);
-  for (const file of facts.keyFiles) {
-    if (matchesAny(file, facts.card.screens)) return session('screen-path', `${where} names ${oneLine(file)}, a screen path of the project card`);
-  }
-  if (facts.conventionChars > max.convention) {
-    return session('conventions-too-long', `${where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`);
-  }
-  if (facts.setting.wider && !facts.issue.labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`); // behind the setting line size is read last
-  return { verdict: 'engine', route: 'small' };
-}
+// The verdict of the marks that need no card, else null (the reader's first stage).
+const early = (facts, release) => walk(facts, release, false);
 
-const verdict = (facts, release) => early(facts, release) || late(facts, release);
+const verdict = (facts, release) => walk(facts, release, true) || { verdict: 'engine', route: 'small' };
 
 // One GraphQL `issue(number:)` read of another repository's issue, the shape dispatch asks: a pull request number
 // resolves to no issue (gh exits 1), so a closed pull request never reads CLOSED. -> 'OPEN' | 'CLOSED' | null (unreadable).
@@ -350,4 +397,4 @@ function cachedFiles(client) {
   return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
 }
 
-module.exports = { verdict, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
+module.exports = { verdict, MARKS, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
