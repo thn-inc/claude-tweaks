@@ -770,7 +770,7 @@ test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium it
   };
   const w = keyed(MEDIUM);
   const g = gather(w, ON);
-  assert.deepStrictEqual(Object.keys(g.facts).sort(), ['repo', 'number', 'issue', 'claim', 'claimDetail', 'granted', 'setAside', 'blockedBy', 'card', 'keyFiles', 'keyFileSizes', 'conventionChars', 'setting', 'settingUnread', 'givenBack'].sort());
+  assert.deepStrictEqual(Object.keys(g.facts).sort(), ['repo', 'number', 'issue', 'claim', 'claimDetail', 'granted', 'setAside', 'editLeft', 'blockedBy', 'card', 'keyFiles', 'keyFileSizes', 'conventionChars', 'setting', 'settingUnread', 'givenBack'].sort());
   assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'src/a.js', chars: 300 }, { path: 'docs/x', chars: 0 }, { path: 'gone.js', chars: 0 }, { path: './y', chars: 0 }]);
   const text = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `src/a.js`\n' });
   text.files.set('src/a.js', { text: 'héllo' });
