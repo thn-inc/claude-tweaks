@@ -51,7 +51,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep, redRevertMerged } = require('./take-out');
 
 const { ASK } = shapes.STEPS;
-const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD, READY, EDIT_LEFT } = LABELS;
+const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD, EDIT_LEFT } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // After one change a further change is a new item (#6810): the question no longer offers it.
 const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
@@ -763,10 +763,13 @@ async function carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offe
       if (!off.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be taken off: ${off.detail}`, ASK);
       if (cp.editLeft) {
         // after an edit-left accept the issue is open and unclaimed already, so take-out.js's order (`ready` off while the issue
-        // is closed) cannot hold: `ready` comes off before `edit-left`, so the issue is never open with `ready` and neither a
-        // claim nor `edit-left` (the door's wait). The take-out's own steps then find both gone and the issue open.
-        const unready = pulls.removeLabel(s.github, s.slug, s.number, READY);
-        if (!unready.ok) throw new SetupFault(`the label ${READY} could not be taken off: ${unready.detail}`, ASK);
+        // is closed) cannot hold. The claim comes first, as a change's does, then `edit-left` off: the issue is never open with
+        // `ready` and neither a claim nor `edit-left` (the door's wait). `ready` stays on, so a revert that cannot be cut asks
+        // once more with the issue claimed and `ready` kept; the take-out's own steps take `ready` off at `merged` and release the
+        // claim at its end, as for any take-out.
+        const claimed = (s.deps.claimIssue || claim.claimIssue)({ github: s.github, slug: s.slug, number: s.number, host: s.machine, machine: s.machineId, runId: s.ctx.runId, now: s.ctx.now });
+        if (!claimed.ok) throw new SetupFault(`the claim could not be written: ${claimed.detail}`, ASK);
+        if (claimed.labelFailed) s.say(s.scrub(`the claim stands; ${claimed.labelFailed}`));
         dropEditLeft(s);
         return cutRevert(s, checkpoint.readCheckpoint(s.itemDir), { answer: c.id, answeredAt: pickupOf(c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
       }

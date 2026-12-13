@@ -119,6 +119,8 @@ test('a resume that finds its question posted records the edits that question sh
 const ONE = 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.';
 const MARK = '<!-- engine-reply widgets#7 q1-accept-edit-left -->';
 const isEditLeftPost = (x) => x.method === 'POST' && /\/issues\/7\/labels$/.test(x.path) && x.fields['labels[]'] === 'edit-left';
+const isEditLeftOff = (x) => x.method === 'DELETE' && /\/issues\/7\/labels\/edit-left$/.test(x.path);
+const isReadyOff = (x) => x.method === 'DELETE' && /\/issues\/7\/labels\/ready$/.test(x.path);
 const claimState = (w) => claim.readClaim({ github: w.github, slug: SLUG, number: 7, host: MACHINE, machine: MACHINE_ID, now: () => new Date(w.now) }).state;
 // The world's GitHub with only the edit-left label refused: a 403, as GitHub answers a token without the permission.
 const refuseEditLeft = (w) => ({ ...w.github, api: (args, call) => (args.includes('labels[]=edit-left') ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) });
@@ -295,11 +297,13 @@ test('Planning Decision 6: a pull request merged by hand closed the issue under 
 test('Planning Decision 2: a window change after an edit-left accept takes edit-left off and clears editLeft once its claim and reopen stand', async (t) => {
   const { w } = await askedWithEdit(t);
   await run(w);
+  w.writes.length = 0; // one ordered log of the change's writes from here: the claim, the reopen and the label removal in it
   answer(w, '/answer change handle the empty list too');
   assert.strictEqual((await runOn(w)).end, 'at-build');
   const claimAt = w.writes.findIndex(isClaimWrite);
-  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
-  assert.ok(claimAt >= 0 && offAt >= 0, `claim ${claimAt}, label off ${offAt}`);
+  const reopenAt = w.writes.findIndex(isReopen);
+  const offAt = w.writes.findIndex(isEditLeftOff);
+  assert.ok(claimAt >= 0 && reopenAt > claimAt && offAt > reopenAt, `claim ${claimAt}, reopen ${reopenAt}, edit-left off ${offAt}`);
   assert.ok(!w.issues.get(7).labels.includes('edit-left'));
   assert.deepStrictEqual([w.cp().editLeft ?? null, w.cp().askedEdits ?? null], [null, null]);
   assert.strictEqual(sentBacks(w).length, 1);
@@ -316,39 +320,67 @@ test('Planning Decision 2: a refused window change (no auto:build grant) leaves 
   assert.ok(!w.labels.some((l) => l.method === 'DELETE' && l.label === 'edit-left'));
 });
 
-test('Planning Decision 2: a window take-out after an edit-left accept takes ready off before edit-left, clears editLeft, then cuts the revert', async (t) => {
+test('Planning Decision 2: a window take-out after an edit-left accept claims the issue before edit-left comes off, keeps ready, clears editLeft, then cuts the revert', async (t) => {
   const { w } = await askedWithEdit(t);
   await run(w);
+  w.writes.length = 0; // one ordered log of the take-out's writes from here
   answer(w, '/answer take-out it broke the empty list');
   await run(w).catch(() => null); // the revert's own steps may wait on CI here; this test reads only what came before them
-  const readyAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'ready');
-  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
-  assert.ok(readyAt >= 0 && offAt > readyAt, `ready off (${readyAt}) before edit-left off (${offAt})`);
+  const claimAt = w.writes.findIndex(isClaimWrite);
+  const offAt = w.writes.findIndex(isEditLeftOff);
+  assert.ok(claimAt >= 0 && offAt > claimAt, `claim (${claimAt}) before edit-left off (${offAt})`);
+  assert.ok(!w.writes.some(isReadyOff), 'ready comes off only at the take-out\'s own merged step');
   const labels = w.issues.get(7).labels;
-  assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
+  assert.ok(!labels.includes('edit-left') && labels.includes('ready'), labels.join(', '));
+  assert.strictEqual(claimState(w), 'own');
   assert.strictEqual(w.cp().editLeft ?? null, null);
   assert.ok(w.cp().takeOut, 'the take-out is cut');
 });
 
-test('Planning Decision 2: a kill inside the window take-out, after ready comes off and before edit-left does: the rerun takes edit-left off, clears editLeft and cuts the revert', async (t) => {
+test('Planning Decision 2: a kill inside the window take-out, after the claim and before edit-left comes off: the rerun adopts the claim, takes edit-left off, clears editLeft and cuts the revert', async (t) => {
   const { w } = await askedWithEdit(t);
   await run(w);
+  w.writes.length = 0;
   answer(w, '/answer take-out it broke the empty list');
-  const isReadyOff = (x) => x.method === 'DELETE' && /\/issues\/7\/labels\/ready$/.test(x.path);
-  const k = killedAfter(w, isReadyOff);
+  const k = killedAfter(w, isClaimWrite);
   await run(w, { ctx: { github: k.github } }).catch(() => null);
   assert.strictEqual(k.state.kills, 1, 'the kill happened');
-  // between the two removals the issue is open with no ready, edit-left still on and no claim: the door's wait, never a queue's pick
+  // between the claim and the removal the issue is open, ready, still carrying edit-left and claimed: the engine's, never a queue's pick
   const between = w.issues.get(7);
   assert.strictEqual(between.state, 'OPEN');
-  assert.ok(!between.labels.includes('ready') && between.labels.includes('edit-left'), between.labels.join(', '));
-  assert.strictEqual(claimState(w), 'absent');
+  assert.ok(between.labels.includes('ready') && between.labels.includes('edit-left'), between.labels.join(', '));
+  assert.strictEqual(claimState(w), 'own');
   assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
   await run(w).catch(() => null); // the revert's own steps may wait on CI here; this test reads only what came before them
+  assert.strictEqual(w.writes.filter(isClaimWrite).length, 1, 'the claim is adopted, not written again');
   const labels = w.issues.get(7).labels;
-  assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
+  assert.ok(!labels.includes('edit-left') && labels.includes('ready'), labels.join(', '));
   assert.strictEqual(w.cp().editLeft ?? null, null);
   assert.ok(w.cp().takeOut, 'the take-out is cut');
+});
+
+test('a window take-out after an edit-left accept whose revert cannot be cut asks once more, the issue claimed and ready kept; accept on that question puts edit-left back on and releases the claim', async (t) => {
+  const { w, mergeCommit } = await askedWithEdit(t);
+  await run(w);
+  // main lacks the change already: the revert would change nothing, so the take-out asks once more
+  w.sh(w.seed, 'revert', '--no-edit', mergeCommit);
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  answer(w, '/answer take-out it broke the empty list');
+  const r = await run(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  let issue = w.issues.get(7);
+  assert.strictEqual(issue.state, 'OPEN');
+  assert.ok(issue.labels.includes('ready') && !issue.labels.includes('edit-left'), issue.labels.join(', '));
+  assert.strictEqual(claimState(w), 'own', 'the issue is the engine\'s while the second question stands');
+  assert.deepStrictEqual([w.cp().editLeft ?? null, w.cp().askedEdits, w.cp().question.offers], [null, [EDIT_WORDS], ['change', 'accept']]);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  issue = w.issues.get(7);
+  assert.strictEqual(issue.state, 'OPEN');
+  assert.ok(issue.labels.includes('edit-left') && issue.labels.includes('ready'), issue.labels.join(', '));
+  assert.strictEqual(claimState(w), 'absent');
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  assert.deepStrictEqual(replies(w).filter((c) => c.body.endsWith('<!-- engine-reply widgets#7 q2-accept-edit-left -->')).map((c) => c.body.split('\n')[0]), [ONE]);
 });
 
 const keptLines = (w) => { const f = path.join(w.dir, 'edits-left.jsonl'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; };
