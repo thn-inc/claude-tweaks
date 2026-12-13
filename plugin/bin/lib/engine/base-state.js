@@ -17,6 +17,7 @@ const events = require('./events');
 const baseTest = require('./base-test');
 const { stopped } = require('./item-state');
 const { runTest } = require('./test-step');
+const { redactOrWithhold } = require('../walkthrough/redact');
 const { testIdOf, verdictKey, splitVerdictKey, failingCount, factLines } = require('./base-verdict');
 
 const BASES_FILE = 'bases.json';
@@ -198,11 +199,15 @@ const isoOf = (ctx) => files.isoOf(ctx.now());
 // ctx.sayOnce is (key, text); without one the process-wide once is used
 const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => sayOnce(say, key, text));
 
+// One install-tail line as the failing state keeps it: scrubbed, then redacted, then cut, so the cut cannot halve a secret the
+// redaction would no longer recognise. base-issue.js redacts it again when it publishes, which changes nothing.
+const tailLine = (scrub) => (l) => files.collapse(redactOrWithhold(scrub(l)).text, 300);
+
 // Runs the card's base command on `commit` in the repository's own working copy, outside every item's copy.
 // ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }; the verdict and the retry
 // also read account, machineFacts (absent: the facts are read here) and sayOnce (absent: the process-wide once). Its two builders,
 // run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed; else []), detail, endedAt } (an interrupted one adds `reason`)
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`)
 async function runBaseAt(ctx, { repo, commit, card }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
@@ -223,7 +228,7 @@ async function runBaseAt(ctx, { repo, commit, card }) {
   // a stop of the engine may have killed the install or the test command: what failed is then no verdict on the base
   if (run.setupFault && await stopped(ctx.signal)) return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
   if (run.setupFault) {
-    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], installTail: (run.installTail || []).map((l) => files.collapse(scrub(l), 300)), detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
+    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], installTail: (run.installTail || []).map(tailLine(scrub)), detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
     return unrunnable(run.detail || 'the test command could not be run');
   }
   if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };

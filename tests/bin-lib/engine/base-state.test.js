@@ -386,6 +386,20 @@ test('an install failure keeps the install\'s last 20 lines', async (t) => {
   assert.deepStrictEqual(r.installTail, Array.from({ length: 20 }, (_, n) => 'line ' + (n + 6)));
 });
 
+test('an install tail line is scrubbed, redacted, then cut: a secret across character 300 leaves no prefix', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  w.ctx.scrub = (x) => x.split(w.root).join('<root>');
+  // after the scrub, the secret starts at character 290 and runs past 300
+  const line = w.root + '/x ' + 'a'.repeat(280) + ' ghp_' + 'A'.repeat(36);
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: line });
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  const tail = r.installTail[r.installTail.length - 1];
+  assert.ok(tail.startsWith('<root>/x '), tail);
+  assert.ok(!tail.includes(w.root) && !tail.includes('ghp_'), tail);
+  assert.ok(tail.length <= 300);
+});
+
 test('the verdict key ignores installTail: a retry that fails the same way refreshes the stored tail', async (t) => {
   const w = world(t, { card: CARD_INSTALL });
   const c1 = w.commit('pass', 'broken');

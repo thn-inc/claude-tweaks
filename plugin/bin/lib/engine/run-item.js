@@ -765,7 +765,8 @@ async function testPhase(s, cp) {
       if (c.faultStep !== 'install') return waitSetup(s, c.detail, AFFECTED);
       failure = 'install';
       tests = [];
-      installTail = (c.installTail || []).map((l) => collapse(s.scrub(l), 300));
+      // redacted before the cut, as base-state's runBaseAt does: a cut through a secret leaves a prefix no redaction recognises
+      installTail = (c.installTail || []).map((l) => collapse(redactOrWithhold(s.scrub(l)).text, 300));
     }
     const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
     const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
