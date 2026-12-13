@@ -28,11 +28,10 @@ Scope keywords: no-write-path, keyFileSizes, fileSizeAtMain, removeBranch, SET_A
    - Task 4 replaces `early`/`late` with an exported `MARKS` list. Each entry is `{ name, line?: 'on' | 'off', card: boolean, read(facts, release, ctx) }`.
    - `verdict` walks the list in order and skips an entry whose `line` does not match `facts.setting.wider`. With the line absent and no mark matched, the verdict is `{ verdict: 'engine', route: 'small' }`.
    - `gatherDoor` stops before the card when a `card: false` mark decides.
-   - Task 4 changes no verdict, and adds the MARKS-built test the spec's Gotchas describe. Tasks 7 and 9 add their entries and their rows to that test.
+   - With the line absent Task 4 changes no verdict. With the line on it reads mark 8's path checks before the length checks (Plan review decision 3). It adds the MARKS-built test the spec's Gotchas describe, and the mark 8 order test. Tasks 7 and 9 add their entries and their rows to that test.
 6. **`candidatesOf`.** Where the line is on:
-   - `size:low` single issues stay on today's grant-state path. Admit still asks the door about each, so the list stays a superset of the door's engine verdicts.
-   - Unheld `size:medium` single issues are handed to the door together with the parts (`engineParts`, one setting read), and asked only when the door gives them to the engine.
-   - A `size:medium` single this engine holds is asked without a door read, so a counted `set-aside` on it still lands in `facts.setAside` with `taken`.
+   - Unheld `size:low` and `size:medium` single issues are handed to the door together with the parts (`engineParts`, one setting read), and asked only when the door gives them to the engine (the spec's Deliverable; Plan review decisions).
+   - A `size:low` or `size:medium` single this engine holds is asked without a door read, so a counted `set-aside` on it still lands in `facts.setAside` with `taken`.
    - `size:high` and unsized issues are never asked.
 
    Where the line is absent the list is today's. `larger` is left unchanged.
@@ -43,6 +42,16 @@ Scope keywords: no-write-path, keyFileSizes, fileSizeAtMain, removeBranch, SET_A
    - A counted put-on calls `stopItem(s, where, {}, draftUseOf(cp, 'stop', ''), { setAside: true })`. `stopItem` writes `ending: { reason: 'stop', commented: false, eventDue: true, setAside: true }` with the `decided` event (decision `stop`).
    - `endWithoutMerge` reads `cp.ending.setAside` from the checkpoint, so a rerun after a kill knows it, and keeps end.js's order. First the `stopped` move (question and hold cleared), then the pull request closed, then the closing comment, which is the reply text, under `ending.commented`. `ready` is **not** removed. Then (new) `removeBranch`, the claim released, the waits ended and the folder removed.
    - `handAction` posts no `REPLY` comment for this case: the end's closing comment is the one reply.
+
+## Plan review decisions
+
+The plan review (Common Step 1.6) raised three questions it could not settle. The orchestrating session of the order (thn-inc/claude-tweaks#6997, hub item 1495) answered them, and the answers are final:
+
+1. **Length reasons stay small-only (Reading A).** With the line on, `body-too-long` and `conventions-too-long` apply only to an item on the small route (`size:low`), with the small route's limits. A `size:medium` item is limited only by "too large to plan" (`large`, the `too-large` mark). Not taken: Reading B, which gave medium items the length reasons with `plan.write`'s material limits.
+2. **The line recorded at admission decides whether an admin's `set-aside` stops a held item (Reading A).** This is the plan as written: Task 12's check runs only when `checkpoint.readAdmit(s.itemDir).wider === true`, and Task 10's hold lines follow the same rule. Not taken: Reading B, the line at main on the held item's turn.
+3. **Mark 8 is read in the spec's listed order behind the line (Reading B).** With the line on: screen path, no-write path, scored file (`paths`, through `pathReason`), then too long (`too-long`: the body, then the conventions), then too large to plan (`too-large`). An explicit order test pins it (Tasks 4 and 9). With the line absent, today's order is kept: `body-too-long`, `paths`, `conventions-too-long`. Not taken: Reading A, today's order with the line on as well.
+
+The same review raised one more plan-against-spec row, settled here without a question. The spec's Deliverable says that behind the line `candidatesOf` "asks about every open, `ready`, single issue labelled `size:low` or `size:medium` and hands each to the door". The plan had kept `size:low` singles on today's grant-state path. Task 8 now hands them to the door too, so a `size:low` item the door leaves to the session lane is not listed and refused at admit on every pass.
 
 ## Global Constraints
 
@@ -241,15 +250,17 @@ git commit -m "Add fileSizeAtMain to both GitHub clients — the contents API si
 
 ### Task 4: The door reads one list of marks
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/door.js:58-131` (`limits`, `early`, `late`, `verdict`), `:274` (where `gatherDoor` stops early), and the exports
 - Test: `tests/bin-lib/engine/door.test.js`
 
 **Interfaces:**
 - Produces:
-  - `MARKS`: a frozen array of frozen `{ name, line?, card, read }`, in this order: `claim`, `not-in-line`, `blocked`, `failing-base`, `not-small` (line `off`), `set-aside`, `part-of-an-order`, `body-too-long`, `paths` (card), `conventions-too-long` (card), `size` (line `on`, card).
+  - `MARKS`: a frozen array of frozen `{ name, line?, card, read }`, in this order: `claim`, `not-in-line`, `blocked`, `failing-base`, `not-small` (line `off`), `set-aside`, `part-of-an-order`, `body-too-long` (line `off`), `paths` (card), `conventions-too-long` (line `off`, card), `too-long` (line `on`, card), `size` (line `on`, card). With the line absent the walk is today's order. With the line on, the path checks come before the length checks (Plan review decision 3).
+  - `too-long` (line `on`) checks the body, then the conventions, against `limits(release.process)` (the small route's limits), and only for an item on the small route (`size:low`); its verdicts carry today's reasons `body-too-long` and `conventions-too-long` and today's texts.
   - `read(facts, release, ctx)` returns a verdict or null, with `ctx = { where }`.
-  - `limits(proc, route = 'small')`: the route parameter is new, and the default keeps today's answer.
 
 - [ ] **Step 1: Write the failing tests**
 ```js
@@ -261,8 +272,20 @@ const CARRY = {
   blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
   'failing-base': ['session', 'failing-base'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
   'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
-  paths: ['session', 'screen-path'], 'conventions-too-long': ['session', 'conventions-too-long'], size: ['session', 'not-small'],
+  paths: ['session', 'screen-path'], 'conventions-too-long': ['session', 'conventions-too-long'],
+  'too-long': ['session', 'body-too-long'], size: ['session', 'not-small'],
 };
+// Behind the line a length mark and a medium-only mark cannot be on one issue (Plan review decision 1). A CARRY row may name
+// only: 'small' or only: 'medium'; the line-on walk runs once on a size:low issue and once on a size:medium one, each
+// skipping the other's rows. Taking the size mark off relabels the issue size:low.
+test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'on').map((m) => m.name),
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'size']);
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'off').map((m) => m.name),
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
+  // a size:low issue with a body of LONG and a screen-path key file: screen-path behind the line, body-too-long without it
+  // a size:low issue with OVER conventions and a screen-path key file: screen-path either way (paths came first already)
+});
 test('MARKS: every mark has a CARRY row and every row a mark', () => {
   assert.deepStrictEqual(Object.keys(CARRY), door.MARKS.map((m) => m.name));
 });
@@ -291,7 +314,7 @@ Expected: FAIL after Step 1 (`door.MARKS` is undefined)
 - [ ] **Step 3: Implement `MARKS`.**
   - Move each check of `early` and `late` into its entry, keeping its exact text.
   - `verdict` walks `MARKS`.
-  - `gatherDoor` stops before the card when a `card: false` mark decides. As today, `body-too-long` is skipped when `release` is null.
+  - `gatherDoor` stops before the card when a `card: false` mark decides. As today, `body-too-long` is skipped when `release` is null, and so is `too-long`.
   - Facts with `card === null` that reach a `card: true` mark throw today's `TypeError`.
   - Rewrite the header's reading-order paragraph: the order is `MARKS`, and a sibling part adds its mark there and its row to `CARRY` in the same change.
 
@@ -405,10 +428,12 @@ git commit -m "Hand the door the caller's release in status, check and the loop 
 
 ### Task 7: The medium route and the reason large at the door
 
+**Review risk:** high
+
 Builds on Task 4. Its fakes use `loadRelease` (Task 2) and the `fileSizeAtMain` name (Task 3).
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/door.js`: `REASONS`; `REASON_WORDS`; the `MARKS` entries `body-too-long`, `conventions-too-long`, `too-large` (new) and `size`; `gatherDoor`'s card stage; `cachedFiles`
+- Modify: `plugin/bin/lib/engine/door.js`: `REASONS`; `REASON_WORDS`; the `MARKS` entries `too-long`, `too-large` (new) and `size`; `gatherDoor`'s card stage; `cachedFiles`
 - Modify: `plugin/bin/lib/engine/admit.js:73-76` (`refusedEvent` carries `text` for `large`)
 - Modify: `tests/bin-lib/engine/door-world.js`, adding a fake `fileSizeAtMain`: an entry of `files` answers its `size` when it has one, else `Buffer.byteLength(text)`; a `dir` entry throws GithubError `is not a file`; an absent one answers null.
 - Test: `tests/bin-lib/engine/door.test.js`, `tests/bin-lib/engine/admit.test.js`
@@ -423,8 +448,8 @@ Builds on Task 4. Its fakes use `loadRelease` (Task 2) and the `fileSizeAtMain` 
     - line on, `size:low`: `'small'`;
     - line on, `size:medium` and `routeVerdict(release.stamps, release.bar, 'medium').verdict === 'met'`: `'medium'` (an absent `release.stamps` gives no medium);
     - otherwise null.
-  - `body-too-long` and `conventions-too-long` use `limits(release.process, routeOf(...) || 'small')`. For a medium item that is the route's own limit: `plan.write`'s `issue` and `convention` material.
-  - New mark `too-large` (line `on`, card), right after `conventions-too-long`. It is read only when the route is medium, and gives `session('large', text)` in two cases, checked in this order:
+  - `too-long` reads only when `routeOf(facts, release) === 'small'`, with the small route's limits, as Task 4 wrote it. A `size:medium` item never gets a length reason, whatever its stamp: it is limited only by `too-large` (Plan review decision 1).
+  - New mark `too-large` (line `on`, card), right after `too-long`. It is read only when the route is medium, and gives `session('large', text)` in two cases, checked in this order:
     - One key file alone: `chars === null`, or `sizeVisit({ proc, route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] }).fits === false`.
     - The plan visit: `step: 'plan.write'` with the parts brief, convention, issue (`body.length`) and each key file.
 
@@ -486,6 +511,10 @@ test('#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large;
 test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {
   // ['session','large'] both; the texts: "... is labelled size:high" and "... names big.js, a file GitHub gives no size for"
 });
+test('#7015 plan review decision 1: a medium item is never refused for length, only for size', () => {
+  // a body over the small issue limit that still fits the plan visit, and conventions over the small convention limit:
+  // engine/medium with rel(MET); not-small with rel(UNDER) (never body-too-long or conventions-too-long)
+});
 test('#7015 AC8.1: a medium item naming no key files is the engine\'s when its body fits the plan visit', () => {
   assert.deepStrictEqual(verdict(MED({ keyFiles: [], keyFileSizes: [] }), rel(MET)), { verdict: 'engine', route: 'medium' });
 });
@@ -506,7 +535,7 @@ test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium it
 });
 ```
   Also:
-  - Extend `CARRY`: add `too-large` (line `on`; put on as a key file of 180003 characters) with want `['session', 'large']`, and change `size`'s line-on want to `['engine', 'medium']`, with the line-on walk using `rel(MET)`.
+  - Extend `CARRY`: add `too-large` (line `on`, only `medium`; put on as a key file of 180003 characters) with want `['session', 'large']`, mark `too-long` only `small`, and change `size`'s line-on want to `['engine', 'medium']`, with the line-on walk using `rel(MET)`.
   - In admit.test.js: a `size:high` issue behind the line is refused `large`, and its `refused` event carries the `text` "... is labelled size:high". A `not-small` refusal's event carries no `text`.
 
 - [ ] **Step 2: Run to see it fail**
@@ -530,6 +559,8 @@ git commit -m "Give medium items to the engine once the medium stamp met its bar
 
 ### Task 8: The loop lists the medium items the door gives the engine
 
+**Review risk:** high
+
 Builds on Task 7; uses Task 6's `doorWho().release`.
 
 **Files:**
@@ -537,22 +568,23 @@ Builds on Task 7; uses Task 6's `doorWho().release`.
 - Test: `tests/bin-lib/engine/loop.test.js` (its `fakeGithub` gains `fileSizeAtMain` from a `sizes` map, defaulting to `{ size: 100 }`)
 
 **Interfaces:**
-- Produces: `engineParts({ ..., parts, singles })`, where `singles` are the `size:medium` singles (a claimed one only when this engine holds it).
+- Produces: `engineParts({ ..., parts, singles })`, where `singles` are the `size:low` and `size:medium` singles (a claimed one only when this engine holds it).
   - With the line on, a held single is taken with no door read, and an unheld one is taken when the door gives it to the engine.
   - With the line absent, or with no part and no single, nothing is read, as today.
-  - `candidatesOf` puts the taken singles into `asked` beside the `size:low` singles and the taken parts.
+  - With the line on, `candidatesOf` puts the taken singles into `asked` beside the taken parts. With the line absent, `asked` is today's: the `size:low` singles on the grant-state path.
 
 - [ ] **Step 1: Write the failing tests**
 ```js
 const MEDIUM_SINGLE = (n, extra = {}) => iss(n, ['ready', 'size:medium', 'auto:build'], extra);
 const metRelease = () => ({ ...loadRelease(), stamps: MET_STAMPS, bar: BAR }); // the MET and BAR fixtures of door.test.js, copied here
 test('#7015 AC10.1: behind the line with a met medium stamp, a granted size:medium single is a candidate; one the door leaves to the session lane is not', (t) => {
-  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n' }, sizes: { 'big.js': 180003 } });
+  // #4 is a size:low single naming a screen path: behind the line the door leaves it to the session lane, so it is not listed
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 } });
   const r = w.list({ doorWho: () => ({ ...WHO(), release: metRelease() }) });
   assert.deepStrictEqual(r.items.map((i) => i.number), [1, 2]);
 });
 test('#7015 AC10.2: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
-  // policies null and 'engine-takes-small: on\n': items are [1]; no fileSizeAtMain call; #2 and #3 are not read
+  // policies null and 'engine-takes-small: on\n': items are [1, 4]; no fileSizeAtMain call; #2 and #3 are not read
 });
 test('#7015: a held size:medium single whose set-aside an admin put on is in facts.setAside with taken, read with no door', (t) => { /* checkpointOf returns a checkpoint for #2 */ });
 test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'s candidates', (t) => {
@@ -566,7 +598,7 @@ test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'
 Run: `node --test tests/bin-lib/engine/loop.test.js`
 Expected: FAIL after Step 1 (#2 is not listed)
 
-- [ ] **Step 3: Implement** in `candidatesOf`: hand `single.filter((i) => i.labels.includes(MEDIUM) && (!claimed(i) || held(i)))` to `engineParts` as `singles`. `engineParts`'s early return changes from "no part" to "no part and no single". Update both functions' header comments (lines 147-160 and 207-214) to say medium singles are asked behind the line.
+- [ ] **Step 3: Implement** in `candidatesOf`: behind the line, hand `single.filter((i) => (i.labels.includes(SMALL) || i.labels.includes(MEDIUM)) && (!claimed(i) || held(i)))` to `engineParts` as `singles`, in place of the grant-state path for `size:low` singles; with the line absent, keep today's grant-state path. `engineParts`'s early return changes from "no part" to "no part and no single". Update both functions' header comments (lines 147-160 and 207-214) to say small and medium singles are handed to the door behind the line.
 
 - [ ] **Step 4: Run**
 
@@ -577,10 +609,12 @@ Expected: PASS
 
 ```bash
 git add plugin/bin/lib/engine/loop.js tests/bin-lib/engine/loop.test.js
-git commit -m "List the medium singles the door gives the engine — behind the line, held ones asked without a door read"
+git commit -m "List the singles the door gives the engine — behind the line, small and medium, held ones asked without a door read"
 ```
 
 ### Task 9: Path reasons — a path no worker may write, and a scored file
+
+**Review risk:** high
 
 Builds on Task 7. Runs after Tasks 5, 6 and 8, once every caller carries `protectedNames`.
 
@@ -639,6 +673,7 @@ Also:
 - In `status.test.js`: a `notTakenLines` row for a `scored-file` item reads `a scored file`.
 - In `loop.test.js` (AC10.1): behind the line with `metRelease()`, whose stamps' scored list holds `plugin/engine/process.json`, a `size:medium` single naming `plugin/engine/process.json` is not a candidate.
 - In the `CARRY` line-on walk: an issue whose only mark is `paths`, carried as a protected key file, gets `['session', 'no-write-path']`.
+- Extend the mark 8 order test (Plan review decision 3): behind the line, a `size:low` issue with a body of LONG and a no-write-path key file gets `no-write-path`, and one with OVER conventions and a scored key file gets `scored-file`. Within `paths` the order is screen path, no-write path, scored file, as `pathReason` tries them.
 
 - [ ] **Step 2: Run to see it fail**
 
@@ -708,6 +743,8 @@ git commit -m "Name the set-aside way to a session on every hold — behind the 
 
 ### Task 11: A stop that keeps ready and removes the branch
 
+**Review risk:** high
+
 **Files:**
 - Create: `plugin/bin/lib/engine/give-back.js`
 - Modify: `plugin/bin/lib/engine/end.js` (`WHY`, `closingComment`, the steps of `endWithoutMerge` after the `ready` removal, and the header's steps 3-4)
@@ -770,6 +807,8 @@ git commit -m "Add a stop that keeps ready and removes the branch — removeBran
 
 ### Task 12: An admin's set-aside on a held item is taken as that stop
 
+**Review risk:** high
+
 Builds on Task 11.
 
 **Files:**
@@ -828,6 +867,8 @@ git commit -m "Take an admin's set-aside on a held item as a stop that keeps rea
 | With the line absent every fixture keeps its verdict | 4, 7, 9 | `AC2.1: with the line absent every fixture keeps the verdict the door gave before MARKS`; `#7015 AC2.1 ...`; the line-absent assertions of Task 9's AC7 test |
 | `verdict` is pure; two releases differing only in the stamp | 7 | `#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two releases differing only in the stamp` |
 | 60000 − F, one token over and one under | 7 | `#7015 AC4.1: one token over 60000 - F is large, one token under is the engine's` |
+| Plan review decision 3: mark 8 behind the line reads the paths before the lengths; today's order with the line absent | 4, 9 | `#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today's order` |
+| Plan review decision 1: a medium item is never refused for length | 7 | `#7015 plan review decision 1: a medium item is never refused for length, only for size` |
 | Order: set-aside before a screen path; a screen path before size; a blocker before failing-base | 9, 7, 4 | `#7015 AC5.1: set-aside comes before a screen path`; `#7015 AC5.2: a screen path on a medium item is screen-path`; the `AC5.3 MARKS (line on)` walk (blocked before failing-base) |
 | 180,003 and 179,997 bytes; the numbers come from the fixture | 7 | `#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large` |
 | `.claude/skills/x/SKILL.md` gives no-write-path; `plugin/engine/briefs/implement.md` gives scored-file; a file not on main counts 0, no hit | 9, 7 | the `#7015 AC7.1 AC7.2` and `#7015 AC7.3` tests; `#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes ...` (also AC3.2) |
