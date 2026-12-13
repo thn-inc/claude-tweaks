@@ -53,8 +53,10 @@ files:
   - The state is kept per repository in `bases.json`: what changed (main, the machine, or cannot tell), how the base fails (the tests, or the install), the last base that passed and the machine facts then and now. `engine status` prints the repository's block, and the item's own line is only `waits for the failing base of {repo}: see engine status`. No line tells the maintainer to remove anything by hand.
   - The waiting event (what the hub shows) carries cause `base-failed`, and the wait's scope is `base:{owner/name}`: every item of the repository waits on the same wait, so there is one `waiting` event for the repository, not one per item.
   - The full base output is in the item's folder as `base-test.out`.
+  - A base whose command fails without naming a failing test (no `not ok ` or `✖ ` line: a runner that exits before any test, or a jest, vitest or pytest project) counts as one failing test, `not ok - the test command failed and named no failing test`. The block reads `fails 1 tests`, the waiting event carries `failingTests: 1`, and the engine starts and cycles as for any other red base. A `bases.json` an earlier engine wrote with `failure: 'tests'` and no tests reads the same way, so the engine starts again with no hand edit.
 - **Red flags:**
   - A `sent-back` event with reason `tests-failed` for a failure the base shows too.
+  - `engine run` stopping on every start with `failure tests requires failingTests of at least 1` after a base that named no failing test.
   - An item line that tells the maintainer to remove an entry by hand.
   - Two open `base:` waits for one repository.
 
@@ -105,4 +107,5 @@ files:
 - Related: `keep-loopback-suites-out-of-the-engines-test-step-6453.md` (the card's `tests.affected`, which `tests.baseline` mirrors), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `pause-resume-and-read-the-engine-6388.md` (`engine status`).
 - Rewritten during the build of #7000 (run `2026-12-12T193720-spec-7000`): the wait is the repository's (`base:{owner/name}`, `bases.json`), the item's text points at `engine status`, and nothing is removed by hand. Wrap-up added to step 4 that no visit starts in a failing repository (`engine once #N` included), the retry after a merge or each hour, and the `engine status` block's lines.
 - Updated during the build of #7016 (run `2026-12-12T194326-spec-7016`): step 2 is the sandbox-refusal trip, which comes before the base comparison; steps 3 to 6 are the former 2 to 5.
+- Updated during the build of #7101 (run `2026-12-13T093048-spec-7101`): step 3 says a base that names no failing test counts as one, and that a `bases.json` holding none starts again.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 5 says the update moves the base, that a `merge` answer shares the same update, and that a hand push or deletion on GitHub is never overwritten.

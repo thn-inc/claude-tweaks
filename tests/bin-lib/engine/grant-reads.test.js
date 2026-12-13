@@ -6,7 +6,7 @@
 //
 // Offenders, over every lib/engine/*.js with comments stripped (the shared stripper):
 //   - an .includes( call whose arguments name AUTO_BUILD, AUTO_MERGE, LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, 'auto:build',
-//     'auto:merge' (and, #6816, SET_ASIDE, 'set-aside' and 'priority:high|medium|low'; and, #7019, EDIT_LEFT and 'edit-left'), in a file but admin-labels.js, facts.js and small-route.js (small-route.js is shared with v6's queue pull)
+//     'auto:merge' (and, #6816, SET_ASIDE, 'set-aside' and 'priority:high|medium|low'; and, #7019, EDIT_LEFT and 'edit-left'), in a file but admin-labels.js and facts.js
 //   - a .guarded member read in a file but facts.js, and in check.js but on the one line that lists the card's globs
 //     against merge-sensitive-paths
 //   - a hasLabel( call whose arguments name one of those tokens, in the same files (admit.js's hasLabel wraps .includes( over
@@ -23,7 +23,7 @@ const { readText } = require('../../helpers/read-skill');
 const { stripComments, stripperVerdict, STRIPPER_VERDICT_MESSAGES } = require('../../helpers/strip-comments');
 
 const ENGINE_DIR = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
-const INCLUDES_ALLOWED = ['admin-labels.js', 'facts.js', 'small-route.js'];
+const INCLUDES_ALLOWED = ['admin-labels.js', 'facts.js'];
 const GUARDED_ALLOWED = ['facts.js', 'check.js'];
 const CHECK_GUARDED_LINE = /listOf\(card\.guarded\)/;
 const FILES_FLOOR = 40;
@@ -81,7 +81,7 @@ function offendersOf(name, raw) {
 const engineFiles = () => fs.readdirSync(ENGINE_DIR).filter((f) => f.endsWith('.js')).sort();
 const read = (f) => readText(path.join(ENGINE_DIR, f));
 
-test('no engine file but the three reads a grant label from a list, or reads a .guarded member', () => {
+test('no engine file but the two reads a grant label from a list, or reads a .guarded member', () => {
   const files = engineFiles();
   assert.ok(files.length >= FILES_FLOOR, `the walk saw ${files.length} files, floor ${FILES_FLOOR}`);
   assert.deepEqual(files.flatMap((f) => offendersOf(f, read(f))), []);
@@ -90,7 +90,6 @@ test('no engine file but the three reads a grant label from a list, or reads a .
 test('each allowed file yields at least one site', () => {
   // admin-labels.js and facts.js name the labels in a constant, not an .includes( call: their floor is the token.
   for (const f of ['admin-labels.js', 'facts.js']) assert.match(stripComments(read(f)), GRANT_TOKEN, f);
-  assert.ok(sitesOf(read('small-route.js')).includes.length >= 1, 'small-route.js .includes( site');
   assert.ok(sitesOf(read('facts.js')).guarded.length >= 1, 'facts.js .guarded site');
   const check = sitesOf(read('check.js')).guarded;
   assert.equal(check.length, 1, 'check.js reads .guarded on exactly one line');
@@ -124,13 +123,11 @@ test('the scan goes red for a planted grant read and a planted .guarded read (go
     assert.equal(offendersOf('x.js', `const a = hasLabel(issue, ${arg});`).length, 1, `hasLabel( ${arg}`);
   }
   assert.equal(offendersOf('x.js', 'issue\n  .hasLabel(\n    issue,\n    LABELS.AUTO_BUILD,\n  );').length, 1);
-  assert.deepEqual(offendersOf('small-route.js', 'hasLabel(issue, LABELS.AUTO_BUILD)'), []);
   assert.deepEqual(offendersOf('admit.js', "const hasLabel = (issue, name) => issue.labels.includes(name); hasLabel(issue, LABELS.READY); // hasLabel(i, 'auto:build')"), []);
   // a second .guarded in check.js is an offender, the allowed line is not
   assert.deepEqual(offendersOf('check.js', 'const a = listOf(card.guarded);'), []);
   assert.equal(offendersOf('check.js', 'const a = listOf(card.guarded);\nconst b = card.guarded;').length, 1);
   // allowed files and unrelated reads stay green
-  assert.deepEqual(offendersOf('small-route.js', 'labels.includes(LABELS.AUTO_BUILD)'), []);
   assert.deepEqual(offendersOf('x.js', "labels.includes(LABELS.READY); card.screens; const guarded = 1; // card.guarded .includes('auto:build')"), []);
 });
 

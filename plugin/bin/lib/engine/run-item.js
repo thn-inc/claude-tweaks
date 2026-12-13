@@ -754,7 +754,7 @@ async function testPhase(s, cp) {
     }
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
     let failure = 'tests';
-    let tests = c.all;
+    let tests = baseState.namedTests(c.all);
     if (c.verdict === 'setup') {
       // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
       if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
