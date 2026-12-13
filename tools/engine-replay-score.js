@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
-// tools/engine-replay-score.js: scores the engine's process data on a replay set, and writes the scoring stamp
-// (plugin/engine/scored.json) only when every item ran (#6390). Run it after a change to the engine's process data, briefs
-// or convention documents, which is what the stamp test fails on:
+// tools/engine-replay-score.js: scores the engine's process data on a replay set, and writes one run into the route's own
+// entry of the scoring stamp (plugin/engine/scored.json) only when every item ran (#6390, #7009). Run it after a change to
+// the engine's process data, briefs or convention documents, which is what the stamp test fails on:
 //
 //   node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]
 //
@@ -35,9 +35,11 @@
 // over the review material limit, or a git diff that fails; a Review worker that gave no usable reply (it could not
 // start, was stopped, or none of its tries replied validly) or printed nothing twice in a row; and any other throw, named
 // by its step. A Build worker that changed nothing is scored; a Review worker that replied nothing usable is not run.
-// After the last item line, stderr gets the score block (block.js). Only the default run (the small route, the small items) writes
-// the stamp; any other run prints `no stamp written: one stamp for each route is not in this release`.
-// The stamp says the files were scored, not that the
+// After the last item line, stderr gets the score block (block.js). A run on the route's files as they were scored before
+// is added to that route's entry; a run on changed files starts a new entry and moves the old one to the history (stamp.js).
+// A route with a bar (plugin/engine/bar.json) that has had all its scored attempts and met its bar in none is refused
+// before anything runs: the refusal line, exit 1, nothing written. A route with no row in stamp.js is scored and printed,
+// and writes no stamp. The stamp says the files were scored, not that the
 // result was acceptable: the maintainer compares these lines against the previous run's lines, which are kept outside the
 // repository. Everything printed passes the path scrubber, so no absolute path to the replay set, the scratch directory,
 // the checkout or the home directory is printed.
@@ -45,8 +47,8 @@
 // The workers get today's convention documents and briefs, while the code they work on is the replay commit's. An older
 // base may lack docs/workers/, and a worker told to read one reads the text handed to it in its material.
 //
-// Exit codes: 0 every selected item ran (and the stamp was written, for the default run only); 1 an item could not run, the replay set cannot be read or is empty, the
-// platform has no sandbox, the run was stopped, or the stamp could not be written (no stamp then); 2 usage, an unknown route, a station the harness cannot replay, or no item of the selected size. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
+// Exit codes: 0 every selected item ran (and the route's stamp was written, when the route has a row); 1 an item could not run, the replay set cannot be read or is empty, the
+// platform has no sandbox, the run was stopped, plugin/engine/bar.json or scored.json cannot be read, the route is refused a further attempt, or the stamp could not be written (no stamp then); 2 usage, an unknown route, a station the harness cannot replay, or no item of the selected size. Seam: run(argv, deps), where deps holds stdout, stderr, platform, homeDir, now, rename, signals, root, engineDir and scoreItem.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -61,7 +63,8 @@ const { scoreItem, scrubOf, unreplayable } = require('./engine-replay-score/scor
 const { renderBlock } = require('./engine-replay-score/block');
 const { readWeights } = require('../plugin/bin/lib/engine/deputy-day');
 const lock = require('../plugin/bin/lib/engine/lock');
-const { writeStamp, scoredFiles, stampHash, STAMP_PATH } = require('./engine-replay-score/stamp');
+const { readBar } = require('../plugin/bin/lib/engine/stamps');
+const { routeState, readStampFile, writeStampFile, recordRun, attemptRefusal, runOf, ROUTE_ROWS, BAR_PATH, STAMP_PATH } = require('./engine-replay-score/stamp');
 
 const ROOT = path.join(__dirname, '..');
 const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]';
@@ -69,6 +72,8 @@ const ROUTE_SIZE = { small: 'small', medium: 'medium' };
 const SIZES = ['small', 'medium'];
 const NAME = 'engine-replay-score.js';
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+// A stamp file that cannot be read is never scored over: no run can repair it, so the line names the restore step.
+const UNREADABLE_STAMP = `${STAMP_PATH} cannot be read; no stamp written. Restore it from git (git checkout -- ${STAMP_PATH}), then score.`;
 
 const realDeps = () => ({
   stdout: (s) => process.stdout.write(`${s}\n`),
@@ -85,6 +90,7 @@ const realDeps = () => ({
 
 class ScoreError extends Error {}
 class UsageError extends Error {}
+class Refused extends Error {}
 
 // { replay, route, items, wider } or null when the arguments are not one positional with at most one --route, one --items and one --wider.
 function parseArgs(argv) {
@@ -128,12 +134,11 @@ function takeAway(dir, { homeDir, rename = fs.renameSync, where = 'the home dire
   }
 }
 
-// The scored files' names and hash. A file that cannot be read is the unsafe answer, never "unchanged": it throws a
-// ScoreError holding the kind alone, and the run writes no stamp.
-function scoredState(root) {
+// The route's scored state (hash, scored files, per-file hashes). A file that cannot be read is the unsafe answer, never
+// "unchanged": it throws a ScoreError holding the kind alone, and the run writes no stamp.
+function scoredState(root, route) {
   try {
-    const names = scoredFiles(root);
-    return { names, hash: stampHash(root, names) };
+    return routeState(root, route);
   } catch (err) {
     throw new ScoreError(`the scored files could not be read (${(err && (err.code || err.name)) || typeof err}); no stamp written`);
   }
@@ -194,6 +199,8 @@ async function run(argv, given = {}) {
   let blockDate = null;
   let homeReal = deps.homeDir;
   let startState = null;
+  let bar = null;
+  const hasRow = Object.hasOwn(ROUTE_ROWS, route);
   try {
     let setup;
     try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
@@ -201,6 +208,20 @@ async function run(argv, given = {}) {
     if (!stations) throw new UsageError(`no route ${route} in the process data`);
     const missing = unreplayable(stations);
     if (missing !== null) throw new UsageError(`the harness cannot replay the station ${missing} of the route ${route} yet`);
+    const barFile = path.join(root, BAR_PATH);
+    if (fs.existsSync(barFile)) {
+      let read;
+      try { read = readBar(fs.readFileSync(barFile, 'utf8')); } catch { read = { ok: false }; }
+      if (!read.ok) throw new ScoreError(`${BAR_PATH} cannot be read; no stamp written`);
+      bar = read.bar;
+    }
+    if (hasRow) {
+      const read = readStampFile(root);
+      if (!read.ok) throw new ScoreError(UNREADABLE_STAMP);
+      startState = scoredState(root, route);
+      const refusal = attemptRefusal(read.stamps, { route, state: startState, bar });
+      if (refusal !== null) throw new Refused(refusal);
+    }
     if (!PROBED_PLATFORMS.includes(deps.platform)) throw new ScoreError('the sandbox is not available on this platform');
     let items;
     try { ({ items } = readReplaySet(replayDir)); } catch { throw new ScoreError('the replay set cannot be read'); }
@@ -227,7 +248,6 @@ async function run(argv, given = {}) {
     const selected = items.filter((i) => i.size === wanted);
     const unsized = items.filter((i) => i.size === undefined);
     total = selected.length;
-    startState = scoredState(root);
     for (const item of [...selected, ...unsized]) {
       if (controller.signal.aborted) break;
       let out;
@@ -258,9 +278,6 @@ async function run(argv, given = {}) {
       }
     }
     finished = !controller.signal.aborted;
-    if (finished) {
-      for (const line of renderBlock({ date: blockDate, route, size: wanted, lines: printed, selected: total, weightsRead, set: setSummary })) warn(line);
-    }
   } catch (err) {
     // The kind alone: a message can hold a local path, and what this prints is copied into a public document.
     let why = `an unexpected error (${(err && (err.code || err.name)) || typeof err})`;
@@ -270,7 +287,8 @@ async function run(argv, given = {}) {
     if (err instanceof UsageError && !controller.signal.aborted) {
       usage = true;
       warn(err.message);
-    } else warn(`${NAME}: ${why}`);
+    } else if (err instanceof Refused && !controller.signal.aborted) warn(err.message);
+    else warn(`${NAME}: ${why}`);
     finished = false;
     total = -1;
   } finally {
@@ -284,30 +302,52 @@ async function run(argv, given = {}) {
     warn(`${NAME}: stopped by a signal; no stamp written`);
     return 1;
   }
+  // The block carries the stamp lines only when this run's stamp was written and read back.
+  const block = (stamps) => {
+    for (const line of renderBlock({ date: blockDate, route, size: wanted, lines: printed, selected: total, weightsRead, set: setSummary, ...(stamps ? { stamps, bar } : {}) })) warn(line);
+  };
   if (ran !== total || unrun > 0) {
+    block(null);
     warn(`scored ${ran} of ${total + unrun} items; ${total - ran + unrun} could not run; no stamp written`);
     return 1;
   }
-  if (route !== 'small' || wanted !== 'small') {
-    warn('no stamp written: one stamp for each route is not in this release');
+  if (!hasRow) {
+    block(null);
+    warn(`no stamp written: the route ${route} has no row in tools/engine-replay-score/stamp.js`);
     return 0;
   }
   // The stamp says the files that were scored: a brief edited while the run took hours was not.
   let endState;
   try {
-    endState = scoredState(root);
+    endState = scoredState(root, route);
   } catch (err) {
+    block(null);
     warn(`${NAME}: ${err.message}`);
     return 1;
   }
-  if (startState && (startState.hash !== endState.hash || startState.names.join('\n') !== endState.names.join('\n'))) {
+  if (startState.hash !== endState.hash || startState.scored.join('\n') !== endState.scored.join('\n')) {
+    block(null);
     warn(`${NAME}: the scored files changed during the run; no stamp written`);
     return 1;
   }
+  // The stamp file is read three times: before scoring, for the refusal; again here just before the write, so a change
+  // made to it during the run is kept and not overwritten by the first read; and back after the write, to prove it parses.
+  let written = null;
   try {
-    writeStamp(root, { items: total, date: deps.now().toISOString().slice(0, 10), state: endState });
+    const read = readStampFile(root);
+    if (!read.ok) throw new ScoreError(UNREADABLE_STAMP);
+    const one = runOf(printed, { date: blockDate, items: wanted, of: total, weightsRead });
+    writeStampFile(root, recordRun(read.stamps, { route, run: one, state: endState, bar }));
+    const back = readStampFile(root);
+    if (back.ok) written = back.stamps;
   } catch (err) {
-    warn(`${NAME}: the stamp could not be written (${(err && (err.code || err.name)) || typeof err})`);
+    block(null);
+    warn(err instanceof ScoreError ? `${NAME}: ${err.message}` : `${NAME}: the stamp could not be written (${(err && (err.code || err.name)) || typeof err})`);
+    return 1;
+  }
+  block(written);
+  if (written === null) {
+    warn(`${NAME}: the stamp was written to ${STAMP_PATH} but could not be read back`);
     return 1;
   }
   warn(`scored ${total} of ${total} items; stamp written to ${STAMP_PATH}`);
