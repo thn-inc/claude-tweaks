@@ -1,14 +1,64 @@
 {
   "note": "Scored on the replay set, not judged acceptable: a ritual gate, not a regression check. Rewrite it only by running node tools/engine-replay-score.js <replay set>.",
-  "hash": "f7c1ee6289580963f35ef36bd660e6f071cbc620530839f18d045d5f83b92d0b",
-  "scored": [
-    "docs/workers/hooks.md",
-    "docs/workers/skill-text.md",
-    "plugin/engine/briefs/implement.md",
-    "plugin/engine/briefs/needs.md",
-    "plugin/engine/briefs/review.md",
-    "plugin/engine/process.json"
-  ],
-  "items": 17,
-  "date": "2026-12-13"
+  "v": 2,
+  "routes": {
+    "small": {
+      "hash": "00e8e8ad8be15b0e8072299838dea75b9006d7f8e7712d93af332d9547df841d",
+      "scored": [
+        "docs/workers/hooks.md",
+        "docs/workers/skill-text.md",
+        "plugin/engine/briefs/implement.md",
+        "plugin/engine/briefs/needs.md",
+        "plugin/engine/briefs/review.md",
+        "plugin/engine/process.json"
+      ],
+      "files": {
+        "docs/workers/hooks.md": "a98c72e0f3686599315cf1e45d86c902c11b919d25d1440c19ef09988a50850d",
+        "docs/workers/skill-text.md": "a38f6af412781e03e4a95cfb3c1a3501ce809b7df33f0fc7392e5528bf8d95fc",
+        "plugin/engine/briefs/implement.md": "bba0c3df86bfc0ad34240f06c046b3d735b2b9ca40d7df6f225386ee3d2fe331",
+        "plugin/engine/briefs/needs.md": "7d6bff9f13b7802808a517b953188083795fb4398d86e26c9f41af88c7d94303",
+        "plugin/engine/briefs/review.md": "a7987ac9e0ae4ffe32b0a8207a7f6ada1f20700f44d9cf0d2922f04076a655ca",
+        "process.json#small": "9cb1ad76e62f0f6a3659f55e6b1587fbd59ed84fa4db267b430cd5224983bf7c"
+      },
+      "runs": [
+        {
+          "date": "2026-12-13",
+          "items": "small",
+          "of": 17,
+          "passes": 0,
+          "points": 0.5,
+          "median": 0.03,
+          "merged": 0,
+          "ceilings": 0,
+          "cache": 88,
+          "pass": []
+        }
+      ]
+    }
+  },
+  "history": {
+    "small": [
+      {
+        "hash": "f7c1ee6289580963f35ef36bd660e6f071cbc620530839f18d045d5f83b92d0b",
+        "scored": [
+          "docs/workers/hooks.md",
+          "docs/workers/skill-text.md",
+          "plugin/engine/briefs/implement.md",
+          "plugin/engine/briefs/needs.md",
+          "plugin/engine/briefs/review.md",
+          "plugin/engine/process.json"
+        ],
+        "legacy": true,
+        "runs": [
+          {
+            "date": "2026-12-13",
+            "items": "small",
+            "of": 17,
+            "passes": null,
+            "points": null
+          }
+        ]
+      }
+    ]
+  }
 }
