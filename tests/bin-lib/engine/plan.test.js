@@ -134,3 +134,88 @@ test('readPlan is null when absent, refuses an invalid file, and round-trips a v
   plan.writePlan(dir, aPlan(2));
   assert.deepStrictEqual(plan.readPlan(dir, opts), aPlan(2));
 });
+
+// --- runPlan and planEnd: the planner's read-only launch -----------------------------------------------------------
+const checkpointLib = require(path.join(LIB, 'checkpoint'));
+const tries = require(path.join(LIB, 'tries'));
+const shapes = require(path.join(LIB, 'shapes'));
+const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
+
+function world(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-plan-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const itemDir = path.join(root, 'items', 'widgets-7');
+  fs.mkdirSync(path.join(itemDir, 'work'), { recursive: true });
+  checkpointLib.writeCheckpoint(itemDir, { ...EXAMPLE, item: 'acme/widgets#7', startCard: null, starts: 0 });
+  const launches = [];
+  const launcher = (stream, outcome = 'ended') => async (opts) => {
+    launches.push({ opts, startsOnDisk: checkpointLib.readCheckpoint(itemDir).starts });
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, stream.map((o) => `${JSON.stringify(o)}\n`).join(''));
+    return { outcome, reason: null, detail: null, block: null, tallyFile: null, outputFile };
+  };
+  const ctx = (extra = {}) => ({
+    proc, itemDir, workDir: path.join(itemDir, 'work'), settingsDir: path.join(root, 's'), number: 7, title: 'Do a thing',
+    account: 'primary', model: 'sonnet', exec: null, github: null, now: () => 1, ...extra,
+  });
+  return { itemDir, launches, launcher, ctx };
+}
+const result = (text) => [{ type: 'assistant', message: {} }, { type: 'result', subtype: 'success', is_error: false, result: text }];
+const DONE_WHEN = [{ n: 1, text: 'one' }];
+
+test('AC4: the planner is launched read-only, with no test command, starts on disk before the launch, named plan-7-1', async (t) => {
+  const w = world(t);
+  await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result('x')) }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  const { opts, startsOnDisk } = w.launches[0];
+  assert.deepStrictEqual(opts.step.tools, ['Read', 'Grep', 'Glob']);
+  assert.strictEqual(opts.testCommand, null);
+  assert.strictEqual(opts.input, 'IN');
+  assert.strictEqual(opts.name, 'plan-7-1');
+  assert.strictEqual(startsOnDisk, 1);
+  assert.strictEqual(checkpointLib.readCheckpoint(w.itemDir).starts, 1);
+});
+
+test('runPlan: no checkpoint is a setup fault; a launcher that throws is one too', async (t) => {
+  const w = world(t);
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-plan-bare-'));
+  t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
+  const none = await plan.runPlan({ ctx: w.ctx({ itemDir: bare }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(none.setupFault, true);
+  const w2 = world(t);
+  const threw = await plan.runPlan({ ctx: w2.ctx({ launchWorker: async () => { throw new Error('boom\nmore'); } }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.deepStrictEqual(threw, { setupFault: true, detail: 'boom' });
+});
+
+test('planEnd: a valid reply passes with the plan, a bad one is an invalid card, a ceiling is final', async (t) => {
+  const w = world(t);
+  const ok = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result(JSON.stringify(aPlan(1)))) }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(ok.reply.ok, true);
+  assert.deepStrictEqual(plan.planEnd(ok), { passed: true, plan: aPlan(1) });
+  const bad = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result('not json')) }), try: 2, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(bad.reply.ok, false);
+  const end = plan.planEnd(bad);
+  assert.strictEqual(end.entry.card, 'invalid');
+  assert.strictEqual(tries.familyOf(end.entry), 'no-valid-card');
+  const ceiling = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher([], 'ceiling') }), try: 3, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(ceiling.reply, null);
+  assert.deepStrictEqual(plan.planEnd(ceiling), { ceiling: true });
+});
+
+test('planEnd: a dead process is card none, silence is silence, a fault or a stop is early', () => {
+  const dead = plan.planEnd({ outcome: 'died', reason: 'exit', reply: null });
+  assert.deepStrictEqual(dead, { entry: { outcome: 'died', reason: 'exit', card: 'none' } });
+  assert.strictEqual(tries.familyOf(dead.entry), 'no-valid-card');
+  const silent = plan.planEnd({ outcome: 'interrupted', reason: 'silence', reply: null });
+  assert.strictEqual(tries.familyOf(silent.entry), 'silence');
+  assert.deepStrictEqual(plan.planEnd({ setupFault: true, detail: 'x' }), { early: { fault: 'x' } });
+  assert.deepStrictEqual(plan.planEnd({ outcome: 'interrupted', reason: 'stop', reply: null }), { early: { interrupted: 'stop' } });
+});
+
+test('the shipped brief fills with turns and tasks, holds only those tokens, and fits its pin', () => {
+  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'plan.md'), 'utf8');
+  const { fillBrief } = require(path.join(LIB, 'worker-material'));
+  const filled = fillBrief(brief, { turns: 30, tasks: 8 });
+  assert.ok(filled.includes('30 turns') && filled.includes('at most 8 tasks'));
+  assert.ok(!/[{]turns[}]|[{]tasks[}]/.test(filled));
+  assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken);
+});
