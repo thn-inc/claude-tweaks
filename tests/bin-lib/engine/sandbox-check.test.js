@@ -291,6 +291,18 @@ test('AC11.4: a test stopped by the silence limit (a ceiling) is a failed run: h
   assert.deepEqual(bare.lines().slice(0, 3), [FAILED, NO_EARLIER, UNNAMED]);
 });
 
+test('AC6.1: a silence-stopped run still gets the guard check: the miss line prints and the exit is 1', async () => {
+  const miss = '  tests/sandbox-refused-suites.txt is not in merge-sensitive-paths: a change to it would merge unread';
+  const { deps, lines } = world(
+    { runTestCommand: runner({ result: { outcome: 'interrupted', reason: 'silence', code: null, output: '' } }) },
+    { policy: 'merge-sensitive-paths: .claude-tweaks/policy.yml\n' },
+  );
+  assert.equal(await check(deps), 1);
+  const out = lines();
+  assert.equal(out[0], FAILED);
+  assert.equal(out[out.length - 1], miss);
+});
+
 test('AC18.1: platform linux or win32 exits 2 with the macOS-only line and starts nothing', async () => {
   for (const platform of ['linux', 'win32']) {
     const never = (what) => () => { throw new Error(`${what} was called`); };
