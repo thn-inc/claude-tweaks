@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const gb = require('../../../plugin/bin/lib/engine/give-back');
+const mk = require('../../../plugin/bin/lib/engine/given-back-marker');
 const holds = require('../../../plugin/bin/lib/engine/holds');
 const shapes = require('../../../plugin/bin/lib/engine/shapes');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
@@ -13,7 +14,6 @@ const pulls = require(path.join(LIB, 'engine', 'pulls'));
 const issues = require(path.join(LIB, 'engine', 'issues'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
 const events = require(path.join(LIB, 'engine', 'events'));
-const { endFor } = require(path.join(LIB, 'engine', 'end'));
 const { makeState } = require(path.join(LIB, 'engine', 'item-state'));
 const { readText } = require('../../helpers/read-skill');
 const { world, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
@@ -31,9 +31,9 @@ const PLAN = `The engine gives this item back at Plan: the work needs something 
 <!-- engine-given-back claude-tweaks#5302 network -->`;
 const MARKER = '<!-- engine-given-back claude-tweaks#5302 network -->';
 
-test('GIVE_BACK_NEEDS derives from NEEDS_WORDS', () => {
-  assert.deepStrictEqual([...gb.GIVE_BACK_NEEDS], [...shapes.NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
-  assert.deepStrictEqual(Object.keys(gb.NEED_LABELS), shapes.NEEDS_WORDS.filter((w) => w !== 'other'));
+test('GIVEN_BACK_NEEDS derives from NEEDS_WORDS', () => {
+  assert.deepStrictEqual([...shapes.GIVEN_BACK_NEEDS], [...shapes.NEEDS_WORDS.filter((w) => w !== 'other'), 'large']);
+  assert.deepStrictEqual(Object.keys(mk.NEED_LABELS), shapes.NEEDS_WORDS.filter((w) => w !== 'other'));
 });
 
 test('AC1.1: the Plan form is exactly the drawn comment', () => {
@@ -88,37 +88,37 @@ test('a mention in the words is quieted, a backtick becomes a quote', () => {
 });
 
 test('AC5.1-AC5.3: markerNeed', () => {
-  assert.strictEqual(gb.markerNeed(`  ${MARKER}   `, 'claude-tweaks', 5302), 'network');
-  assert.strictEqual(gb.markerNeed(MARKER, 'claude-tweaks', 5303), null);
-  assert.strictEqual(gb.markerNeed(MARKER, 'other-repo', 5302), null);
-  assert.strictEqual(gb.markerNeed('<!-- engine-given-back claude-tweaks#5302 other -->', 'claude-tweaks', 5302), null);
-  assert.strictEqual(gb.markerNeed('<!-- engine-given-back claude-tweaks#5302 large -->', 'claude-tweaks', 5302), 'large');
+  assert.strictEqual(mk.markerNeed(`  ${MARKER}   `, 'claude-tweaks', 5302), 'network');
+  assert.strictEqual(mk.markerNeed(MARKER, 'claude-tweaks', 5303), null);
+  assert.strictEqual(mk.markerNeed(MARKER, 'other-repo', 5302), null);
+  assert.strictEqual(mk.markerNeed('<!-- engine-given-back claude-tweaks#5302 other -->', 'claude-tweaks', 5302), null);
+  assert.strictEqual(mk.markerNeed('<!-- engine-given-back claude-tweaks#5302 large -->', 'claude-tweaks', 5302), 'large');
 });
 
 test('readGivenBack round-trips the three forms', () => {
-  assert.deepStrictEqual(gb.readGivenBack(PLAN), { station: 'Plan', need: 'network', words: "to add the package 'yaml' (task 2)", points: '0.08' });
+  assert.deepStrictEqual(mk.readGivenBack(PLAN), { station: 'Plan', need: 'network', words: "to add the package 'yaml' (task 2)", points: '0.08' });
   const build = gb.givenBackComment({ ...planArgs, where: 'build', need: 'tool', words: 'the linter', built: 'x' });
-  assert.deepStrictEqual(gb.readGivenBack(build), { station: 'Build', need: 'tool', words: 'the linter', points: '0.08' });
+  assert.deepStrictEqual(mk.readGivenBack(build), { station: 'Build', need: 'tool', words: 'the linter', points: '0.08' });
   const large = gb.givenBackComment({ where: 'build', need: 'large', built: 'y', points: 2.5, repoName: 'r', number: 9, release: '1.0.0' });
-  assert.deepStrictEqual(gb.readGivenBack(large), { station: 'Build', need: 'large', words: null, points: '2.50' });
+  assert.deepStrictEqual(mk.readGivenBack(large), { station: 'Build', need: 'large', words: null, points: '2.50' });
   const lines = PLAN.split('\n');
-  assert.strictEqual(gb.readGivenBack([lines[0], lines[lines.length - 1]].join('\n')), null);
-  assert.strictEqual(gb.readGivenBack(lines.slice(0, -1).join('\n')), null);
-  assert.strictEqual(gb.readGivenBack(PLAN.replace('Spent 0.08 points.', 'Spent lots.')), null);
-  assert.strictEqual(gb.readGivenBack(null), null);
+  assert.strictEqual(mk.readGivenBack([lines[0], lines[lines.length - 1]].join('\n')), null);
+  assert.strictEqual(mk.readGivenBack(lines.slice(0, -1).join('\n')), null);
+  assert.strictEqual(mk.readGivenBack(PLAN.replace('Spent 0.08 points.', 'Spent lots.')), null);
+  assert.strictEqual(mk.readGivenBack(null), null);
 });
 
 test('readGivenBack takes the points from the real Spent line, never from worker words', () => {
   const spoof = 'Spent 0.00 points. done';
   const build = gb.givenBackComment({ ...planArgs, where: 'build', words: spoof, built: 'x' });
-  assert.strictEqual(gb.readGivenBack(build).points, '0.08');
+  assert.strictEqual(mk.readGivenBack(build).points, '0.08');
   const large = gb.givenBackComment({ where: 'build', need: 'large', built: spoof, points: 1.25, repoName: 'r', number: 9, release: '1.0.0' });
-  assert.strictEqual(gb.readGivenBack(large).points, '1.25');
+  assert.strictEqual(mk.readGivenBack(large).points, '1.25');
 });
 
 test('readGivenBack returns the parenthesised no-reading text as the words', () => {
   const c = gb.givenBackComment({ ...planArgs, words: '#123' });
-  assert.strictEqual(gb.readGivenBack(c).words, `(${holds.NO_READING})`);
+  assert.strictEqual(mk.readGivenBack(c).words, `(${holds.NO_READING})`);
 });
 
 // ---- the act (#7017, Task 3) ----
@@ -229,7 +229,7 @@ function killAt(t, k, mode) {
   return { Kill, count: () => n, fired: () => fired };
 }
 
-test('AC3.4 AC9.2: a kill at each write and a rerun through endFor leaves the same end state', (t) => {
+test('AC3.4 AC9.2: a kill at each write and a rerun through resumeGiveBack leaves the same end state', (t) => {
   // count the seam calls of one run
   const probe = world(t);
   seed(probe);
@@ -254,7 +254,7 @@ test('AC3.4 AC9.2: a kill at each write and a rerun through endFor leaves the sa
       assert.ok(killed || k === N, `only the folder's removal swallows a kill (#${k} of ${N})`);
       // a kill before the first move leaves no ending: no run resumes it, the visit's own call is made again; with no folder left nothing resumes
       if (left !== null) {
-        const r = left.ending ? endFor(stateOf(w), 'given-back') : gb.giveBack(stateOf(w), left, ACT);
+        const r = left.ending ? gb.resumeGiveBack(stateOf(w)) : gb.giveBack(stateOf(w), left, ACT);
         assert.strictEqual(r.end, 'given-back', `rerun after ${mode} #${k}`);
       }
       assertEnded(w);
@@ -275,7 +275,7 @@ test('AC3.4: a kill after the branch deletion is not repeated once branchRemoved
   assert.throws(() => gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT), /killed/);
   assert.strictEqual(checkpoint.readCheckpoint(w.itemDir).branchRemoved, true);
   claim.releaseClaim.mock.mockImplementation(realRelease);
-  endFor(stateOf(w), 'given-back');
+  gb.resumeGiveBack(stateOf(w));
   assert.strictEqual(deletes, 1);
   assertEnded(w);
 });
@@ -312,10 +312,6 @@ test('an item with no sent draft gives back with no draftOutcome', (t) => {
   seed(w);
   gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
   assert.ok(w.events().filter((e) => e.kind === 'given-back').every((e) => !('draftOutcome' in e)));
-});
-
-test('GIVE_BACK_NEEDS is the one array shapes holds', () => {
-  assert.strictEqual(gb.GIVE_BACK_NEEDS, shapes.GIVEN_BACK_NEEDS);
 });
 
 test('AC9.1: after the last step the loop resumes nothing: no checkpoint folder, no open wait', (t) => {
@@ -401,7 +397,27 @@ test('a comment that cannot be posted prints why, returns done false and keeps t
   assert.strictEqual(w.writes.filter((x) => x.method === 'DELETE' && /git\/refs/.test(x.path)).length, 0);
   assert.strictEqual(tombstones(w), 0);
   w.commentsDown = false;
-  assert.strictEqual(endFor(stateOf(w), 'given-back').done, undefined);
+  assert.strictEqual(gb.resumeGiveBack(stateOf(w)).done, undefined);
+  assertEnded(w);
+});
+
+test('a comments read that throws is a stay: the ending is kept, and a later run finishes the give-back', (t) => {
+  const w = world(t);
+  seed(w);
+  const realComments = pulls.comments;
+  t.mock.method(pulls, 'comments', () => { throw new Error(`read refused at ${require('node:os').homedir()}/engine/items/widgets-7`); });
+  const r = gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), ACT);
+  assert.strictEqual(r.done, false);
+  assert.strictEqual(r.end, 'given-back');
+  assert.ok(w.lines.some((l) => l.includes('could not be posted') && l.includes('the comments could not be read')), w.lines.join(' | '));
+  assert.ok(!w.lines.some((l) => l.includes(require('node:os').homedir())), 'the detail is path-scrubbed');
+  const left = checkpoint.readCheckpoint(w.itemDir);
+  assert.strictEqual(left.ending.reason, 'given-back');
+  assert.strictEqual(left.ending.commented, false);
+  assert.strictEqual(given(w).length, 0);
+  assert.strictEqual(tombstones(w), 0);
+  pulls.comments.mock.mockImplementation(realComments);
+  assert.strictEqual(gb.resumeGiveBack(stateOf(w)).end, 'given-back');
   assertEnded(w);
 });
 

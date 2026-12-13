@@ -44,7 +44,6 @@ const standInModule = require('./stand-in');
 const settingsModule = require('./settings');
 const { WORDS, NOTE_MAX, REPLY, takesLine, whoseWord, readComment, answerBatch, engineOf, replier, decidedEvent, pickupOf, behindOf, interruptedCarry, otherReplies, refusalKey, parseAnswer, answerHead } = require('./answers');
 const { buildGrantOf, stopped, interruptedEnd, mv, put, endWaits, SetupFault, cutAtLine, HELD_EVENT_MAX } = require('./item-state');
-const { redactOrWithhold } = require('../walkthrough/redact');
 const { LABELS } = require('../issues/record-vocabulary');
 const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep, redRevertMerged } = require('./take-out');
 
@@ -176,7 +175,7 @@ function markOfFailClosed(inputs) {
 // A model's text as the question shows it, or null when nothing of it is left to read.
 function modelLine(s, text) {
   if (typeof text !== 'string') return null;
-  const words = holds.modelWords(redactOrWithhold(s.scrub(text)).text);
+  const words = holds.publicWords(s.scrub, text);
   return words === null ? null : files.collapse(words, 200);
 }
 
