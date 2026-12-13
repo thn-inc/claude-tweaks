@@ -386,7 +386,14 @@ test('lookRepo lists every open issue, unfiltered and uncapped, and closes each 
   const dir = tmpDir(t);
   const commentReads = [];
   const api = w.github.api;
-  w.github.api = (args, call) => { if (call === 'read the comments of an issue') commentReads.push(Number(/issues\/(\d+)/.exec(args.join(' '))[1])); return api(args, call); };
+  w.github.api = (args, call) => {
+    if (call === 'read the comments of an issue') {
+      const m = /issues\/(\d+)/.exec(args.join(' '));
+      assert.ok(m, `a comment read names an issue: ${args.join(' ')}`);
+      commentReads.push(Number(m[1]));
+    }
+    return api(args, call);
+  };
   const r = orderClose.lookRepo({ github: w.github, slug: SLUG, dir, now: () => new Date(w.clock), say: (l) => w.lines.push(l) });
   assert.deepEqual(r, { looked: 2 });
   assert.equal(w.issues[7000].state, 'CLOSED');
