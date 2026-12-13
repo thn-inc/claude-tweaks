@@ -104,6 +104,15 @@ function rowFiles(root, row) {
   return out;
 }
 
+// Every file some route's stamp scores: plugin/engine/process.json and each row's files. build-set.js leaves out a replay
+// item whose merged change touches one (its scored path row).
+function scoredFiles(root, { rows = ROUTE_ROWS } = {}) {
+  const out = new Set();
+  if (fs.existsSync(path.join(root, PROCESS_PATH))) out.add(PROCESS_PATH);
+  for (const row of Object.values(rows)) for (const name of rowFiles(root, row)) out.add(name);
+  return [...out].sort();
+}
+
 // route -> { hash, scored, files }: files keys are process.json#{route} and each existing row file's repository path.
 function routeState(root, route, { rows = ROUTE_ROWS } = {}) {
   const row = own(rows, route);
@@ -346,6 +355,6 @@ function checkStamp(root, { rows = ROUTE_ROWS } = {}) {
 }
 
 module.exports = {
-  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, routeState, stampHash, checkStamp,
+  STAMP_PATH, BAR_PATH, ROUTE_ROWS, processPart, routeState, scoredFiles, stampHash, checkStamp,
   readStampFile, writeStampFile, recordRun, attemptRefusal, runOf, cacheShare,
 };
