@@ -141,6 +141,10 @@ Everything a worker launch computes that can throw, such as the launch env from 
 
 #7019's `askedEdits` records the edits an accept carries out, and `[]` means "none left". Its review found two places where a failed read of the item's folder (`admit.json`, the card) was turned into `[]` and recorded: the acceptance question's gather, and the stand-in's own re-read in `answerForMaintainer` (`plugin/bin/lib/engine/accept.js`). Both made the accept drop the maintainer's edit with no trace, because nothing downstream can tell "none" from "could not read". The fix (4f2bd3b4ce) raises a `SetupFault` at the step instead and leaves the key unwritten, so the next pass reads again, and a decision already recorded is never decided again. For any key where empty is itself an answer, a read that throws faults the step; it never writes the empty value. The resumed pass is the case to test: the stand-in's re-read had no earlier successful read behind it after a kill between the `standIn` put and the `askedEdits` put. Pin it with a checkpoint that holds the decision but not the key, and a read that throws.
 
+### A new phase reaches every table keyed by phase
+
+`checkpoint.phaseOf` names the step a checkpoint is at, and several tables are keyed by that name: `checkpoint.READ_PHASES` (the steps that start no worker and no test command, where a turn's answer read goes on), `STATION` in `plugin/bin/lib/engine/answer-read.js` (the station a held turn's line names), `NEXT_STEP` in `plugin/bin/lib/engine/status.js` (the next step `engine status` prints), and the `WORKER` list in `tests/bin-lib/engine/read-phases.test.js`. #7021 added `plan` and `plan-check`; `NEXT_STEP` and the test's list followed in the diff, but `STATION` sat outside it, and only the review's gap-sweep found that a Plan hold would print "waits for Review". When `phaseOf` gains a value, grep `plugin/bin/lib/engine/` and `tests/bin-lib/engine/` for every table keyed by phase, and add the new phase to each or say in a comment why it is left out.
+
 ## Anti-Patterns
 
 | Pattern | Why It Fails in This Project |
