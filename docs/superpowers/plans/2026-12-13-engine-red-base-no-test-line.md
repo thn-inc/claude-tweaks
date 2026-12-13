@@ -27,7 +27,7 @@ Waived AC3.1: proven by Task 2 Step 5's undo-and-rerun of each fix, with its red
 
 1. A saved `failure: 'install'` entry with `tests: []` must not gain `NO_TEST_LINE`: the event would then carry `failingTests: 1` on an install failure, which shapes.js rejects. Pinned in Task 1.
 2. A saved `failure: 'tests'` entry whose `tests` field is missing or not an array (a hand-edited file) must read as `[NO_TEST_LINE]`, not crash `failingCount`. Pinned in Task 1.
-3. Once the item path has saved `[NO_TEST_LINE]`, a later `enterFailing` for another item at the same base with the same empty output must read as the same verdict (`sameVerdict`), so it starts no second judgment or second wait. Pinned in Task 2.
+3. Once the item path has saved `[NO_TEST_LINE]`, the next loop cycle's `retryFailing` re-runs the base through `runBaseAt`, which also yields `[NO_TEST_LINE]` for the same empty output. That must read as the same verdict, returning `'same'`, so no second judgment and no new waiting event start. Pinned in Task 2, by the retry half of its test.
 4. `syncWaits` runs at every `engine run` start (`loop.js:626`, unguarded). After the fix, a second call writes nothing new: it returns `[]` and appends no event. Pinned in Tasks 1 and 2.
 5. `load()` is read-only for a blocked file (unparseable, wrong version): the normalization must run only on a state that loaded, never on `emptyState()`, and must never trigger a write by itself. Covered by the existing test "syncWaits changes nothing while bases.json may not be read" (`base-state.test.js`), which must stay green.
 
@@ -126,12 +126,16 @@ test('AC1.1 AC1.2: a red base whose output names no failing test enters the fail
   assert.deepStrictEqual(shapes.validateEvent(waits[0]).errors || [], []);
   // the engine's start: syncWaits (loop.js:626) neither throws nor writes again
   assert.deepStrictEqual(baseState.syncWaits({ dir: w.dir, now: new Date(w.now), account: 'engine-bot' }), []);
-  // Review Focus 3: the same empty output is the same verdict, so the saved state is not judged again
-  assert.strictEqual(baseState.verdictKey('tests', saved.tests), baseState.verdictKey('tests', baseState.namedTests([])));
+  // AC1.2 and Review Focus 3: the next cycle re-runs the base, gets the same empty output, and reads it as the same verdict
+  const waitsBefore = waitingEvents(w).length;
+  w.tick(baseState.BASE_RETRY_MS);
+  w.baseQueue.push(failedOut('Error: Cannot find module ./setup\\n'));
+  assert.strictEqual(await baseState.retryFailing(ctx, { repo: SLUG, card }), 'same');
+  assert.strictEqual(waitingEvents(w).length, waitsBefore);
 });
 ```
 
-The on-disk read is what makes this test fail without Task 2. With Task 1 alone, `load()` already repairs what readers see, but the saved file still holds `[]`.
+`ctx` and `card` for `retryFailing` take the fields `testPhase` builds for its own `ctx` (`run-item.js`, just above the `enterFailing` call: `dir, github, exec, proc, signal, now, scrub, account, runTestCommand, runInstallCommand, openPackages`), taken from the world `w` the way `engine-world.js`'s own run deps are (its lines ~600-645). `card` is the project card the world serves (`cardText()` parsed the way `run-item` admits it). If a field cannot be built from `w`, report it; do not add a fake. The on-disk read is what makes this test fail without Task 2. With Task 1 alone, `load()` already repairs what readers see, but the saved file still holds `[]`.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
