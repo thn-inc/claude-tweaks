@@ -48,6 +48,7 @@ files:
 - **Should understand:**
   - Another set of failing tests gives one comment (`The base {sha7} fails other tests now: …`); a verdict that changes with the same set gives one comment (`The engine now reads this as: …`); the same set again gives nothing.
   - A fix that merged and closed the issue while the same tests still fail reopens it, comments the new output and takes `ready` off, so it is yours again. A hand-closed issue gets one comment and stays closed.
+  - A closed issue is reopened only for the set of tests it was filed for: when the base now fails another set, the engine files a new issue instead. An issue deleted (or moved away) while the base still fails is filed again, after one printed line (`the failing-base issue #N cannot be read (HTTP 410); the engine no longer follows it`).
   - While a session holds a claim on the issue, the engine only comments; it does not close, reopen or relabel it.
 - **Red flags:**
   - A second issue for the same repository and set of tests (after a crash, too).
