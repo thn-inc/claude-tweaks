@@ -8,17 +8,16 @@
 // base-state is required where it is used, not at the top: base-state will call into this module.
 
 const crypto = require('node:crypto');
-const { markerLine } = require('./base-failed-marker');
+const os = require('node:os');
+const { markerLine, parseBaseFailedMarker } = require('./base-failed-marker');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
 const { GithubError, IN_PROGRESS_LABEL, readClaim } = require('./claim');
 const pulls = require('./pulls');
 const period = require('./period');
-const os = require('node:os');
 const { collapse } = require('./files');
 const lock = require('./lock');
 const { LABELS } = require('../issues/record-vocabulary');
-const { parseBaseFailedMarker } = require('./base-failed-marker');
 
 const baseState = () => require('./base-state');
 
