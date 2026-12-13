@@ -87,6 +87,7 @@ test('AC2.1/AC2.2/AC2.3: the comment\'s first three lines and marker', async (t)
   assert.ok(lines[1].startsWith("  Needs, in the builder's words and not checked: "), lines[1]);
   assert.ok(lines[2].includes("Built, in the builder's words: a change. Changed: src/a.js (1 line)."), lines[2]);
   assert.ok(!lines[2].includes('Nothing was built.'), lines[2]);
+  assert.strictEqual(lines[lines.length - 2], '  it back again, for the price of another build.', 'a small item has no plan to pay for again');
   assert.strictEqual(lines[lines.length - 1], MARKER('network'));
 });
 

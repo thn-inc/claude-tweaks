@@ -2,10 +2,11 @@
 // The give-back act's comment (#7017): the three forms the engine posts when it gives an item back to the session lane,
 // the marker line that ends each, and the reader of both.
 //
-//   givenBackComment({ where, need, words, built, points, repoName, number, release, scrub })
-//                                                the comment: where 'plan' | 'build'; need 'large' is the proved-large form
+//   givenBackComment({ where, need, words, built, points, route, repoName, number, release, scrub })
+//                                                the comment: where 'plan' | 'build'; need 'large' is the proved-large form;
+//                                                a Build give-back of a `small` route item (no plan) closes on the price of another build
 //                                                (the marker line, its reader and the needs' labels are given-back-marker.js's)
-//   giveBack(s, cp, { where, need, words, spent, built })   the act: one `given-back` move, the comment, the pull request closed, the
+//   giveBack(s, cp, { where, need, words, spent, built, route })   the act: one `given-back` move, the comment, the pull request closed, the
 //                                                branch deleted, the claim released, the folder removed -> { end: 'given-back', need, text }
 //   removeBranch(s, cp)                          the branch deleted once, recorded as `branchRemoved` -> { ok: true, cp } | { ok: false, detail }
 //   resumeGiveBack(s)                            the rerun run-item.js makes (not end.js's endFor) for a checkpoint whose ending is 'given-back'
@@ -39,7 +40,7 @@ function wordsOf(scrub, text) {
   return words === null ? null : holds.quiet(files.collapse(words, 200));
 }
 
-function givenBackComment({ where, need, words, built, points, repoName, number, release, scrub = (t) => t }) {
+function givenBackComment({ where, need, words, built, points, route, repoName, number, release, scrub = (t) => t }) {
   if (!GIVEN_BACK_NEEDS.includes(need)) throw new Error(`not a give-back need: ${need}`);
   const large = need === 'large';
   if (!large && where !== 'plan' && where !== 'build') throw new Error(`not a station to give back at: ${where}`);
@@ -47,9 +48,10 @@ function givenBackComment({ where, need, words, built, points, repoName, number,
   const spent = points.toFixed(2);
   const nothingBuilt = built === null || built === undefined;
   const builtLine = nothingBuilt ? 'Nothing was built.' : `Built, in the builder's words: ${shown(built)}.`;
-  const lastSentence = where === 'plan' && !large
-    ? 'Otherwise the planner gives\n  it back again, for the price of another plan.'
-    : 'Otherwise a builder gives\n  it back again, for the price of another plan and build.';
+  // a small item has no plan, so its builder's give-back costs another build only; an ending without a route keeps the planned form
+  let lastSentence = 'Otherwise a builder gives\n  it back again, for the price of another plan and build.';
+  if (where === 'plan' && !large) lastSentence = 'Otherwise the planner gives\n  it back again, for the price of another plan.';
+  else if (!large && route === 'small') lastSentence = 'Otherwise a builder gives\n  it back again, for the price of another build.';
   let head;
   if (large) {
     head = [
@@ -95,7 +97,7 @@ function postOnce(s, ending) {
   }
   if (posted) return { ok: true };
   return pulls.postComment(s.github, s.slug, s.number, givenBackComment({
-    where: ending.where, need: ending.need, words: ending.words, built: ending.built, points: ending.points,
+    where: ending.where, need: ending.need, words: ending.words, built: ending.built, points: ending.points, route: ending.route,
     repoName, number: s.number, release: files.engineVersion(), scrub: s.scrub,
   }));
 }
@@ -107,7 +109,7 @@ function removeBranch(s, cp) {
   return { ok: true, cp: checkpoint.writeCheckpoint(s.itemDir, { ...cp, branchRemoved: true }, s.ctx.now) };
 }
 
-function giveBack(s, cp, { where, need, words, spent, built }) {
+function giveBack(s, cp, { where, need, words, spent, built, route }) {
   const now = s.ctx.now;
   if (cp.ending && cp.ending.reason !== 'given-back') throw new Error(`an item ending as ${cp.ending.reason} is not given back`);
   // an ending already begun is finished whatever the setting line says now: resumeGiveBack finishes a half-ended item after the line was turned off
@@ -118,7 +120,7 @@ function giveBack(s, cp, { where, need, words, spent, built }) {
       dir: s.dir, itemDir: s.itemDir, checkpoint: cp, now, account: s.account,
       patch: {
         ...owed.patch,
-        ending: { reason: 'given-back', commented: false, where, need, words: words === undefined ? null : words, built: built === undefined ? null : built, points: spent },
+        ending: { reason: 'given-back', commented: false, where, need, words: words === undefined ? null : words, built: built === undefined ? null : built, points: spent, ...(typeof route === 'string' ? { route } : {}) },
         ...(cp.question ? { question: null } : {}), ...(cp.held ? { held: null } : {}), worker: null, engine: null,
       },
       event: { kind: 'given-back', repo: s.slug, item: s.number, where, need, points: spent, ...owed.event },
@@ -162,7 +164,7 @@ function resumeGiveBack(s) {
   const cp = checkpoint.readCheckpoint(s.itemDir);
   if (!cp || !cp.ending || cp.ending.reason !== 'given-back') throw new Error('no given-back ending to resume');
   const e = cp.ending;
-  return giveBack(s, cp, { where: e.where, need: e.need, words: e.words, built: e.built, spent: e.points });
+  return giveBack(s, cp, { where: e.where, need: e.need, words: e.words, built: e.built, spent: e.points, route: e.route });
 }
 
 // The engine's whole spend on the item (#7018): what the report's guard counts for an item given back.

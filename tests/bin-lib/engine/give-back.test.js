@@ -64,6 +64,18 @@ test('the Build form with a need', () => {
   assert.ok(gb.givenBackComment({ ...planArgs, where: 'build' }).split('\n')[2].includes('Nothing was built.'));
 });
 
+test('the Build form closes on the price of another build for a small item, of another plan and build for a planned one', () => {
+  const small = gb.givenBackComment({ ...planArgs, where: 'build', built: 'the helper', route: 'small' });
+  assert.ok(small.includes('claims the item, and only if you have edited the issue so that the need is gone. Otherwise a builder gives\n  it back again, for the price of another build.\n'), small);
+  const medium = gb.givenBackComment({ ...planArgs, where: 'build', built: 'the helper', route: 'medium' });
+  assert.ok(medium.includes('Otherwise a builder gives\n  it back again, for the price of another plan and build.\n'), medium);
+  // the lines between the first three and the closing sentence are the Plan form's
+  const plan = PLAN.split('\n');
+  assert.deepStrictEqual(small.split('\n').slice(3, -3), plan.slice(3, -3));
+  assert.ok(gb.givenBackComment({ ...planArgs, where: 'build', route: 'medium' }).includes('for the price of another plan and build.'));
+  assert.ok(gb.givenBackComment({ ...planArgs, where: 'build' }).includes('for the price of another plan and build.'), 'an ending written before the route was kept');
+});
+
 test('an unknown need or station throws', () => {
   assert.throws(() => gb.givenBackComment({ ...planArgs, need: 'other' }));
   assert.throws(() => gb.givenBackComment({ ...planArgs, where: 'merge' }));
@@ -399,6 +411,19 @@ test('a comment that cannot be posted prints why, returns done false and keeps t
   w.commentsDown = false;
   assert.strictEqual(gb.resumeGiveBack(stateOf(w)).done, undefined);
   assertEnded(w);
+});
+
+test('the route is kept on the ending, so a resumed give-back of a small item posts the same closing sentence', (t) => {
+  const w = world(t);
+  seed(w);
+  w.commentsDown = true;
+  gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), { ...ACT, route: 'small' });
+  const left = checkpoint.readCheckpoint(w.itemDir);
+  assert.strictEqual(left.ending.route, 'small');
+  w.commentsDown = false;
+  gb.resumeGiveBack(stateOf(w));
+  assert.strictEqual(given(w).length, 1);
+  assert.ok(given(w)[0].body.includes('it back again, for the price of another build.\n'), given(w)[0].body);
 });
 
 test('a comments read that throws is a stay: the ending is kept, and a later run finishes the give-back', (t) => {
