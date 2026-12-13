@@ -314,7 +314,10 @@ function failingTestsByFile(text, family, { cwd = process.cwd(), located = false
   }
   if (family === 'tap') {
     for (const block of tapBlocks(lines)) {
-      const [, name, directive] = block.line.replace(/\r$/, '').match(TAP_NAME_RE);
+      // A name holding U+2028/U+2029 does not match (. stops there): skipped, as failingTestDetails skips it.
+      const parsed = block.line.replace(/\r$/, '').match(TAP_NAME_RE);
+      if (!parsed) continue;
+      const [, name, directive] = parsed;
       if (directive) continue;
       if (ownOnly && block.keys.some((l) => l.replace(/\r$/, '').trim() === "failureType: 'subtestsFailed'")) continue;
       const locLine = block.frames.map((l) => l.match(TAP_LOCATION_RE)).find(Boolean);

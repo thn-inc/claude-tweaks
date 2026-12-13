@@ -1316,6 +1316,22 @@ test('failingTestDetails: a TAP name ending in \\r keeps it as its last byte, an
   assert.deepStrictEqual(failingTestDetails(detailsTap(sep), 'tap', { cwd: DETAILS_CWD }), []);
 });
 
+test('failingTestsByFile: a normal TAP log names every failing point per file; ownOnly leaves out the subtestsFailed parent', () => {
+  const log = detailsTap(TAP_LIVE_PID, TAP_INNER, TAP_OUTER);
+  assert.deepStrictEqual([...failingTestsByFile(log, 'tap', { cwd: DETAILS_CWD })],
+    [['tests/zz.test.js', ['a live pid reads as live', 'inner fails', 'outer']]]);
+  assert.deepStrictEqual([...failingTestsByFile(log, 'tap', { cwd: DETAILS_CWD, ownOnly: true })],
+    [['tests/zz.test.js', ['a live pid reads as live', 'inner fails']]]);
+});
+
+test('failingTestsByFile: a TAP name holding U+2028 or U+2029 is skipped, never a throw', () => {
+  for (const ch of ['\u2028', '\u2029']) {
+    const sep = detailsTapPoint(2, `sep${ch}name`, 'testCodeFailure', ["  error: 'boom'"]);
+    assert.deepStrictEqual([...failingTestsByFile(detailsTap(TAP_LIVE_PID, sep), 'tap', { cwd: DETAILS_CWD })],
+      [['tests/zz.test.js', ['a live pid reads as live']]]);
+  }
+});
+
 test('failingTestDetails: a thrown lower-case string keeps its prefix, an Error class loses it', () => {
   const lower = [
     `test at ${DETAILS_FILE}:2:1`, '✖ thrown string (0.1ms)', '  timeout: waited', `      at x (${DETAILS_FILE}:2:1)`, '',
