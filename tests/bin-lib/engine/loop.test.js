@@ -468,6 +468,11 @@ const MET_STAMPS = readStamps(JSON.stringify({ v: 2, routes: {
 } }));
 const BAR = { v: 1, medium: { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 } };
 const metRelease = () => ({ ...loadRelease(), stamps: MET_STAMPS, bar: BAR });
+// a medium stamp that does not meet the bar: two medium runs of 5 and 6 against the same small run, the bar 9 of 12
+const UNMET_STAMPS = readStamps(JSON.stringify({ v: 2, routes: {
+  small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] },
+  medium: { hash: 'h', scored: [], files: {}, against: { route: 'small', hash: 'h', passes: 2 }, runs: [5, 6].map((p) => ({ date: '2026-12-12', items: 'medium', of: 12, passes: p, points: 1 })) },
+} }));
 const SCREENED_CARD = CARD.replace('screens: []', 'screens:\n  - src/ui/**');
 const metWho = () => ({ ...WHO(), release: metRelease() });
 const sizeReads = (w) => w.f.calls.filter((c) => c[0] === 'fileSizeAtMain');
@@ -499,7 +504,7 @@ test('#7015 AC10.2: with the line absent the same repository lists exactly today
 
 test('#7015: with the line on and no met medium stamp, a size:medium single is no candidate and a size:low one is listed as before', (t) => {
   const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)] });
-  assert.deepStrictEqual(w.list().items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(w.list({ doorWho: () => ({ ...WHO(), release: { ...metRelease(), stamps: UNMET_STAMPS } }) }).items.map((i) => i.number), [1]);
 });
 
 test('#7015: a held size:medium single whose set-aside an admin put on is in facts.setAside with taken, read with no door', (t) => {
@@ -582,7 +587,7 @@ test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'
   const release = metRelease();
   const listed = w.list({ doorWho: metWho }).items.map((i) => i.number);
   const given = issues.filter((i) => {
-    try { return door.verdict(door.readDoorFacts({ github: w.f.github, slug: w.A, number: i.number, permissions: new Map(), host: 'machine-a', machine: 'machine-id-a', now: WHO().now, process: release.process, release, policy: door.readSetting(w.f.github, w.A).flat, memo: new Map() }), release).verdict === 'engine'; } catch (err) { return false; }
+    return door.verdict(door.readDoorFacts({ github: w.f.github, slug: w.A, number: i.number, permissions: new Map(), host: 'machine-a', machine: 'machine-id-a', now: WHO().now, process: release.process, release, policy: door.readSetting(w.f.github, w.A).flat, memo: new Map() }), release).verdict === 'engine';
   }).map((i) => i.number);
   assert.ok(given.length >= 3, `the door gives the engine some of these (${given})`);
   for (const n of given) assert.ok(listed.includes(n), `#${n} is given to the engine and listed`);
