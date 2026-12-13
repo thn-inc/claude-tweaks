@@ -85,8 +85,9 @@ const WHY = Object.freeze({
   'grant-removed': 'its `auto:build` grant was removed',
   stop: 'it was answered with `stop`, so `ready` is removed and it returns to Shape',
   'take-out': 'it was taken out at Accept',
-  'set-aside': 'it was set aside by you, so it keeps `ready`',
 });
+// the clause a set-aside stop prints (its event reason is 'stop'); not in WHY, so endFor refuses 'set-aside' as a reason
+const SET_ASIDE_WHY = 'it was set aside by you, so it keeps `ready`';
 const SET_ASIDE_REPLY = 'Carried out: set aside by you. The item keeps `ready`.';
 const AGAIN = 'If it is admitted again, it starts on a fresh branch from main.';
 
@@ -227,7 +228,7 @@ function endWaits({ dir, slug, number, now, account }) {
 function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, scrub = (t) => t, sayScrub = (t) => t, exec }) {
   let cp = checkpoint.readCheckpoint(itemDir);
   const aside = setAsideEnd(cp);
-  const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(aside ? WHY['set-aside'] : why);
+  const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(aside ? SET_ASIDE_WHY : why);
   const retry = Boolean(cp && cp.ending);
   if (cp && (!cp.ending || cp.ending.eventDue === true)) {
     const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
@@ -371,4 +372,4 @@ const endFor = (s, reason) => {
   });
 };
 
-module.exports = { WHY, SET_ASIDE_REPLY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
+module.exports = { WHY, SET_ASIDE_WHY, SET_ASIDE_REPLY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
