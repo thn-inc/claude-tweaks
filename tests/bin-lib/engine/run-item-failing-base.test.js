@@ -218,7 +218,7 @@ test('AC2.1: a bases.json holding {failure: tests, tests: []} loads and syncs wi
   assert.deepStrictEqual(shapes.validateEvent(waits[0]).errors || [], []);
 });
 
-test('a saved tests failure whose tests field is missing reads as one NO_TEST_LINE; an install failure keeps tests []', (t) => {
+test('a saved tests failure whose tests field is missing or not an array reads as one NO_TEST_LINE; an install failure keeps tests []', (t) => {
   const w = world(t);
   baseState.recordFailing(w.dir, SLUG, { base: 'a'.repeat(40), failure: 'tests', changed: 'cannot-tell', lastPassed: null });
   baseState.recordFailing(w.dir, 'acme/other', { base: 'b'.repeat(40), failure: 'install', tests: [], changed: 'cannot-tell', lastPassed: null });
@@ -231,6 +231,9 @@ test('a saved tests failure whose tests field is missing reads as one NO_TEST_LI
   // a later update writes load()'s repair back: the file on disk holds the one NO_TEST_LINE
   baseState.recordPass(w.dir, SLUG, { base: 'c'.repeat(40), endedAt: w.now, command: 'npm test', install: null, machine: null });
   assert.deepStrictEqual(JSON.parse(readText(path.join(w.dir, 'bases.json'))).repos[SLUG].failing.tests, [baseState.NO_TEST_LINE]);
+  // a hand-edited file whose tests is not an array reads the same way
+  baseState.recordFailing(w.dir, 'acme/third', { base: 'd'.repeat(40), failure: 'tests', tests: 'not ok 1 - x', changed: 'cannot-tell', lastPassed: null });
+  assert.deepStrictEqual(baseState.failingOf(w.dir, 'acme/third').tests, [baseState.NO_TEST_LINE]);
 });
 
 test('AC1.1 AC1.2: a red base whose output names no failing test enters the failing state with one NO_TEST_LINE and a valid waiting event; the engine starts again', async (t) => {
