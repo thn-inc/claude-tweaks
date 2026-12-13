@@ -351,6 +351,6 @@ function assertItemFolder(item, what = 'the call') {
 
 module.exports = {
   itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, phaseOf, READ_PHASES,
-  readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE,
+  readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE, named, readObject, writeObject,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };

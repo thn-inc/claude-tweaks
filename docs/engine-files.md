@@ -45,6 +45,7 @@ The engine, cc-router's agent and the hub run in separate repositories and meet 
 | `handoff-card.txt` | In the item's folder | the engine | the engine |
 | `admit.json` | In the item's folder; what admit read: title, body, key files, the convention documents, the card | the engine | the engine |
 | `material.json` | In the item's folder; the next worker step's material | the engine | the engine |
+| `plan.json` | In the item's folder; the plan the planner wrote, validated and scrubbed | the engine | the engine |
 | `base-test.out` | In the item's folder; the output of the last base run, the test command run on the item's base commit after Test failed | the engine | a person |
 | `work/` | In the item's folder; the working copy. A worker writes its card to `HANDOFF-CARD.txt` at the root of it (the engine copies it to `handoff-card.txt` and never stages it) | the engine, and a worker for the card | the engine |
 | `findings.json` | In the item's folder; the text is the reviewer's, written by the engine; also carries `pass`, the worker whose reply it holds | the engine | the engine (Review, and Merge's fact no serious finding open) |
@@ -274,6 +275,14 @@ The plan station has three steps. `plan.write` is the planner's visit. `plan.che
 The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-back` events. `n` is the task's number in the plan. `of` is the plan's task count when the event was written. Both are positive integers, `n` is at most `of`, and extra keys are ignored.
 
 The `tasks` field is a positive integer on a `finished` event at `plan.write` or `plan.split` only. It is the plan's whole task count after that step. A split's count replaces the one before.
+
+`plan.json` (#7021) holds the plan as `{ v: 1, tasks: [...] }`, written by `plugin/bin/lib/engine/plan.js`. Each task is `{ n, title, files, doneWhen, tests, after, needs }`, with exactly those keys: `n` the task's position from 1, `title` a non-empty string of at most 120 characters, `files` repository-relative paths, `doneWhen` numbers of the item's `## Acceptance Criteria` list items (counted from 1), `tests` strings, `after` earlier task numbers, and `needs` a list of `{ word, words, doneWhen }` (`word` one of the Needs words, `words` at most 300 characters). `files` and `tests` are kept as the planner wrote them; each `title` and need's `words` is path-scrubbed, redacted and cut before the file is written, and a text that cannot be shown reads `a text that cannot be shown`.
+
+```json
+{ "v": 1, "tasks": [ { "n": 1, "title": "Add the parser", "files": ["plugin/bin/lib/x.js"], "doneWhen": [1, 2], "tests": ["tests/x.test.js"], "after": [], "needs": [] } ] }
+```
+
+The checkpoint carries three additive keys for the plan station: `planState` (`written`, `ceiling` or `too-large`), `planInput` (the sha256 of the planner visit's input text, so a resume can tell the visit is the same) and `planSize` (the visit's size part by part: `{ tokens, may, parts: [{ kind, name?, tokens }] }`, so a hold or a give-back can name the large part).
 
 Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`.
 
