@@ -212,7 +212,7 @@ test('AC5.1: the document names every decided shared-file path', () => {
     'baseline.json', '`lock`', 'items/{repository name}-{issue number}/', 'checkpoint.json', 'handoff-card.txt',
     'findings.json', 'workers/', 'pause.json', '`liveness`',
     'github-identity.json', 'github-tokens/{host}/{owner}/{name}.json', 'github-tokens/report.json',
-    'base-tests.json', 'base-test.out', 'settings-taken.json', 'bases.json', 'bases/{owner}-{name}/work/',
+    'base-tests.json', 'base-test.out', 'settings-taken.json', 'edits-left.jsonl', 'bases.json', 'bases/{owner}-{name}/work/',
   ]) {
     assert.ok(paths.includes(p), `the Paths section names ${p}`);
   }
@@ -464,4 +464,17 @@ test('the shapes.js bullet spells the Needs words as NEEDS_WORDS does', () => {
 test("the medium route's events section names the plan station's and build's steps and the two fields", () => {
   const body = section(docText(), "The medium route's events").join('\n');
   for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
+});
+
+test('#7019: the doc names the label edit-left and its door verdict, the decided field editsLeft and the checkpoint key editLeft with its steps', () => {
+  const CP = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'checkpoint'));
+  const text = docText();
+  const kinds = section(text, 'Event kinds').join('\n');
+  for (const s of ['`editsLeft` (#7019)', 'the engine puts its own label `edit-left` on the issue', 'reason `edit-left`, whatever the setting line says']) assert.ok(kinds.includes(s), s);
+  const fields = section(text, 'Required fields').join('\n');
+  assert.ok(fields.includes('`editLeft` is `null` or `{edits, step}` (#7019)'), 'the editLeft sentence');
+  assert.ok(fields.includes('`branchVisit`, `editLeft`, `askedEdits`. `base` is'), 'askedEdits in the additive keys');
+  assert.ok(fields.includes('`askedEdits` is `null` or a list of strings (#7019)'), 'the askedEdits sentence');
+  for (const step of CP.EDIT_LEFT_STEPS) assert.ok(fields.includes('`' + step + '`'), step);
+  assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is the newest'), 'the add-only note (Task 2)');
 });

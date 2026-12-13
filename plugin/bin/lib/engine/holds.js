@@ -115,13 +115,28 @@ const quiet = (text) => String(text).replace(/@(?=[^\s\u200B])/g, '@\u200B');
 // every reference GitHub would link or backlink (#N, GH-N, owner/repo#N, an owner/repo/issues/N path, an issue or pull
 // request URL, a closing keyword) and escapes a comment opener. It makes the text one line. A link or an image written in
 // markdown (`[text](url)`, `![x](url)`) gets a space between its `]` and its `(`, and a `<` becomes `&lt;` (no raw HTML tag), so it renders as plain text. quiet still runs over the whole.
-const modelText = (text) => neutralize(String(text)).replace(/\]\s*\(/g, '] (').replace(/</g, '&lt;');
+// The escapes after neutralize, shared by every model-text path so an escape added here reaches each of them: a markdown link's `](`
+// split, and `<` to `&lt;`.
+const escapeMarkup = (t) => t.replace(/\]\s*\(/g, '] (').replace(/</g, '&lt;');
+// Whether a text has anything left to read: a letter or a digit.
+const readable = (t) => /[\p{L}\p{N}]/u.test(t);
+const modelText = (text) => escapeMarkup(neutralize(String(text)));
 // modelText, or null when nothing of it is left to read (no letter or digit: a text that was only references, `#123?`):
 // a caller chooses its fallback from what neutralize left, not from the raw text.
-const modelWords = (text) => { const t = modelText(text); return /[\p{L}\p{N}]/u.test(t) ? t : null; };
+const modelWords = (text) => { const t = modelText(text); return readable(t) ? t : null; };
+// modelWords, keeping a bare #N: the Left-for-you words (#7019, Planning Decision 1) name the issue an edit is on, and the maintainer needs
+// it. Every other reference, the closing keyword and the mentions are treated as modelWords does.
+const modelWordsKeepingRefs = (text) => { const t = escapeMarkup(neutralize(String(text), { keepBareRefs: true })); return readable(t) ? t : null; };
+// Words cleaned for a GitHub comment, for a terminal (`engine status`): exactly the escapes the engine applies undone, nothing else.
+// It undoes quiet's zero-width space after an @ (the driver's neutralize puts the same one in), escapeMarkup's `<` to `&lt;` (modelText's),
+// and the driver's neutralize comment-opener escape (`<!--` to `<\!--`). The `](` split is not undone, and nothing escapes `&` or `>`,
+// so a literal `&amp;` in the words prints as it is.
+const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&lt;/g, '<').replace(/<\\!--/g, '<!--');
 // A model's text as a public line shows it, through the one chain every such line takes: the path scrub, redactOrWithhold, `between`
 // (a caller's own cut of the redacted text, none by default), then modelWords. null when nothing of it is left to read.
 const publicWords = (scrub, text, between = (t) => t) => modelWords(between(redactOrWithhold(scrub(text)).text));
+// publicWords, keeping a bare #N (modelWordsKeepingRefs): the chain the Left-for-you words take (#7019).
+const publicWordsKeepingRefs = (scrub, text) => modelWordsKeepingRefs(redactOrWithhold(scrub(text)).text);
 
 // The builder's words from a `Needs: other` line, as the model-words path leaves them: one line, cut to 200 characters. null when none is left.
 const BUILDER_WORDS_MAX = 200;
@@ -268,4 +283,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, publicWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };

@@ -397,7 +397,7 @@ test('#7015: REFUSED_REASONS gains large, no-write-path and scored-file, add-onl
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'large', 'no-write-path', 'scored-file',
+    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left', 'large', 'no-write-path', 'scored-file',
   ]);
   assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
   assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
@@ -1638,4 +1638,13 @@ test('tasks rides only on a finished event at plan.write or plan.split', () => {
   for (const e of [taskStarted, taskFinished('task'), taskFinished('check')]) {
     assert.ok(validateEvent({ ...e, tasks: 4 }).errors.includes(only), e.step);
   }
+});
+
+test('#7019: a decided accept may carry editsLeft, an integer of at least 0; on any other event, or below 0, it is refused; the example accept line carries 0', () => {
+  const accept = { ...copy(lineOf('decided')), decision: 'accept' };
+  for (const n of [0, 2]) assert.strictEqual(validateEvent({ ...accept, editsLeft: n }).ok, true, String(n));
+  assert.strictEqual(lineOf('decided').editsLeft, 0, 'the shipped example shows the field');
+  assert.deepStrictEqual(validateEvent({ ...accept, editsLeft: -1 }).errors, ['editsLeft must be an integer of at least 0']);
+  assert.strictEqual(validateEvent({ ...accept, editsLeft: '1' }).ok, false);
+  assert.deepStrictEqual(validateEvent({ ...accept, decision: 'change', editsLeft: 1 }).errors, ['editsLeft is allowed only on a decided event with decision accept']);
 });

@@ -925,3 +925,13 @@ test('#7015: ask reads the line from the admit file; an unreadable or absent one
   assert.ok(!askWith(null).includes(SET_ASIDE_LINES));
   assert.ok(!askWith('garbled').includes(SET_ASIDE_LINES));
 });
+
+test('#7019 modelWordsKeepingRefs keeps a bare #N, makes an @ mention inert and escapes <; null when nothing readable is left', () => {
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const words = holds.modelWordsKeepingRefs('mark the digest entry #1426 as done, ask @someone, <b>');
+  assert.ok(words.includes('#1426'), words);
+  assert.ok(words.includes('@\u200Bsomeone') && !words.includes('@someone'), words);
+  assert.ok(words.includes('&lt;b>') && !words.includes('<b>'), words);
+  assert.ok(!holds.modelWords('entry #1426').includes('#1426'), 'modelWords itself still removes it');
+  assert.strictEqual(holds.modelWordsKeepingRefs('!! ...'), null);
+});

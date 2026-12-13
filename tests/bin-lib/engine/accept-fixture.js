@@ -28,11 +28,11 @@ const answer = (w, body, { login = 'boss', type = 'User', ...rest } = {}) => {
 // real commit on trunk and recorded as the merge commit, and the issue is closed, as the merge leaves it.
 // `prelude(w)`, when given, runs before the last Build visit's worker is queued (an earlier visit of the item's own, say).
 async function toAccept(t, opts = {}) {
-  const { reviewReply, comments = [], prelude, ...worldOpts } = opts;
+  const { reviewReply, comments = [], prelude, card, ...worldOpts } = opts;
   const w = world(t, { labelsTrack: true, untilMerge: false, ghCap: 2000, ...worldOpts });
   w.comments.push(...comments); // on the issue before its admission
   if (prelude) await prelude(w);
-  w.queue.push(edit());
+  w.queue.push(card === undefined ? edit() : { ...edit(), card });
   if (reviewReply) w.reviewQueue.push({ reply: reviewReply });
   const r = await runWith(w, runItem, { deps: { beforeStep: atAccept } });
   assert.ok(['merged', 'at-accept'].includes(r.end), JSON.stringify(r));
@@ -48,6 +48,22 @@ async function toAccept(t, opts = {}) {
   w.lines.length = 0;
   w.reads.length = 0; // Merge reads the issue's labels through github.issue; Accept never does
   return { w, mergeCommit, sha7: mergeCommit.slice(0, 7) };
+}
+
+const EDIT_WORDS = 'mark the digest entry #1426 as done by this item';
+const POLICY = '.claude-tweaks/policy.yml';
+// A valid done card whose one Needs line names an edit on GitHub (#7016's grammar).
+const needsCard = (words, doneWhen = 'no') => cardText('done').replace('\nSTATUS: done', `\nNeeds: github ${words}; done-when: ${doneWhen}\nSTATUS: done`);
+// An item taken to Accept through the real admission and Build: the setting line on at the head of main when it is admitted (the
+// admitted plan's wider), and the builder's card naming the edit.
+async function toAcceptWithEdit(t, { words = EDIT_WORDS, wider = true } = {}) {
+  const prelude = (w) => { if (wider) w.files.set(POLICY, { text: 'engine-takes-small: on\nengine-takes-wider: on\n', sha7: 'abcdef0' }); };
+  const got = await toAccept(t, { card: needsCard(words), prelude });
+  assert.strictEqual(checkpoint.readAdmit(got.w.itemDir).wider, wider, 'the admission recorded the setting line');
+  assert.match(checkpoint.readCard(got.w.itemDir), /^Needs: github /m, 'Build kept the card with its Needs line');
+  // the merge's closed event, as GitHub records it: by the engine, carrying the merge commit (engine-world writes it only under realReads)
+  got.w.events_.push({ id: ++got.w.eventIds, event: 'closed', actor: { login: 'engine-bot', type: 'Bot' }, created_at: new Date(got.w.now).toISOString(), commit_id: got.mergeCommit, number: 7 });
+  return got;
 }
 
 async function asked(t, opts) {
@@ -166,7 +182,7 @@ const isReplyPost = (text) => (x) => x.method === 'POST' && /\/issues\/7\/commen
 module.exports = {
   questions, ACCEPTED_END, AFTER, sentBacks, killedAfter, isReplyPost,
   accepted, untilOf, watchCp, turned, LIMIT_NOTES, NOTE_REFUSAL,
-  edit, atAccept, writeCp, run, answer, toAccept, asked,
+  edit, atAccept, writeCp, run, answer, toAccept, asked, EDIT_WORDS, needsCard, toAcceptWithEdit,
   PR, MARK, helds, decideds, replies, SUPERSEDED, toBuild, runOn, isClaimWrite, isReopen, isRevertDelete,
   runOut, isMergeCall, TAKEN_OUT, closings, stoppeds, askedTakeOut, againQuestions, takeOutAt,
 };

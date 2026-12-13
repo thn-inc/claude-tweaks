@@ -1032,3 +1032,9 @@ test('#7015: set-aside put on and taken off by an admin before the held turn sto
   assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
   assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
 });
+
+test('AC7.1 AC3.1: REPLY.editsLeft says how many edits are left for the maintainer and that the issue stays open', () => {
+  assert.strictEqual(answers.REPLY.editsLeft(1), 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.');
+  assert.strictEqual(answers.REPLY.editsLeft(2), 'Carried out: /answer accept. 2 edits are left for you; this issue stays open until you close it.');
+  assert.ok(answers.REPLY.editsLeft(3).startsWith(`${answers.REPLY.carried('accept')} `));
+});

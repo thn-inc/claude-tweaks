@@ -95,7 +95,7 @@ test('several marks at once: the first in the table order decides, and without t
 // (claim 'foreign'; granted false; blockedBy ['#5']; a body ending in MARKER; a given-back comment; size:medium for not-small and size;
 // setAside; subIssues 2; a body of LONG; the SCREEN card; OVER conventions), the setting line as given.
 const CARRY = {
-  claim: ['outside', 'claimed'], 'not-in-line': ['outside', 'not-in-line'],
+  claim: ['outside', 'claimed'], 'not-in-line': ['outside', 'not-in-line'], 'edit-left': ['waits', 'edit-left'],
   blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
   'failing-base': ['session', 'failing-base'], 'given-back': ['session', 'given-back'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
   'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
@@ -115,7 +115,7 @@ const factsWith = (on, line) => {
     ...(on.has('paths') ? (line === 'on' ? { keyFiles: ['.claude/skills/x/SKILL.md'] } : SCREEN) : {}), ...(on.has('conventions-too-long') ? OVER : {}),
     issue: { state: 'OPEN', labels, body, parent: null, subIssues: on.has('part-of-an-order') ? 2 : 0 },
     ...(on.has('claim') ? { claim: 'foreign', claimDetail: 'claimed by run r-1' } : {}),
-    granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'),
+    granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'), editLeft: on.has('edit-left'),
     givenBack: on.has('given-back') ? { id: 100, body: 'given back' } : null,
     setting: { small: line === 'on', wider: line === 'on' },
     ...(line === 'on' && labels === MEDIUM ? { keyFileSizes: [{ path: 'src/a.js', chars: on.has('too-large') ? 180003 : 300 }] } : {}),
@@ -123,9 +123,9 @@ const factsWith = (on, line) => {
 };
 test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
   assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'on').map((m) => m.name),
-    ['claim', 'not-in-line', 'blocked', 'failing-base', 'given-back', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'too-large', 'size']);
+    ['claim', 'not-in-line', 'edit-left', 'blocked', 'failing-base', 'given-back', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'too-large', 'size']);
   assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'off').map((m) => m.name),
-    ['claim', 'not-in-line', 'blocked', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
+    ['claim', 'not-in-line', 'edit-left', 'blocked', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
   // a size:low issue with a body of LONG and a screen-path key file: screen-path behind the line, body-too-long without it
   const longScreen = (line) => issue({ body: LONG }, { ...SCREEN, setting: { small: line === 'on', wider: line === 'on' } });
   assert.deepStrictEqual(said(verdict(longScreen('on'), RELEASE)), ['session', 'screen-path']);
@@ -484,6 +484,74 @@ test('with no process the reader reads the card for an oversized body (check 8 i
   assert.deepStrictEqual([g.card, g.keyFiles, g.conventionChars], [null, null, null]);
   assert.ok(!withProc.reads.includes('file .claude-tweaks/project-card.yml'), withProc.reads.join(', '));
   assert.deepStrictEqual(said(verdict(g, RELEASE)), ['session', 'body-too-long']);
+});
+
+const ENGINE_LOGIN = 'engine-bot';
+const EDIT_TEXT = "acme/widgets#7 carries the engine's edit-left: an edit on GitHub is left for the maintainer, who closes the issue once it is made";
+const WIDER_LINES = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const editLeftRow = (id, event, login, at) => ({ id, number: 7, event, label: { name: 'edit-left' }, actor: { login, type: login === ENGINE_LOGIN ? 'Bot' : 'User' }, created_at: at });
+// The issue open, ready, small, granted and carrying edit-left, with the given rows as the label's history and the engine known by its login.
+function editLeftWorld(rows) {
+  const w = withIssue(world({ events: rows, permissions: { 'build-admin': 'admin', boss: 'admin' } }), { labels: ['ready', 'size:low', 'auto:build', 'edit-left'] });
+  w.github.engineMatcher = () => (login) => login === ENGINE_LOGIN;
+  return w;
+}
+
+test('AC8.1: an open, ready, granted issue whose edit-left the engine put on waits with reason edit-left, with the setting line on and absent', () => {
+  for (const setting of [{ small: false, wider: false }, { small: true, wider: true }]) {
+    assert.deepStrictEqual(verdict(base({ editLeft: true, setting }), RELEASE), { verdict: 'waits', reason: 'edit-left', text: EDIT_TEXT });
+  }
+});
+
+test('AC9.1: edit-left and an open blocker wait with reason edit-left (mark 3 before mark 4); a claim and the not-in-line marks still come first', () => {
+  assert.deepStrictEqual(said(verdict(base({ editLeft: true, blockedBy: ['#5'] }), RELEASE)), ['waits', 'edit-left']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: `A body.\n${MARKER}\n` }, { editLeft: true }), RELEASE)), ['waits', 'edit-left']);
+  assert.deepStrictEqual(said(verdict(base({ editLeft: true, claim: 'foreign', claimDetail: 'x' }), RELEASE)), ['outside', 'claimed']);
+  for (const f of [issue({ state: 'CLOSED' }, { editLeft: true }), issue({ labels: ['size:low', 'auto:build'] }, { editLeft: true }), base({ granted: false, editLeft: true })]) {
+    assert.deepStrictEqual(said(verdict(f, RELEASE)), ['outside', 'not-in-line']);
+  }
+});
+
+test('AC8.1: read from GitHub, an edit-left the engine put on waits, with the setting line on and with it absent (removed after the label was put on)', () => {
+  for (const text of [WIDER_LINES, null]) {
+    const w = editLeftWorld([editLeftRow(20, 'labeled', ENGINE_LOGIN, '2026-12-10T09:00:00Z')]);
+    if (text) policyFile(w, text);
+    const f = read(w);
+    assert.strictEqual(f.editLeft, true, String(text));
+    assert.deepStrictEqual(said(verdict(f, RELEASE)), ['waits', 'edit-left'], String(text));
+  }
+});
+
+test('AC8.2: an edit-left put on by another login, an admin included, is no match: the verdict is the one without it', () => {
+  const f = read(editLeftWorld([editLeftRow(20, 'labeled', 'boss', '2026-12-10T09:00:00Z')]));
+  assert.strictEqual(f.editLeft, false);
+  assert.deepStrictEqual(verdict(f, RELEASE), { verdict: 'engine', route: 'small' });
+});
+
+test('AC5.1: an edit-left the engine put on, a person then took off and put back, does not wait on mark 3', () => {
+  const f = read(editLeftWorld([
+    editLeftRow(20, 'labeled', ENGINE_LOGIN, '2026-12-10T09:00:00Z'),
+    editLeftRow(21, 'unlabeled', 'boss', '2026-12-11T09:00:00Z'),
+    editLeftRow(22, 'labeled', 'boss', '2026-12-12T09:00:00Z'),
+  ]));
+  assert.strictEqual(f.editLeft, false);
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['engine', 'small']);
+});
+
+test('AC5.2: with no label events readable the reader throws GithubError', () => {
+  const w = editLeftWorld([editLeftRow(20, 'labeled', ENGINE_LOGIN, '2026-12-10T09:00:00Z')]);
+  const api = w.github.api;
+  w.github.api = (args, call) => (/\/issues\/7\/events$/.test(args[0]) ? { stdout: null, failure: 'network-failure', status: null } : api(args, call));
+  assert.throws(() => read(w), (e) => e instanceof GithubError && /events of acme\/widgets#7/.test(e.message));
+});
+
+test('a closed issue carrying edit-left reads no events and is not in line: mark 2 decides before mark 3', () => {
+  const w = editLeftWorld([editLeftRow(20, 'labeled', ENGINE_LOGIN, '2026-12-10T09:00:00Z')]);
+  w.issues.set(7, goodIssue({ state: 'CLOSED', labels: ['ready', 'size:low', 'auto:build', 'edit-left'] }));
+  const f = read(w);
+  assert.strictEqual(f.editLeft, false);
+  assert.ok(!w.apiCalls.some((a) => /\/events$/.test(a[0])), JSON.stringify(w.apiCalls));
+  assert.deepStrictEqual(said(verdict(f, RELEASE)), ['outside', 'not-in-line']);
 });
 
 // Mark 6 (#7017): the engine's own give-back comment, read from the issue's comments only when marks 1 to 5 did not decide.
