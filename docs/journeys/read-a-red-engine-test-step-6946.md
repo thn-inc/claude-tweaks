@@ -35,7 +35,7 @@ files:
 
 ### 3. Reproduce on a Mac — `engine sandbox`
 - **URL:** `node plugin/bin/engine.js sandbox --log {file}` from the checkout, or `--command "node --test {test-file}"` to run one file
-- **Action:** commit the change first, then run the command. It clones the checkout's HEAD standalone into an engine-length item folder under `/tmp` and runs the card's `tests.baseline` (or the given command) through the engine's Test step, the module `engine sandbox` runs.
+- **Action:** commit the change first, then run the command. It clones the checkout's HEAD standalone into an engine-length item folder under `/tmp` and runs the card's `tests.baseline` (or the given command) through the engine's Test step: that is what `node plugin/bin/engine.js sandbox` runs.
 - **Should feel:** like running the engine's own Test step on demand: the same profile, the same reduced environment, the same folder length.
 - **Should understand:** uncommitted edits are not tested (the clone is detached at the checkout's HEAD); a linked worktree is never used, because its gitfile points outside the profile.
 - **Red flags:** exit 2 with `engine sandbox: the engine's test sandbox exists on macOS only` or `engine sandbox: the test sandbox could not start on this machine: …`; a reproduction that passes while CI failed (compare the commit each run cloned and the working copy paths).

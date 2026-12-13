@@ -83,11 +83,23 @@ test('the setup steps have the sections the engine text points to, and the first
 test('the setup steps describe engine sandbox: what it runs, what it prints, exit codes 0, 1 and 2', () => {
   const text = readText(DOC);
   const body = section(text, '## The sandbox check');
-  for (const w of ['engine sandbox', '--last-green', '--command', '--log', 'tests.baseline', 'exits 0', 'exits 1', 'exits 2', 'engine-test-step: running engine sandbox in']) {
+  for (const w of ['engine sandbox', '--last-green', '--command', '--log', 'tests.baseline', 'exits 0', 'exits 1', 'exits 2', 'engine sandbox (macOS)']) {
     assert.ok(body.includes(w), `missing ${w}`);
   }
   const heads = text.split('\n').filter((l) => l.startsWith('## '));
   assert.strictEqual(heads.indexOf('## The sandbox check'), heads.indexOf('## The sandbox proof') + 1, 'the check follows the proof');
+  assert.deepStrictEqual(scanForPersonal(body), []);
+  assert.ok(!text.includes('engine-test-step-ci'), 'the retired wrapper is no longer named');
+});
+
+test('#7004: the engine sandbox check section says what the check runs, that it is required from its merge, the way back, and why the name is pinned', () => {
+  const text = readText(DOC);
+  const body = section(text, '## The engine sandbox check');
+  for (const w of ['engine sandbox (macOS)', 'node plugin/bin/engine.js sandbox', '--last-green', 'engine-release', 'required', 'not required', 'never by widening the sandbox', 'orphans', 'superseded', 'tests/engine-sandbox-workflow.test.js', '### The first run']) {
+    assert.ok(body.includes(w), `missing ${w}`);
+  }
+  const heads = text.split('\n').filter((l) => l.startsWith('## '));
+  assert.strictEqual(heads.indexOf('## The engine sandbox check'), heads.indexOf('## The sandbox check') + 1, 'it follows the sandbox check');
   assert.deepStrictEqual(scanForPersonal(body), []);
 });
 
