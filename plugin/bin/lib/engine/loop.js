@@ -100,6 +100,7 @@ const PRIORITY_LABELS = PRIORITIES.map((p) => `priority:${p}`);
 const SIX = [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, LABELS.SET_ASIDE, ...PRIORITY_LABELS];
 const UNSEEN_OFF = [LABELS.SET_ASIDE, ...PRIORITY_LABELS];
 const LARGER = TIERS.slice(1).map((t) => `size:${t}`);
+const MEDIUM = `size:${TIERS[1]}`; // the size the door may give to the engine behind the setting line, with a met medium stamp
 const RANK = { high: 0, medium: 1, low: 2 };
 
 // A new array: every item of a higher priority before a lower one when its repository has the switch on (`priorityFirst(repo)`;
@@ -148,13 +149,14 @@ function entryOf(issue, states) {
 // One repository's candidates, or the note that says why it gives none this time. The open `ready` issues are listed (one label
 // filter, FETCH_LIMIT of them); the single ones (no parent, no sub-issues, not the Engine settings issue) are partitioned: the
 // `size:medium` and `size:high` ones are only counted (`larger`), the `size:low` ones are asked about, those that carry the
-// claim label only when `checkpointOf(repo#N)` finds this engine's checkpoint for them. The state of the six labels (`SIX`) on each
+// claim label only when `checkpointOf(repo#N)` finds this engine's checkpoint for them. Behind `engine-takes-wider` the `size:low`
+// and `size:medium` singles are handed to the door (engineParts) in place of that: a held one is asked with no door read, an unheld one when the door gives it to the engine. The state of the six labels (`SIX`) on each
 // asked issue is read by admin-labels.grantStates (a set-aside or priority label no admin changed reads as off, `unseenAsOff`).
 // An asked issue with any of its six states null (a failed batch, an unreadable permission, a grant label unseen in a full window)
 // is `unread` and in no list. Else: set-aside counted on -> `setAside`, granted or not; else a claimed one is dropped; else
 // `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
 // lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
-// pass's cache. Behind `engine-takes-wider` a part of an order the door gives to the engine is asked and listed like a small single (engineParts).
+// pass's cache. Behind `engine-takes-wider` a part of an order, and a small or medium single, that the door gives to the engine is asked and listed like a small single (engineParts).
 // -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
 // entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
@@ -179,8 +181,10 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const quiet = [];
   // behind the setting line a part of an order (a parent, no sub-issues) is the door's to decide; one it gives to the engine is asked like a small single
   const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isPart(i) && (!claimed(i) || held(i)));
-  const taken = engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet });
-  const asked = [...single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))), ...taken].sort((a, b) => a.number - b.number);
+  const sized = single.filter((i) => (i.labels.includes(SMALL) || i.labels.includes(MEDIUM)) && (!claimed(i) || held(i)));
+  const taken = engineParts({ github, repo, parts, singles: sized, permissions, doorWho, held, unread, quiet });
+  // the line on: the door's taken parts and singles; the line absent (or its setting unread): today's, the size:low singles on the grant-state path
+  const asked = (taken === null ? single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))) : taken).sort((a, b) => a.number - b.number);
   const states = asked.length
     ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
@@ -205,27 +209,28 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   return { items, unread, quiet, facts };
 }
 
-// The parts of an order the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
-// once (the policy it parsed is handed to every part's door read), and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
-// A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
+// The parts of an order and the `size:low` and `size:medium` singles the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
+// once (the policy it parsed is handed to every door read), and only when the repository has a part or a single to decide, so with none, or the line absent, the pass makes no door read.
+// A single this engine holds is taken with no door read (the door decided it when it was taken). -> the taken issues, or null when the line is not on (absent, off, or its setting unread: the singles then take today's grant-state path).
+// A part or single whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
 // repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
 // A policy file that cannot be read is not "the line is absent": every part goes to `unread` likewise.
 // One pass reads each blocker's merged state once (`memo`) and the card and convention documents once (door.cachedFiles); the next
 // pass calls this again and reads them afresh.
 // `doorWho()` -> { host, machine, now, process, release }: the claim reader's names, the clock, the process data and the caller's release (each read here, once, when absent).
-function engineParts({ github: client, repo, parts, permissions, doorWho, held, unread, quiet }) {
-  if (parts.length === 0) return [];
+function engineParts({ github: client, repo, parts, singles, permissions, doorWho, held, unread, quiet }) {
+  if (parts.length === 0 && singles.length === 0) return null;
   const github = door.cachedFiles(client);
   const notRead = (i) => { unread.push(i.number); if (held(i)) quiet.push(i.number); };
   const read = door.readSetting(github, repo);
-  if (read.settingUnread) { parts.forEach(notRead); return []; }
-  if (!read.setting.wider) return [];
+  if (read.settingUnread) { parts.forEach(notRead); return null; }
+  if (!read.setting.wider) return null;
   const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
   const release = who.release || loadRelease({ process: who.process || loadProcess() });
   const proc = release.process;
   const memo = new Map();
-  const taken = [];
-  for (const i of parts) {
+  const taken = singles.filter(held);
+  for (const i of [...parts, ...singles.filter((s) => !held(s))]) {
     try {
       const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, release, policy: read.flat, memo });
       if (door.verdict(facts, release).verdict === 'engine') taken.push(i);
