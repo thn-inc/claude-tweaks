@@ -28,6 +28,7 @@ files:
   - With the line on, `plugin/engine/briefs/needs.md` is appended to the filled builder's brief, after the card's form. It lists the eight words and what each means, says at most one `Needs:` line, and that nothing checks it against the sandbox. A worker never reads `limits.json`; the fragment is the only place it reads the list.
   - With the line absent or off, the brief is byte for byte what it was before this part (a committed fixture pins it).
   - The fragment's size is pinned in `fit.briefs.needs`, so the brief cannot grow with the table.
+  - The door reads the line from `.claude-tweaks/policy.yml` at the head of the default branch, never from a checkout, and turns `wider` on only when `engine-takes-small` reads `on` too. With `engine-takes-small` off or unset, or a policy file the door cannot read, the brief is as with the line off.
 - **Red flags:**
   - A builder's brief with the line off that differs from the previous release's.
   - The Needs lines in a brief for an item whose door did not read the line as on.
