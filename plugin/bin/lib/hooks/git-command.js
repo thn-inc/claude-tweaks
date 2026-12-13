@@ -3633,7 +3633,11 @@ function redirectRawTargets(t, quoting) {
   const kindsOf = quoting && quoting.spanKinds && maskArithmetic(quoting.raw, quoting.spanKinds);
   // The span kinds of token k when they still describe t[k] (no substitution rewrote it), else null.
   const kindsAt = (k) => (kindsOf && t[k] === quoting.raw[k] ? kindsOf[k] : null);
+  // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
+  let later = [];
   for (let i = compoundBodyEnd(t, quoting); i < t.length; i += 1) {
+    out.push(...later);
+    later = [];
     let rawTarget = null;
     let targetKinds = null; // rawTarget's span kinds, when known (wordBeforeCloser)
     let plainFd = null; // the fd prefix of a plain `>` ('' when unprefixed); null for any other operator
@@ -3666,6 +3670,38 @@ function redirectRawTargets(t, quoting) {
         else if (t[i].startsWith(head)) rawTarget = t[i].slice(head.length);
         else if (t[i].endsWith(tail)) rawTarget = tail;
         if (rawTarget === tail) targetKinds = kinds.slice(opEnd);
+        // #4211: a chained redirect (`a>b>c`, `2>/dev/null>x`) is one token; bash writes every
+        // target. Only a bare `>` splits (a quoted one is file text), and only before a bare `)`,
+        // which ends the word. The first piece stays the target below; each later one is its own.
+        if (rawTarget === tail && targetKinds) {
+          const cut = [];
+          for (let j = 0; j < tail.length; j += 1) {
+            if (targetKinds[j] !== 'b') continue;
+            if (tail[j] === ')') break;
+            if (tail[j] !== '>') continue;
+            if (j > 0) cut.push(j);
+            // `>>` and `>|` are one operator: its second character is no further cut.
+            if ((tail[j + 1] === '>' || tail[j + 1] === '|') && targetKinds[j + 1] === 'b') j += 1;
+          }
+          if (cut.length) {
+            let from = cut[0];
+            const pieces = [];
+            cut.slice(1).concat([tail.length]).forEach((end) => {
+              let s = from + 1;
+              if (s < end && (tail[s] === '>' || tail[s] === '|') && targetKinds[s] === 'b') s += 1;
+              if (s <= end && end > s) pieces.push([tail.slice(s, end), targetKinds.slice(s, end)]);
+              from = end;
+            });
+            const firstEnd = cut[0];
+            rawTarget = tail.slice(0, firstEnd);
+            targetKinds = targetKinds.slice(0, firstEnd);
+            pieces.forEach(([word, wkinds]) => {
+              const w = wordBeforeCloser(word, wkinds);
+              if (w === '' || (w[0] === '(' && wkinds[0] === 'b') || (w[0] === '&' && wkinds[0] === 'b')) return;
+              later.push(w);
+            });
+          }
+        }
         // A plain `>` is not the second character of `>>` or `&>`. Its fd prefix is the
         // head's digits when the operator starts the token (`2>`, all bare there); a
         // glued word before it (`x2>`, `"2">`) is a word, not an fd.
@@ -3720,6 +3756,7 @@ function redirectRawTargets(t, quoting) {
     }
     out.push(rawTarget);
   }
+  out.push(...later);
   return out;
 }
 

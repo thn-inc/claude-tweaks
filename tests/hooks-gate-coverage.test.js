@@ -4528,3 +4528,13 @@ test('#4245: a heredoc body line ending in a backslash-newline inside && joins t
   assert.deepStrictEqual(fileWriteTargets('bash <<EOF\ncd /M &\\\n& cp x b\nEOF', '/r'), m);
   assert.deepStrictEqual(fileWriteTargets("bash <<'EOF'\ncd /M &\\\n& cp x b\nEOF", '/r'), m);
 });
+
+// #4211: a chained redirect is one token, and bash writes every target; a quoted `>` is file text.
+test('#4211: every target of a chained redirect resolves; a quoted > stays in the name', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('echo a>b>c', '/r'), w('b', 'c'));
+  assert.deepStrictEqual(fileWriteTargets('echo a>b>>c>|d', '/r'), w('b', 'c', 'd'));
+  assert.deepStrictEqual(fileWriteTargets('cmd 2>/dev/null>x', '/r'), w('x'));
+  assert.deepStrictEqual(fileWriteTargets('echo a>"b>c"', '/r'), w('b>c'));
+  assert.deepStrictEqual(fileWriteTargets("echo a>'b>c'>d", '/r'), w('b>c', 'd'));
+});
