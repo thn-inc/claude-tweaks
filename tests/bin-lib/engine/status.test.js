@@ -1274,6 +1274,23 @@ test('AC12: an issue the list returns without ready is not read by the door and 
   assert.ok(rows[0].items.every((it) => it.number === 7));
 });
 
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const tinyIssueLimit = (() => { // the process data with an issue-body limit of ten characters
+  const p = structuredClone(shapes.loadProcess());
+  [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
+  return p;
+})();
+
+test('#7015: doorRows hands the door the release it is given', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const github = anyLabelList(w).github;
+  const args = { github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() };
+  assert.deepStrictEqual(status.doorRows(args)[0].items, [], 'the shipped process data takes the world\'s ready item');
+  assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long' }]);
+  assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines.length, 1);
+});
+
 test('AC12: a list that stopped at the cap says so in the count block and in --not-taken, and a complete list does not', (t) => {
   const w = world(t);
   paths_add(w);

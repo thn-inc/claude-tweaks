@@ -340,6 +340,21 @@ test('with engine-takes-wider on, a small part whose blocking part is merged is 
   assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [6, 7]);
 });
 
+test('#7015: engineParts reads the door with doorWho().release', (t) => {
+  const shapes = require(path.join(LIB, 'engine', 'shapes'));
+  const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+  const tinyIssueLimit = (() => { // the process data with an issue-body limit of ten characters
+    const p = structuredClone(shapes.loadProcess());
+    [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
+    return p;
+  })();
+
+  const w = wideWorld(t, { issues: [PART(7)], bodies: { 'acme/widgets#7': 'x'.repeat(11) } });
+  assert.deepStrictEqual(keys(w.list().items), [`${w.A}#7 ${at('00:00')}`], 'the shipped limit takes it');
+  const r = w.list({ doorWho: () => ({ ...WHO(), release: loadRelease({ process: tinyIssueLimit }) }) });
+  assert.deepStrictEqual(r.items, []);
+});
+
 test('with engine-takes-wider on, a part carrying a merge grant is in the merge lane with its grant time, as a single issue is', (t) => {
   const w = wideWorld(t, {
     issues: [iss(2, [...SHAPED, 'auto:merge']), PART(6, { labels: [...SHAPED, 'auto:merge'] })],

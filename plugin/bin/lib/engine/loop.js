@@ -44,6 +44,7 @@ const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
 const door = require('./door');
+const { loadRelease } = require('./release');
 const { isPart } = require('./order');
 const baseState = require('./base-state');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
@@ -211,7 +212,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
 // A policy file that cannot be read is not "the line is absent": every part goes to `unread` likewise.
 // One pass reads each blocker's merged state once (`memo`) and the card and convention documents once (door.cachedFiles); the next
 // pass calls this again and reads them afresh.
-// `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
+// `doorWho()` -> { host, machine, now, process, release }: the claim reader's names, the clock, the process data and the caller's release (each read here, once, when absent).
 function engineParts({ github: client, repo, parts, permissions, doorWho, held, unread, quiet }) {
   if (parts.length === 0) return [];
   const github = door.cachedFiles(client);
@@ -220,13 +221,14 @@ function engineParts({ github: client, repo, parts, permissions, doorWho, held, 
   if (read.settingUnread) { parts.forEach(notRead); return []; }
   if (!read.setting.wider) return [];
   const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
-  const proc = who.process || loadProcess();
+  const release = who.release || loadRelease({ process: who.process || loadProcess() });
+  const proc = release.process;
   const memo = new Map();
   const taken = [];
   for (const i of parts) {
     try {
-      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat, memo });
-      if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, release, policy: read.flat, memo });
+      if (door.verdict(facts, release).verdict === 'engine') taken.push(i);
     } catch (err) {
       if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;
       notRead(i);
