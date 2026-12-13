@@ -91,6 +91,8 @@ function createDoorGithub({ gh }) {
 }
 
 // One read per slug and path per client: the door's own cachedFiles (door.js loads nothing that spawns, but it is required on first use).
-const withFileCache = (client) => require('../engine/door').cachedFiles(client);
+function withFileCache(client) {
+  return require('../engine/door').cachedFiles(client);
+}
 
 module.exports = { createDoorGithub, withFileCache };

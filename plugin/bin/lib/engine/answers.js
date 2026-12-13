@@ -348,7 +348,7 @@ function setAsideHand(s, cp, where) {
   if (cp.mergeCommit) return NONE;
   const { checkpoint } = lazy();
   let admitted = null;
-  try { admitted = checkpoint.readAdmit(s.itemDir); } catch { admitted = null; }
+  try { admitted = checkpoint.readAdmit(s.itemDir); } catch { /* counts as the line off */ }
   if (admitted && admitted.wider === true) {
     const aside = issueLabelState({ github: s.github, slug: s.slug, number: s.number, label: LABELS.SET_ASIDE, permissions: s.permissions });
     if (aside.unreadable !== null) throw unreadableError(s.slug, s.number, aside.unreadable, `${LABELS.SET_ASIDE} label`);

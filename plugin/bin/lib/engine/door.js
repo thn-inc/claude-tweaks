@@ -490,7 +490,8 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     givenBack: null,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits };
-  const rel = release !== undefined ? release : proc === undefined ? null : { process: proc };
+  let rel = release;
+  if (rel === undefined) rel = proc === undefined ? null : { process: proc };
   if (!everything && beforeComments(facts, rel) !== null) return out; // marks before the given-back comment decided: the comments are not read
   facts.givenBack = readGivenBackComment(github, slug, number);
   if (!everything && early(facts, rel) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the comments and the card stage whatever the early marks say)
