@@ -22,6 +22,13 @@ test('AC1: doneWhenLines numbers the list items of Acceptance Criteria from 1 an
   assert.deepStrictEqual(plan.doneWhenLines('## Summary\n\n- a\n'), []);
 });
 
+test('doneWhenLines takes items indented 0 to 3 spaces, not 4 or more, and a bare checkbox gives empty text', () => {
+  assert.deepStrictEqual(
+    plan.doneWhenLines('## Acceptance Criteria\n\n - a\n   - [x] b\n    - nested\n- [ ]\n- [x]\n1. [ ] c\n'),
+    [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: '' }, { n: 4, text: '' }, { n: 5, text: 'c' }],
+  );
+});
+
 test('AC2: planInput orders the brief, the item, the done-when lines, the key files and the conventions', () => {
   const r = plan.planInput({
     proc, brief: 'BRIEF {turns} {tasks}', issue: 'BODY',
@@ -53,7 +60,7 @@ test('AC2: planInput leaves out the convention part and section when there is no
   );
 });
 
-test('AC3: keyFileTexts returns a held file and null for every path it does not hold', (t) => {
+test('keyFileTexts returns a held file and null for every path it does not hold', (t) => {
   const work = tmp();
   const outside = tmp();
   fs.writeFileSync(path.join(work, 'held.js'), 'HELD');
@@ -70,7 +77,7 @@ test('AC3: keyFileTexts returns a held file and null for every path it does not 
   t.after(() => { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
 });
 
-test('AC4: sizePlanVisit names the large part and says whether the visit fits', () => {
+test('sizePlanVisit names the large part and says whether the visit fits', () => {
   const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
   assert.strictEqual(big.fits, false);
   assert.deepStrictEqual(big.size.parts, [{ kind: 'brief', tokens: 1 }, { kind: 'key-file', name: 'big.js', tokens: 100000 }]);
@@ -80,7 +87,7 @@ test('AC4: sizePlanVisit names the large part and says whether the visit fits', 
   assert.strictEqual(small.fits, true);
 });
 
-test('AC5: parsePlan takes the reply as bare JSON and checks it against the done-when lines', () => {
+test('parsePlan takes the reply as bare JSON and checks it against the done-when lines', () => {
   const limits = proc.limits;
   const doneWhen = [{ n: 1, text: 'x' }];
   assert.strictEqual(plan.parsePlan('not json', { doneWhen, limits }).ok, false);
@@ -117,7 +124,7 @@ test('AC12: scrubPlan scrubs, redacts and cuts each title and need, and leaves f
   assert.strictEqual(plan.scrubPlan(long, (t) => t).tasks[0].title.length, 120);
 });
 
-test('AC6: readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
+test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
   const dir = tmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const opts = { doneWhenCount: 1, planLimit: 16000 };

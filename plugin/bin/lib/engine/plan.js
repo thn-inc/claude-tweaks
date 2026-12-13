@@ -9,7 +9,7 @@ const path = require('node:path');
 const { findSection } = require('../markdown-blocks');
 const { checkLimits, fillBrief } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
-const { routeSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
+const { workerSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { redactOrWithhold, WITHHELD_TEXT } = require('../walkthrough/redact');
 const { resolveWithin } = require('../path-guard');
@@ -19,15 +19,15 @@ const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
-// Only an item that starts its line counts: an indented one is detail of the item above it.
+// Only an item indented 0 to 3 spaces counts: one indented 4 or more is detail of the item above it, or code.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
   const out = [];
   for (const line of section.split('\n')) {
-    const m = /^[-*+][ \t]+(.*)$|^\d+[.)][ \t]+(.*)$/.exec(line);
+    const m = /^ {0,3}(?:[-*+]|\d+[.)])(?:[ \t]+(.*))?$/.exec(line);
     if (m === null) continue;
-    out.push({ n: out.length + 1, text: (m[1] ?? m[2]).replace(/^\[[ xX]\][ \t]+/, '').trim() });
+    out.push({ n: out.length + 1, text: (m[1] ?? '').replace(/^\[[ xX]\](?:[ \t]+|$)/, '').trim() });
   }
   return out;
 }
@@ -49,8 +49,8 @@ function held(workDir, p) {
 }
 
 const planStep = (proc) => {
-  const step = routeSteps(proc, ROUTE).get(PLAN_STEP);
-  if (step === undefined) throw new Error(`the ${ROUTE} route has no ${PLAN_STEP} step`);
+  const step = workerSteps(proc).get(PLAN_STEP);
+  if (step === undefined) throw new Error(`the process has no ${PLAN_STEP} worker step`);
   return step;
 };
 
