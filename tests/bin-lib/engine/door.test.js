@@ -740,7 +740,7 @@ test('#7015 AC5.1: set-aside comes before a screen path (mark 7 before mark 8)',
 });
 test('#7015 AC7.3: a key file not on main counts 0 and is no hit', () => {
   const w = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `gone.js`\n' });
-  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' }, release: rel(MET) });
   assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'gone.js', chars: 0 }]);
   assert.deepStrictEqual(verdict(g.facts, rel(MET)), engineMedium);
 });
@@ -758,7 +758,7 @@ test('large is a reason with words, a refused reason and a text of its own', () 
 
 test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium item behind the line, and only then', () => {
   const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
-  const gather = (w, policy) => door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy });
+  const gather = (w, policy) => door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy, release: rel(MET) });
   const keyed = (labels) => {
     const w = withIssue(world(), { labels, body: '### Key Files\n\n- `src/a.js`\n- `docs/x`\n- `gone.js`\n- `./y`\n' });
     w.files.set('src/a.js', { text: 'a', sha7: 'aaaaaaa', size: 300 });
@@ -786,6 +786,26 @@ test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium it
     assert.strictEqual(f.keyFileSizes, null, what);
     assert.ok(!ww.reads.some((r) => r.startsWith('size ')), what + ': ' + ww.reads.join(', '));
   }
+});
+
+test('#7015: behind the line a path mark decides before any convention document or size is read', () => {
+  const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const gather = (w) => door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: ON, release: rel(MET) });
+  for (const labels of [['ready', 'size:low', 'auto:build'], MEDIUM]) {
+    // plugin/skills/x/SKILL.md needs docs/workers/skill-text.md, which this world does not hold
+    const w = withIssue(world(), { labels, body: '### Key Files\n\n- `.claude/settings.json`\n- `plugin/skills/x/SKILL.md`\n' });
+    const g = gather(w);
+    assert.deepStrictEqual(said(verdict(g.facts, rel(MET))), ['session', 'no-write-path'], labels.join(' '));
+    assert.ok(!w.reads.some((r) => r.startsWith('file docs/workers') || r.startsWith('size ')), w.reads.join(', '));
+  }
+});
+
+test('#7015: behind the line a medium item whose route is closed reads no key-file size', () => {
+  const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const w = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `src/a.js`\n- `src/b.js`\n' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: ON, release: rel(UNDER) });
+  assert.ok(!w.reads.some((r) => r.startsWith('size ')), w.reads.join(', '));
+  assert.deepStrictEqual(said(verdict(g.facts, rel(UNDER))), ['session', 'not-small']);
 });
 
 test('#7015: cachedFiles asks for a file size once per repository and path; a client with no size read stays without one', () => {

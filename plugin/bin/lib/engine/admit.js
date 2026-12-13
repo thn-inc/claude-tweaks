@@ -142,7 +142,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   }
   if (v.verdict === 'waits') return refusal(ctx, v.reason, v.text);
   if (v.verdict === 'session') {
-    if (door.facts.card) late = v; // the card was read only because no early mark decided: a card mark did
+    if (door.facts.card) late = v; // the card was read only because no early mark decided: a card mark did (door.js MARKS and walk: the card is read only past every `card: false` mark, and every later mark is `card: true`)
     else return refusal(ctx, v.reason, v.text);
   }
   const card = door.card;

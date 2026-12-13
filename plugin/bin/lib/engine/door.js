@@ -8,17 +8,10 @@
 //  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
 //    'edit-left', text } | { verdict: 'waits', reason: 'blocked' | 'part-not-merged', on, text }
 //    | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
-//  - Reading order (a contract: the first match decides; siblings add their marks in place, never reorder): MARKS, below. A foreign
-//    claim (outside), closed / not ready / not granted (outside), the engine's edit-left (waits, read whatever the setting says),
-//    blocked (waits), the failing-base marker, given back (an engine
-//    comment ending in the give-back marker, read only when the marks before it did not decide; not behind the setting line), not
-//    small (line off), set aside, a part of an order, a body over the limit (line off; early, needing no card), then a screen path and
-//    conventions over the limit (line off) -- the card marks. An own claim falls through like no claim.
-//    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
-//    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), not small is read last (`size`,
-//    after the card, so a missing or broken card waits on setup for a medium item), and the path checks come before the length
-//    checks: a screen path, a path no worker may write, a scored file (pathReason), then `too-long` (the body, then the conventions, against the small route's limits, for an item on the
-//    small route only), then `too-large` (a medium item). Without the line the order above is kept exactly.
+//  - Reading order (a contract): MARKS, below, is its one statement. The first match decides; siblings add their marks in place,
+//    never reorder. Each entry's `line` field says whether it is read with the setting line on (facts.setting.wider, #7026), off,
+//    or both; an own claim falls through like no claim. The `too-large` mark returns reason `large`, the same reason the `size`
+//    mark gives a `size:high` item.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
 //  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup
@@ -101,8 +94,8 @@ function limits(proc) {
 
 // The route the size label gives an item, read by the marks behind the setting line: 'small', 'medium' (size:medium, once the release's
 // medium stamp met its bar), or null. With the line absent every item is read on the small route. `release` null (no process) gives no medium.
-const MEDIUM_SIZE = 'size:medium';
-const LARGE = 'size:high';
+const MEDIUM_SIZE = `size:${TIERS[1]}`;
+const LARGE = `size:${TIERS[2]}`;
 function routeOf(facts, release) {
   if (!facts.setting.wider) return 'small';
   const { labels } = facts.issue;
@@ -336,7 +329,7 @@ function readMain(github, slug, p) {
   }
 }
 
-// The size of a file at the head of main, in characters: 0 for a file that is not there and for a path GitHub refuses as a path or as a
+// The size of a file at the head of main, in bytes (the contents API's size; a non-ASCII file over-counts, which errs toward large): 0 for a file that is not there and for a path GitHub refuses as a path or as a
 // file (readSizeAtMain's two refusals, marked `refusal`), null when GitHub gives no size. Any other failed read throws, a garbled answer included.
 function sizeAtMain(github, slug, p) {
   const { GithubError } = lib();
@@ -508,10 +501,12 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const keyFiles = keyFilesOf(issue);
   const conventions = [];
   let total = null;
-  // a screen path is refused before any convention document is read (a missing document is then no setup fault of this item)
+  // a path mark decides before any convention document or size is read (a missing document is then no setup fault of this item):
+  // a screen path always, and behind the setting line a no-write path or a scored file too (pathReason, as the paths mark reads it)
   const onScreen = keyFiles.some((f) => matchesAny(f, card.screens));
-  if (!onScreen) total = 0;
-  for (const c of onScreen ? [] : conventionsFor(keyFiles, card.conventions || [])) {
+  const pathDecided = onScreen || (setting.setting.wider && rel !== null && Array.isArray(rel.protectedNames) && pathReason(keyFiles, { card, release: rel }) !== null);
+  if (!pathDecided) total = 0;
+  for (const c of pathDecided ? [] : conventionsFor(keyFiles, card.conventions || [])) {
     const got = readMain(github, slug, c.read);
     if (got.bad) throw new DoorSetupError(`the convention document ${got.bad}`);
     const doc = got.file;
@@ -521,7 +516,8 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   }
   facts.card = { screens: [...card.screens], conventions: (card.conventions || []).map((c) => ({ paths: c.paths, read: c.read })) };
   facts.keyFiles = keyFiles;
-  if (setting.setting.wider && issue.labels.includes(MEDIUM_SIZE)) facts.keyFileSizes = keyFiles.map((p) => ({ path: p, chars: sizeAtMain(github, slug, p) }));
+  // sizes are read only when the too-large mark can be reached: no path mark decided, and the medium route is open
+  if (!pathDecided && setting.setting.wider && routeOf(facts, rel) === 'medium') facts.keyFileSizes = keyFiles.map((p) => ({ path: p, chars: sizeAtMain(github, slug, p) }));
   facts.conventionChars = total;
   out.card = card;
   out.cardSha7 = found.sha7;
