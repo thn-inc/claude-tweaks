@@ -296,14 +296,18 @@ function silencesInARow(ends) {
 // `ctx` carries the write tier's model and effort; `keyFiles` are the paths the issue names, read from `workDir`.
 // -> { planState: 'written' | 'ceiling' | 'too-large' | null, held, reason?, tokens }: `held` with `planState` null is no valid
 // plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.
-async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal }) {
+async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub }) {
   const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
   const doneWhen = planMod.doneWhenLines(issue);
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${stepDef.brief}.md`), 'utf8');
   let input;
   try {
     input = planMod.planInput({ proc, brief, issue, doneWhen, keyFiles: planMod.keyFileTexts(workDir, keyFiles), conventions });
-  } catch (err) { stop(`the Plan visit could not be built: ${firstLine(err)}`); }
+  } catch (err) {
+    // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
+    if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
+    throw err;
+  }
   const blocks = [];
   const done = (extra) => ({ held: false, ...extra, tokens: sumTokens(...blocks) });
   const { fits } = planMod.sizePlanVisit({ proc, parts: input.parts });
@@ -324,7 +328,7 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
     blocks.push(r.block);
     if (end.ceiling) return done({ planState: 'ceiling' });
     if (end.passed) {
-      await step('Plan', () => planMod.writePlan(itemDir, planMod.scrubPlan(end.plan, ctx.github.scrub)));
+      await step('Plan', () => planMod.writePlan(itemDir, planMod.scrubPlan(end.plan, scrub)));
       return done({ planState: 'written' });
     }
     why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
@@ -373,7 +377,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     // validator takes a string only, never null.
     checkpoint.writeCheckpoint(itemDir, {
       v: 1, item: `replay#${n}`, process: `${proc.process}@${proc.version}`, route, card: 'replay', branch: `item/${n}-1`,
-      models: { implement: as(models.implement), read: as(models.read) }, commit: base, pushed: false,
+      models: Object.fromEntries(Object.entries(models).map(([k, m]) => [k, as(m)])), commit: base, pushed: false,
       last: { station: 'schedule', step: 'workspace', try: 1 }, roundTrips: 0, restarts: {}, worker: null, pr: null,
       base, starts: 0, startCard: null,
     }, deps.now);
@@ -410,7 +414,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     if (!models.write) stop('the models hold no write tier for the medium route');
     planned = await planTries({
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
-      keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention, proc, signal,
+      keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention, proc, signal, scrub,
     });
     if (planned.planState !== 'written') {
       const line = { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: planned.tokens, findings: null, ...(planned.held ? { held: planned.reason } : {}) };
@@ -585,8 +589,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
   }
 }
 
-// The harness's pass rule, one closed rule over the printed line: the first failing condition of five (a plan station that wrote no plan, on the medium route, is named after `held`), in this order, is
-// named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
+// The harness's pass rule, one closed rule over the printed line: the first failing condition of six, in this order, is
+// named; none failing is a pass. The second is a plan station that wrote no plan (medium route only), named after `held`. A listed finding is not open, so it does not fail the item (findings.openFindings).
 // `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
 // one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).

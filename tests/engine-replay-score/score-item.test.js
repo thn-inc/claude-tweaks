@@ -1247,6 +1247,33 @@ test('passOf reads a plan end: any planState but written fails the item, after h
   assert.deepStrictEqual(passOf({ held: 'x', planState: 'ceiling' }), { pass: false, failed: 'held: x' });
 });
 
+test('the plan written to the scratch folder keeps no path of this machine: its words pass the harness scrubber', async () => {
+  const scratch = scratchDir('replay-score-scratch-');
+  const title = `edit ${scratch}/work/src/a.js`;
+  const plan = { v: 1, tasks: [{ ...PLAN.tasks[0], title }] };
+  const l = planLauncher({ reply: () => JSON.stringify(plan) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS, scratch });
+  assert.strictEqual(r.line.planState, 'written');
+  const kept = fs.readFileSync(planPath(scratch), 'utf8');
+  assert.ok(!kept.includes(scratch), kept);
+  assert.ok(kept.includes('<scratch>/work/src/a.js'), kept);
+});
+
+test("a medium run's checkpoint records the models of every worker step of the route, as the engine's does", async () => {
+  const l = planLauncher();
+  const { scratch } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  const cp = JSON.parse(fs.readFileSync(path.join(scratch, 'items', 'replay-42', 'checkpoint.json'), 'utf8'));
+  assert.deepStrictEqual(cp.models, { implement: 'sonnet/medium', read: 'opus/medium', write: 'opus/high' });
+});
+
+test('a convention over the plan step\'s limit is not run; any other throw while building the visit surfaces as a throw', async () => {
+  const fx = fixture({ files: { 'docs/b-conv.md': 'x'.repeat(400000) } });
+  const over = await score({ fx, launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, issue: '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n', card: { ...CARD, conventions: [{ paths: ['src/a.js'], read: 'docs/b-conv.md' }] } });
+  assert.match(over.r.notRun, /the Plan visit could not be built: convention is 400000 characters/);
+  const bad = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, proc: { ...PROC, stations: { ...PROC.stations, plan: [] } } });
+  assert.match(bad.r.notRun, /^the scoring threw: /);
+});
+
 // ---- the merged change's own tests, laid over (mergedTests) ----
 const { mergedTestPaths, layOver } = require('../../tools/engine-replay-score/merged-tests');
 
