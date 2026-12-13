@@ -9,6 +9,8 @@
 //                                                branch deleted, the claim released, the folder removed -> { end: 'given-back', need, text }
 //   removeBranch(s, cp)                          the branch deleted once, recorded as `branchRemoved` -> { ok: true, cp } | { ok: false, detail }
 //   resumeGiveBack(s)                            the rerun run-item.js makes (not end.js's endFor) for a checkpoint whose ending is 'given-back'
+//   spentOf(s)                                   the points of every worker block of the item since its newest `planned` event (every
+//                                                step's, trips back included), weighed with weights.json; 0 when the weights are missing or invalid
 //
 // The act's steps, in order, each recorded and each skipped on a rerun: the move writes `ending` (with the raw worker words, which
 // the comment processes itself) and the event; the comment is read back by its marker before it is posted, then `ending.commented`;
@@ -25,6 +27,7 @@ const issues = require('./issues');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
 const end = require('./end');
+const deputyDay = require('./deputy-day');
 const { GIVEN_BACK_NEEDS } = require('./shapes');
 const { NEED_LABELS, givenBackMarker, lastLine, markerNeed } = require('./given-back-marker');
 
@@ -161,4 +164,14 @@ function resumeGiveBack(s) {
   return giveBack(s, cp, { where: e.where, need: e.need, words: e.words, built: e.built, spent: e.points });
 }
 
-module.exports = { givenBackComment, giveBack, removeBranch, resumeGiveBack };
+// The engine's whole spend on the item (#7018): what the report's guard counts for an item given back.
+function spentOf(s) {
+  const weights = deputyDay.readWeights(s.dir);
+  if (!weights.ok) return 0;
+  const mine = deputyDay.readEvents(s.dir).filter((e) => e && typeof e === 'object' && e.repo === s.slug && e.item === s.number);
+  let from = 0;
+  mine.forEach((e, i) => { if (e.kind === 'planned') from = i; });
+  return mine.slice(from).reduce((sum, e) => sum + (e.worker ? deputyDay.blockPoints(e.worker, weights.ok) : 0), 0);
+}
+
+module.exports = { givenBackComment, giveBack, removeBranch, resumeGiveBack, spentOf };
