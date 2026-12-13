@@ -159,6 +159,7 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
     engineMatcher: () => (login) => login === 'engine-bot',
     fileAtMain: (slug, p) => {
       calls.push(['fileAtMain', slug, p]);
+      if (p === '.claude-tweaks/policy.yml' && policies[slug] instanceof Error) throw policies[slug];
       if (p === '.claude-tweaks/policy.yml') return policies[slug] === undefined ? null : { text: policies[slug], sha7: 'bbbbbbb' };
       assert.strictEqual(p, CARD_PATH);
       const c = cards[slug];
@@ -413,6 +414,25 @@ test('with engine-takes-wider on, a part held by this engine whose door read fai
   const r = w.list({ checkpointOf: (item) => (item === `${w.A}#6` ? { item, last: null } : null) });
   assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
   assert.strictEqual(r.unread.has(w.A), false, 'the pass does not say it is not taking an item it holds');
+});
+
+test('a policy file that cannot be read puts every part in unread: the parts do not vanish as if the line were absent', (t) => {
+  const w = wideWorld(t, { policy: new GithubError('.claude-tweaks/policy.yml at acme/widgets', 'HTTP 502'), issues: [iss(1, SHAPED), PART(6), PART(7)] });
+  const r = w.list();
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6, 7]);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6, #7; they are not taken this pass`);
+  assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'no part is read');
+});
+
+test('with engine-takes-wider on, two parts blocked on the same issue read its merged state and the card once a pass; the next pass reads them again', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], bodies: { 'acme/widgets#6': BLOCKED, 'acme/widgets#7': BLOCKED }, merged: { 'acme/widgets#5': true } });
+  const mergedReads = () => w.f.calls.filter((c) => c.some((a) => String(a).includes('closedByPullRequestsReferences'))).length;
+  const cardReads = () => w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === CARD_PATH).length;
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [6, 7]);
+  assert.deepStrictEqual([mergedReads(), cardReads()], [1, 2], 'one merged-state read; the card once for the list and once for both parts');
+  w.list();
+  assert.deepStrictEqual([mergedReads(), cardReads()], [2, 4], 'a new pass reads them again');
 });
 
 test('AC13.1: candidatesOf never lists an engine-settings issue that also carries auto:build, ready and small', (t) => {

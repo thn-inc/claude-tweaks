@@ -9,13 +9,23 @@ const order = require(path.join(LIB, 'order'));
 const { GithubError } = require(path.join(LIB, 'claim'));
 
 const ok = (data) => ({ stdout: JSON.stringify({ data }), failure: null, status: null });
+// a GraphQL NOT_FOUND at repository.issue as the real client (claim.js api) returns it: gh exits 1, stdout null, gh's stdout at the end of `error`
+const notFoundReply = (number, data, path = ['repository', 'issue']) => ({ stdout: null, failure: 'network-failure', status: null, error: `exited with 1 gh: Could not resolve to an Issue with the number of ${number}.\n ${JSON.stringify({ data, errors: [{ type: 'NOT_FOUND', path, message: `Could not resolve to an Issue with the number of ${number}.` }] })}` });
 const flag = (args, key) => { const i = args.findIndex((a, k) => a.startsWith(`${key}=`) && (args[k - 1] === '-f' || args[k - 1] === '-F')); return i < 0 ? null : args[i].slice(key.length + 1); };
 
 // issues: { 'owner/name#N': { state, stateReason, pages: [[nodes]...] } }; parts: { 'owner/name#N': [[nodes]...] | null }
-function fake({ issues = {}, parts = {}, base = 'main', fail = null, home = 'acme/widgets' } = {}) {
+// prs: { 'owner/name#N': a pull request's REST JSON | a reply } — a number with no issue there is NOT_FOUND and read as that pull request
+function fake({ issues = {}, parts = {}, prs = {}, base = 'main', fail = null, home = 'acme/widgets' } = {}) {
   const calls = [];
   const clientFor = (repo) => ({
     api(args, call) {
+      if (call === 'read a pull request') {
+        const m = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(args[0]);
+        calls.push({ repo, call, args, query: null, cursor: null, asked: `${m[1]}#${m[2]}` });
+        const p = prs[`${m[1]}#${m[2]}`];
+        if (p === undefined) return { stdout: null, failure: null, status: 404, error: 'gh: Not Found (HTTP 404)' };
+        return p.reply || { stdout: JSON.stringify(p), failure: null, status: null };
+      }
       const owner = flag(args, 'owner'); const name = flag(args, 'name'); const number = flag(args, 'number'); const cursor = flag(args, 'cursor');
       const query = flag(args, 'query');
       calls.push({ repo, call, args, query, cursor, asked: `${owner}/${name}#${number}` });
@@ -29,6 +39,7 @@ function fake({ issues = {}, parts = {}, base = 'main', fail = null, home = 'acm
         return ok({ repository: { issue: { subIssues: { pageInfo: { hasNextPage: at + 1 < pages.length, endCursor: String(at + 1) }, nodes } } } });
       }
       const i = issues[key];
+      if (!i && prs[key] !== undefined) return notFoundReply(number, { repository: { defaultBranchRef: { name: base }, issue: null } });
       if (!i) return ok({ repository: { defaultBranchRef: { name: base }, issue: null } });
       const pages = i.pages || [[]];
       return ok({ repository: { defaultBranchRef: { name: base }, issue: { state: i.state, stateReason: i.stateReason || null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: at + 1 < pages.length, endCursor: String(at + 1) }, nodes: pages[at] || [] } } } });
@@ -124,7 +135,7 @@ test('blockingRefs reads body lines, cross-repo lines, symbolic lines and native
   assert.deepEqual(order.blockingRefs(issue, 'acme/widgets'), [
     { repo: 'acme/widgets', number: 4, text: '#4' },
     { repo: 'thn-inc/dispatch', number: 655, text: 'thn-inc/dispatch#655' },
-    { text: 'the engine part (left for thn-inc/other)', unreadable: true },
+    { text: 'the engine part (left for thn-inc/other)', unreadable: true, symbolic: true },
     { repo: 'acme/gadgets', number: 8, text: 'acme/gadgets#8' },
     { repo: 'acme/widgets', number: 9, text: '#9' },
   ]);
@@ -145,7 +156,7 @@ test('waitsOn lists what is unreadable or not merged in reference order and noth
   const issue = { body: 'Blocked by #4\nBlocked by #5\nBlocked by: later (left for a/b)\n', blockedBy: { nodes: [], totalCount: 0 } };
   assert.deepEqual(order.waitsOn({ github: g, slug: 'acme/widgets', issue }), [
     { repo: 'acme/widgets', number: 5, text: '#5', unreadable: false },
-    { repo: null, number: null, text: 'later (left for a/b)', unreadable: true },
+    { repo: null, number: null, text: 'later (left for a/b)', unreadable: true, symbolic: true },
   ]);
 });
 
@@ -189,9 +200,8 @@ test('listParts: an endpoint-level 404 is a failed read; a NOT_FOUND at the issu
   assert.throws(() => order.listParts({ github: fake({ fail: four04 }), slug: 'acme/widgets', number: 1 }), GithubError);
   const failed = { stdout: body, failure: 'network-failure', status: null, error: 'down' };
   assert.throws(() => order.listParts({ github: fake({ fail: failed }), slug: 'acme/widgets', number: 1 }), GithubError);
-  const notFound = { stdout: JSON.stringify({ data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'x' }] }), failure: 'network-failure', status: null };
-  assert.deepEqual(order.listParts({ github: fake({ fail: notFound }), slug: 'acme/widgets', number: 1 }), { missing: true });
-  const noRepo = { stdout: JSON.stringify({ errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'x' }] }), failure: 'network-failure', status: null };
+  assert.deepEqual(order.listParts({ github: fake({ fail: notFoundReply(1, { repository: { issue: null } }) }), slug: 'acme/widgets', number: 1 }), { missing: true });
+  const noRepo = notFoundReply(1, { repository: null }, ['repository']);
   assert.throws(() => order.listParts({ github: fake({ fail: noRepo }), slug: 'acme/widgets', number: 1 }), GithubError);
 });
 
@@ -218,4 +228,46 @@ test('repositories compare case-insensitively: the item\'s own repository named 
   const g = fake({ issues: { 'acme/widgets#4': { state: 'OPEN', pages: [[]] } } });
   order.waitsOn({ github: g, slug: 'acme/widgets', issue: { body: 'Blocked by ACME/Widgets#4\n', blockedBy: { nodes: [], totalCount: 0 } } });
   assert.deepEqual(g.calls.map((c) => c.repo), ['acme/widgets']);
+});
+
+test('a number that is no issue is read as a pull request: merged into the default branch is merged, anything else is not', () => {
+  const pull = (merged, state, ref = 'main', main = 'main') => ({ number: 5, state, merged, base: { ref, repo: { default_branch: main } } });
+  const at = (p) => order.mergedState({ github: fake({ prs: { 'acme/widgets#5': p } }), ref: REF });
+  assert.equal(at(pull(true, 'closed')), 'merged');
+  assert.equal(at(pull(false, 'open')), 'not-merged');
+  assert.equal(at(pull(false, 'closed')), 'not-merged', 'closed without merging');
+  assert.equal(at(pull(true, 'closed', 'feature')), 'not-merged', 'merged into another branch');
+  const g = fake({ prs: { 'acme/widgets#5': pull(true, 'closed') } });
+  order.mergedState({ github: g, ref: REF });
+  assert.deepEqual(g.calls.map((c) => [c.repo, c.call]), [['acme/widgets', 'read whether a blocking part is merged'], ['acme/widgets', 'read a pull request']]);
+  assert.equal(g.calls[1].args[0], 'repos/acme/widgets/pulls/5');
+});
+
+test('a pull request read that fails is unreadable, and an endpoint-level 404 on the issue read asks no pull request', () => {
+  const at = (p) => order.mergedState({ github: fake({ prs: { 'acme/widgets#5': p } }), ref: REF });
+  assert.equal(at({ reply: { stdout: null, failure: 'network-failure', status: null, error: 'down' } }), 'unreadable');
+  assert.equal(at({ reply: { stdout: null, failure: null, status: 404, error: 'gh: Not Found (HTTP 404)' } }), 'unreadable', 'neither an issue nor a pull request');
+  assert.equal(at({ reply: { stdout: 'not json', failure: null, status: null } }), 'unreadable');
+  assert.equal(at({ number: 5, merged: true, base: { ref: 'main' } }), 'unreadable', 'no default branch');
+  const four04 = fake({ fail: { stdout: null, failure: null, status: 404, error: 'gh: Not Found (HTTP 404)' } });
+  assert.equal(order.mergedState({ github: four04, ref: REF }), 'unreadable');
+  assert.deepEqual(four04.calls.map((c) => c.call), ['read whether a blocking part is merged']);
+});
+
+test('with a memo a blocker is read once however many items wait on it, its repository compared lowercased; a new memo reads again', () => {
+  const g = fake({ issues: { 'acme/widgets#5': { state: 'OPEN', pages: [[]] } } });
+  const issue = { body: 'Blocked by #5\n', blockedBy: { nodes: [], totalCount: 0 } };
+  const memo = new Map();
+  order.waitsOn({ github: g, slug: 'acme/widgets', issue, memo });
+  order.waitsOn({ github: g, slug: 'acme/widgets', issue, memo });
+  assert.equal(order.mergedState({ github: g, ref: { repo: 'ACME/Widgets', number: 5 }, memo }), 'not-merged');
+  assert.equal(g.calls.length, 1);
+  order.waitsOn({ github: g, slug: 'acme/widgets', issue, memo: new Map() });
+  assert.equal(g.calls.length, 2);
+  order.waitsOn({ github: g, slug: 'acme/widgets', issue });
+  assert.equal(g.calls.length, 3, 'no memo: every call reads');
+});
+
+test('isPart: a parent and no sub-issues of its own', () => {
+  assert.deepEqual([{ parent: 3, subIssues: 0 }, { parent: null, subIssues: 0 }, { parent: 3, subIssues: 2 }, { parent: null, subIssues: 2 }].map(order.isPart), [true, false, false, false]);
 });

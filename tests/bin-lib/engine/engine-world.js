@@ -102,7 +102,7 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], commentEdits: [], launches: [], testRuns: [], baseRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], baseQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, commentReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, mergedReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
     // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
     // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
     // (w.events_: GitHub's raw rows, of every issue in w.issues), a pull request's own events (w.prEvents: number -> rows; the
@@ -163,7 +163,7 @@ function world(t, opts = {}) {
   const pullJson = (pr) => ({
     number: pr.number, state: pr.state, merged: pr.merged === true, merged_by: pr.mergedBy || null, merge_commit_sha: pr.mergeCommit || null,
     // GitHub reports no mergeability for a closed pull request
-    head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk' }, mergeable: pr.state === 'closed' ? null : (pr.mergeable === undefined ? true : pr.mergeable),
+    head: { sha: headOf(pr), ref: pr.head || null }, base: { ref: 'trunk', repo: { default_branch: 'trunk' } }, mergeable: pr.state === 'closed' ? null : (pr.mergeable === undefined ? true : pr.mergeable),
     mergeable_state: pr.state === 'closed' ? 'unknown' : (pr.mergeableState || 'clean'), created_at: pr.createdAt || null, html_url: `https://${HOST}/${SLUG}/pull/${pr.number}`, draft: pr.draft === true,
     ...(Number.isInteger(pr.commits) ? { commits: pr.commits } : {}),
   });
@@ -444,17 +444,22 @@ function world(t, opts = {}) {
           return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
         }
         // order.js's reads (#7026): whether a blocking part is merged (an issue's `closingPulls`, absent: none; its `stateReason`, absent
-        // on a closed issue: COMPLETED; the default branch is trunk) and an order's parts (the issues whose `parent` is the number)
+        // on a closed issue: COMPLETED; the default branch is trunk) and an order's parts (the issues whose `parent` is the number).
+        // A number with no issue here is GraphQL's NOT_FOUND as gh gives it (exit 1, the answer on stdout); `mergedReadsDown` fails every merged-state read.
         if (/closedByPullRequestsReferences/.test(query) || /subIssues\(first:100/.test(query)) {
+          if (w.mergedReadsDown && /closedByPullRequestsReferences/.test(query)) return bad('gh: Server Error (HTTP 502)');
           const i = w.issues.get(Number(fields.number));
           const here = i && (i.repo || SLUG) === slug;
           const at = fields.cursor === undefined ? 0 : Number(fields.cursor);
           const page = (rows) => ({ pageInfo: { hasNextPage: rows.length > at + 100, endCursor: String(at + 100) }, nodes: rows.slice(at, at + 100) });
+          const missing = (repository) => ({ code: 1, signal: null, stdout: JSON.stringify({ data: { repository }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: `Could not resolve to an Issue with the number of ${fields.number}.` }] }), stderr: `gh: Could not resolve to an Issue with the number of ${fields.number}.\n`, error: 'exited with 1' });
           if (/subIssues\(first:100/.test(query)) {
-            const rows = !here ? null : [...w.issues.values()].filter((p) => p.parent === i.number).map((p) => ({ number: p.number, state: p.state, repository: { nameWithOwner: p.repo || SLUG } }));
-            return ok(JSON.stringify({ data: { repository: { issue: rows === null ? null : { subIssues: page(rows) } } } }));
+            if (!here) return missing({ issue: null });
+            const rows = [...w.issues.values()].filter((p) => p.parent === i.number).map((p) => ({ number: p.number, state: p.state, repository: { nameWithOwner: p.repo || SLUG } }));
+            return ok(JSON.stringify({ data: { repository: { issue: { subIssues: page(rows) } } } }));
           }
-          return ok(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'trunk' }, issue: !here ? null : { state: i.state, stateReason: i.stateReason || (i.state === 'CLOSED' ? 'COMPLETED' : null), closedByPullRequestsReferences: page(i.closingPulls || []) } } } }));
+          if (!here) return missing({ defaultBranchRef: { name: 'trunk' }, issue: null });
+          return ok(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'trunk' }, issue: { state: i.state, stateReason: i.stateReason || (i.state === 'CLOSED' ? 'COMPLETED' : null), closedByPullRequestsReferences: page(i.closingPulls || []) } } } }));
         }
         // the client's own issue read (realReads): the issue of w.issues in GraphQL's shape, or GraphQL's NOT_FOUND
         if (w.realReads && /issue\(number:\$number\)\{ number title/.test(query)) {

@@ -1476,10 +1476,35 @@ test('a blocking issue in a repository with no token reads state unknown', (t) =
 
 test('a read of the blocking issue that fails reads state unknown, and the code is 1', (t) => {
   const w = walkWorld(t);
+  w.mergedReadsDown = true; // the blocker's merged-state read fails
+  const r = ask(w);
+  assert.strictEqual(waitsOf(r.lines)[2], '  acme/widgets #7012   waits for #7010 (state unreadable) · state unknown');
+  assert.strictEqual(r.code, 1);
+});
+
+test('a read made to place a readable blocker that fails (its stop card\'s comments) reads state unknown, and the code is 1', (t) => {
+  const w = walkWorld(t);
   w.commentReadsDown = true;
   const r = ask(w);
   assert.strictEqual(waitsOf(r.lines)[2], '  acme/widgets #7012   waits for #7010 · state unknown');
   assert.strictEqual(r.code, 1);
+});
+
+test('a stop card a later stop edited dates the wait from its last edit, not its first post', (t) => {
+  const w = walkWorld(t);
+  w.comments[w.comments.length - 1].updatedAt = new Date(w.now - 5 * HOUR_MS).toISOString(); // posted two days ago, edited by today's stop
+  assert.strictEqual(waitsOf(ask(w).lines)[2], '  acme/widgets #7012   waits for #7010 · with no lane since today: not `ready` since a stop on 2026-11-30');
+});
+
+test('a blocker line naming a part not filed yet waits as not filed yet, no state unknown: the code stays 0', (t) => {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(40, part(40, 'Blocked by: the engine part (left for acme/widgets)'));
+  const r = ask(w);
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #40   waits for the engine part (left for acme/widgets) · not filed yet']);
+  assert.strictEqual(r.code, 0);
 });
 
 test('with the setting line absent no waits section is printed', (t) => {
@@ -1705,4 +1730,27 @@ test('a project card the door cannot use makes every part read as could not be r
   assert.strictEqual(r.code, 1);
   assert.strictEqual(r.lines[1], "  the engine's              none");
   assert.ok(r.lines[2].includes('#7001 could not be read') && r.lines[2].includes('#7008 could not be read'), r.lines[2]);
+});
+
+test('--order: a blocker line naming a part not filed yet still holds the part, and the code stays 0', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7004, sized(7004, 'low', 'Blocked by: the engine part (left for acme/widgets)', ['src/a.js']));
+  const r = orderOf(w);
+  assert.ok(r.lines[1].includes('#7004 small, waits for the engine part (left for acme/widgets)'), r.lines[1]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('--order: a grant is counted with the permissions of the part\'s own repository: an admin of one repository is no admin of another', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const asked = [];
+  // every account reads in thn-inc/dispatch, build-admin (who put auto:build on) included
+  const readOnly = { ...theirs, api: (args, call) => { if (/\/collaborators\/[^/]+\/permission$/.test(String(args[0]))) { asked.push(args[0]); return { stdout: JSON.stringify({ permission: 'read', role_name: 'read' }), failure: null, status: null }; } return theirs.api(args, call); } };
+  const github = { ...w.github, for: (repo) => (repo === 'thn-inc/dispatch' ? readOnly : w.github.for(repo)) };
+  const r = orderOf(w, { github });
+  assert.ok(r.lines[1].startsWith("  the engine's              #7001 small · "), r.lines[1]);
+  assert.ok(r.lines[1].includes('thn-inc/dispatch #655 small, no grant'), r.lines[1]);
+  assert.ok(asked.length > 0 && asked.every((p) => p.startsWith('repos/thn-inc/dispatch/')), asked.join(', '));
 });

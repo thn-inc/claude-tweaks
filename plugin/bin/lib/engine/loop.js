@@ -44,6 +44,7 @@ const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
 const door = require('./door');
+const { isPart } = require('./order');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
@@ -175,7 +176,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const unread = [];
   const quiet = [];
   // behind the setting line a part of an order (a parent, no sub-issues) is the door's to decide; one it gives to the engine is asked like a small single
-  const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent !== null && i.subIssues === 0 && (!claimed(i) || held(i)));
+  const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isPart(i) && (!claimed(i) || held(i)));
   const taken = engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet });
   const asked = [...single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))), ...taken].sort((a, b) => a.number - b.number);
   const states = asked.length
@@ -206,22 +207,28 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
 // once (the policy it parsed is handed to every part's door read), and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
 // A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
 // repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
+// A policy file that cannot be read is not "the line is absent": every part goes to `unread` likewise.
+// One pass reads each blocker's merged state once (`memo`) and the card and convention documents once (door.cachedFiles); the next
+// pass calls this again and reads them afresh.
 // `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
-function engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet }) {
+function engineParts({ github: client, repo, parts, permissions, doorWho, held, unread, quiet }) {
   if (parts.length === 0) return [];
+  const github = door.cachedFiles(client);
+  const notRead = (i) => { unread.push(i.number); if (held(i)) quiet.push(i.number); };
   const read = door.readSetting(github, repo);
+  if (read.settingUnread) { parts.forEach(notRead); return []; }
   if (!read.setting.wider) return [];
   const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
   const proc = who.process || loadProcess();
+  const memo = new Map();
   const taken = [];
   for (const i of parts) {
     try {
-      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat });
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat, memo });
       if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
     } catch (err) {
       if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;
-      unread.push(i.number);
-      if (held(i)) quiet.push(i.number);
+      notRead(i);
     }
   }
   return taken;

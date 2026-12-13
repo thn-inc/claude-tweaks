@@ -26,18 +26,17 @@ const SCREEN = { card: { screens: ['src/**'], conventions: [] } };
 const OVER = { conventionChars: MATERIAL.convention + 1 };
 const said = (v) => (v.verdict === null ? ['outside', v.outside] : [v.verdict, v.reason || v.route]);
 
-const PART = issue({ parent: 3 });
-const BLOCKED = base({ blockedBy: ['#5'] });
+// [id, facts, the verdict with the setting line absent, the verdict with engine-takes-small and engine-takes-wider on]
 const FIXTURES = [
-  ['AC1.1', issue({ labels: MEDIUM }), ['session', 'not-small']],
-  ['AC1.2', base({ setAside: true }), ['session', 'set-aside']],
-  ['AC1.3', PART, ['session', 'part-of-an-order']],
-  ['AC1.3', issue({ subIssues: 2 }), ['session', 'part-of-an-order']],
-  ['AC1.4', base(SCREEN), ['session', 'screen-path']],
-  ['AC1.5', issue({ body: LONG }), ['session', 'body-too-long']],
-  ['AC1.6', base(OVER), ['session', 'conventions-too-long']],
-  ['AC1.7', BLOCKED, ['waits', 'blocked']],
-  ['AC1.8', base(), ['engine', 'small']],
+  ['AC1.1', issue({ labels: MEDIUM }), ['session', 'not-small'], ['session', 'not-small']],
+  ['AC1.2', base({ setAside: true }), ['session', 'set-aside'], ['session', 'set-aside']],
+  ['AC1.3', issue({ parent: 3 }), ['session', 'part-of-an-order'], ['engine', 'small']],
+  ['AC1.3', issue({ subIssues: 2 }), ['session', 'part-of-an-order'], ['session', 'part-of-an-order']],
+  ['AC1.4', base(SCREEN), ['session', 'screen-path'], ['session', 'screen-path']],
+  ['AC1.5', issue({ body: LONG }), ['session', 'body-too-long'], ['session', 'body-too-long']],
+  ['AC1.6', base(OVER), ['session', 'conventions-too-long'], ['session', 'conventions-too-long']],
+  ['AC1.7', base({ blockedBy: ['#5'] }), ['waits', 'blocked'], ['waits', 'part-not-merged']],
+  ['AC1.8', base(), ['engine', 'small'], ['engine', 'small']],
 ];
 
 test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line absent each fixture gets the lane admit gives today', () => {
@@ -47,10 +46,7 @@ test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line abs
 });
 
 test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict but a part (it goes on) and a wait (it waits for a part)', () => {
-  for (const [id, facts, want] of FIXTURES) {
-    const wider = facts === PART ? ['engine', 'small'] : facts === BLOCKED ? ['waits', 'part-not-merged'] : want;
-    assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), wider, id);
-  }
+  for (const [id, facts, , wider] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), wider, id);
 });
 
 const WIDER = { setting: { small: true, wider: true } };
@@ -98,6 +94,15 @@ test('gatherDoor: behind the setting line a blocker waits until merged, and wait
   assert.deepStrictEqual([done.facts.blockedBy, done.waits], [[], []]);
   const off = door.gatherDoor({ github: blockedWorld().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} });
   assert.deepStrictEqual([off.facts.blockedBy, off.waits], [['#5'], []]);
+});
+
+test('with the setting line on, a part whose blocking reference cannot be read waits part-not-merged, its state unreadable', () => {
+  const w = withIssue(world(), { parent: 3, body: 'Blocked by #5\n\n### Key Files\n\n- `src/a.js`\n' }); // the world answers no state for #5: the read fails
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } });
+  assert.deepStrictEqual(g.waits, [{ repo: SLUG, number: 5, text: '#5 (state unreadable)', unreadable: true }]);
+  const v = verdict(g.facts, RELEASE);
+  assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5 (state unreadable)']]);
+  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5 (state unreadable): a blocking issue is not merged');
 });
 
 test('AC5.4 AC5.5: settingUnread is only reported: it changes no verdict', () => {

@@ -25,6 +25,7 @@ const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
 const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
 const door = require('./door');
+const { isPart } = require('./order');
 const lock = require('./lock');
 const { readItems } = require('./checkpoint');
 const { evaluateAdmission } = require('../driver/admission');
@@ -128,7 +129,7 @@ function readSingles({ github, slug, dir, machine = os.hostname(), machineId, no
   const repoName = slug.slice(slug.indexOf('/') + 1);
   const wider = door.settingOf(flat, false).setting.wider;
   const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
-  const countedPart = (i) => wider && i.parent !== null && i.subIssues === 0 && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
+  const countedPart = (i) => wider && isPart(i) && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
   const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
   const withParts = singles.some((i) => i.parent !== null); // parts are counted only behind the setting line
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);

@@ -127,14 +127,8 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine, id = loc
 // `waits`: the items the door holds for a blocking part not merged (behind the setting line), `on` order.waitsOn's entries. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
-// One read of a file on main per repository and path in this run: the card and the convention documents are the same for every item.
-// A failed read throws and is not kept.
-function cachedFiles(client) {
-  const files = new Map();
-  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
-}
 function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.readMachineId(dir) }) {
-  const github = cachedFiles(client);
+  const github = door.cachedFiles(client); // one read of the card and each convention document in this run
   return repos.map((repo) => {
     try {
       const permissions = new Map();
@@ -165,11 +159,13 @@ function refsText(texts) {
 
 const DAY_MS = 24 * 3600 * 1000;
 const UNKNOWN = { kind: 'unknown', text: 'state unknown' };
+const NOT_FILED = { kind: 'not-filed', text: 'not filed yet' }; // a symbolic blocker line: a part not filed, no read failed
 const NOT_READY = "not `ready`";
 
 // Where one blocking ref is, one hop only (its own blockers are asked whether they hold it, never placed in turn): the first
 // that applies of this machine's checkpoint, a live claim, a blocker of its own, closed, not ready, ready. -> { kind, text }
 function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
+  if (ref.symbolic) return NOT_FILED;
   if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
   const cp = cps.find((c) => c.item === `${ref.repo}#${ref.number}`);
   if (cp) {
@@ -201,11 +197,12 @@ function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
     const card = pulls.comments(client, ref.repo, ref.number)
       .filter((c) => String(c.body).trimEnd().split(/\r?\n/).pop() === marker && isMine(c.login))
       .reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
-    const stopped = card === null ? NaN : Date.parse(card.createdAt);
+    const at = card === null ? null : card.updatedAt || card.createdAt; // end.js edits the card in place on a later stop: its last edit is the stop
+    const stopped = at === null ? NaN : Date.parse(at);
     if (Number.isNaN(stopped)) return { kind: 'not-ready', text: `with no lane: ${NOT_READY}` };
     const days = Math.floor((ms - stopped) / DAY_MS);
     const since = days < 1 ? 'since today' : `for ${days} ${days === 1 ? 'day' : 'days'}`;
-    return { kind: 'not-ready', text: `with no lane ${since}: ${NOT_READY} since a stop on ${card.createdAt.slice(0, 10)}` };
+    return { kind: 'not-ready', text: `with no lane ${since}: ${NOT_READY} since a stop on ${at.slice(0, 10)}` };
   } catch (err) {
     if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return UNKNOWN;
     throw err;
@@ -218,6 +215,7 @@ function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
 // status call (a ref several items wait for is read once).
 function waitText(ctx, on) {
   const placeOnce = (ref) => {
+    if (ref.symbolic) return NOT_FILED;
     if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
     const key = `${ref.repo}#${ref.number}`;
     if (!ctx.memo.has(key)) ctx.memo.set(key, placeOf(ctx, ref));
@@ -488,27 +486,31 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
   if (listed.none) return { lines: [`${name} is not an order: it has no parts`], code: 1 };
   const clients = new Map(); // one client, with its own file cache, per repository
   const clientOf = (repo) => {
-    if (!clients.has(repo)) clients.set(repo, cachedFiles(repo === slug || typeof github.for !== 'function' ? github : github.for(repo)));
+    if (!clients.has(repo)) clients.set(repo, door.cachedFiles(repo === slug || typeof github.for !== 'function' ? github : github.for(repo)));
     return clients.get(repo);
   };
   const settings = new Map();
-  const permissions = new Map();
+  const permissions = new Map(); // repo -> (login -> permission): a right in one repository says nothing of another
+  const permissionsOf = (repo) => {
+    if (!permissions.has(repo)) permissions.set(repo, new Map());
+    return permissions.get(repo);
+  };
   const release = { process: proc };
   const lanes = { engine: [], session: [], merge: [] };
   const guarded = [];
   let code = 0;
   for (const part of listed.parts) {
-    const label = shown(part.repo, part.number);
+    const partLabel = shown(part.repo, part.number);
     try {
       const client = clientOf(part.repo);
       if (!settings.has(part.repo)) settings.set(part.repo, door.readSetting(client, part.repo));
       const setting = settings.get(part.repo);
       if (setting.settingUnread) { // an unreadable policy file is not "the line is absent": no verdict is guessed
         code = 1;
-        lanes.session.push(`${label} could not be read`);
+        lanes.session.push(`${partLabel} could not be read`);
         continue;
       }
-      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions, host: machine, machine: id, now, process: proc, policy: setting.flat, everything: true });
+      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions: permissionsOf(part.repo), host: machine, machine: id, now, process: proc, policy: setting.flat, everything: true });
       const { facts } = got;
       const met = { ...facts, claim: 'none', granted: true, blockedBy: [], issue: { ...facts.issue, state: 'OPEN', labels: [...new Set([...facts.issue.labels, LABELS.READY])] } };
       const v = door.verdict(met, release);
@@ -531,16 +533,16 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
         let held = [];
         if (facts.blockedBy.length) held = got.waits;
         else if (facts.setting.wider && !labels.includes(LABELS.READY)) held = waitsOn({ github: client, slug: part.repo, issue: got.issue });
-        if (held.some((h) => h.unreadable)) code = 1; // a blocker whose state cannot be read is a state unknown, as the waits rows count it
+        if (held.some((h) => h.unreadable && !h.symbolic)) code = 1; // a blocker whose state cannot be read is a state unknown, as the waits rows count it; a part not filed yet is not
         const blocking = facts.blockedBy.length ? facts.blockedBy : held.map((h) => h.text);
         if (blocking.length) holds.push(`waits for ${refsText(blocking)}`);
-        if (facts.keyFiles.some((f) => matchesAny(f, guardedGlobs(got.card)))) guarded.push(label);
+        if (facts.keyFiles.some((f) => matchesAny(f, guardedGlobs(got.card)))) guarded.push(partLabel);
       }
-      lanes[v.verdict === 'engine' ? 'engine' : 'session'].push(`${label} ${[text, ...holds].join(', ')}`);
+      lanes[v.verdict === 'engine' ? 'engine' : 'session'].push(`${partLabel} ${[text, ...holds].join(', ')}`);
     } catch (err) {
       if (!err || !READ_FAULTS.has(err.name)) throw err;
       code = 1;
-      lanes.session.push(`${label} could not be read`);
+      lanes.session.push(`${partLabel} could not be read`);
     }
   }
   if (guarded.length) lanes.merge.push(`${refsText(guarded)} ${guarded.length === 1 ? 'names a guarded path in its key files' : 'name a guarded path in their key files'}: yours to read`);

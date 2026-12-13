@@ -48,7 +48,6 @@ const REASON_WORDS = Object.freeze({
 
 const CARD_PATH = '.claude-tweaks/project-card.yml';
 const POLICY_PATH = '.claude-tweaks/policy.yml';
-const NATIVE_UNREADABLE = 'native blockers (state unreadable)';
 
 // The reader's GitHub-reading modules, required on first use: requiring this file loads none of them (nor node:child_process).
 let loaded = null;
@@ -56,8 +55,8 @@ function lib() {
   if (loaded === null) {
     const claim = require('./claim');
     const labels = require('./admin-labels');
-    const deps = require('../issues/record-dependencies');
     const refs = require('../issues/cross-repo-refs');
+    const order = require('./order');
     loaded = {
       GithubError: claim.GithubError,
       readClaim: claim.readClaim,
@@ -65,15 +64,13 @@ function lib() {
       issueLabelState: labels.issueLabelState,
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
-      parseDependencies: deps.parseDependencies,
-      partitionByOpenBodyBlockers: deps.partitionByOpenBodyBlockers,
-      parseCrossRepoDependencies: refs.parseCrossRepoDependencies,
       parseCrossRepoRef: refs.parseCrossRepoRef,
       GRAPHQL_INT_MAX: refs.GRAPHQL_INT_MAX,
-      bodyForeignBlockers: require('../issues/cross-repo-states').bodyForeignBlockers,
       extractKeyFiles: require('../issues/grouping').extractKeyFiles,
       parseFlatLines: require('../policy-schema').parseFlatLines,
-      waitsOn: require('./order').waitsOn,
+      waitsOn: order.waitsOn,
+      blockingEntries: order.blockingEntries,
+      UNREADABLE: order.UNREADABLE,
     };
   }
   return loaded;
@@ -212,28 +209,32 @@ function keyFilesOf(issue) {
   return out;
 }
 
-// -> the refs that hold the item: [] when nothing blocks.
+// -> the refs that hold the item: [] when nothing blocks. The references are order.blockingEntries' (one parser); each is held
+// here until it is closed: body numbers, then cross-repository lines, then symbolic lines, then native links.
 function blockers({ github, slug, issue }) {
-  const { parseDependencies, partitionByOpenBodyBlockers, parseCrossRepoDependencies, bodyForeignBlockers } = lib();
-  const states = {};
-  for (const ref of parseCrossRepoDependencies(issue.body)) states[ref] = foreignState(github, ref);
-  const foreign = bodyForeignBlockers([{ number: issue.number, body: issue.body }], {
-    states,
-    spawn: () => { throw new Error('a foreign blocker state was not supplied'); },
-    stderr: () => {},
-  });
-  const open = new Set(parseDependencies(issue.body).filter((n) => localState(github, slug, n) !== 'CLOSED'));
-  const refs = partitionByOpenBodyBlockers([{ number: issue.number, body: issue.body }], open, foreign).excluded.flatMap((e) => e.blockedBy.map((b) => (typeof b === 'number' ? `#${b}` : b)));
-  const native = issue.blockedBy || { nodes: [], totalCount: 0 };
-  if (native.totalCount > native.nodes.length) refs.push(NATIVE_UNREADABLE);
-  for (const n of native.nodes) {
-    if (!n || typeof n !== 'object') { refs.push(NATIVE_UNREADABLE); continue; }
-    const repo = n.repository && typeof n.repository.nameWithOwner === 'string' ? n.repository.nameWithOwner : null;
-    if (repo === null) { refs.push(`#${n.number} (state unreadable)`); continue; }
-    const state = n.state === 'OPEN' || n.state === 'CLOSED' ? n.state : null;
-    if (state === 'CLOSED') continue;
-    const same = repo.toLowerCase() === slug.toLowerCase();
-    refs.push(`${same ? '' : repo}#${n.number}${state === null ? ' (state unreadable)' : ''}`);
+  const { blockingEntries, parseCrossRepoRef, GRAPHQL_INT_MAX, UNREADABLE } = lib();
+  const entries = blockingEntries(issue, slug);
+  const foreign = new Map();
+  for (const e of entries) if (e.kind === 'cross') foreign.set(e.ref, foreignState(github, e.ref)); // the foreign states are read before the local ones
+  const local = new Map();
+  for (const e of entries) if (e.kind === 'body' && !local.has(e.number)) local.set(e.number, localState(github, slug, e.number));
+  const refs = [];
+  for (const e of entries) {
+    if (e.kind === 'body') { if (local.get(e.number) !== 'CLOSED') refs.push(`#${e.number}`); continue; }
+    if (e.kind === 'cross') {
+      const parsed = parseCrossRepoRef(e.ref);
+      if (!parsed) { refs.push(`${e.ref}${UNREADABLE}`); continue; }
+      const state = foreign.get(e.ref);
+      if (state === 'CLOSED') continue;
+      refs.push(`${parsed.repository}#${parsed.number > GRAPHQL_INT_MAX ? parsed.digits : parsed.number}${state === 'OPEN' ? '' : UNREADABLE}`);
+      continue;
+    }
+    if (e.kind === 'native' && !e.unreadable) {
+      if (e.state === 'CLOSED') continue;
+      refs.push(`${e.text}${e.state === 'OPEN' ? '' : UNREADABLE}`);
+      continue;
+    }
+    refs.push(e.text); // a symbolic line, or a native link that cannot be read
   }
   return [...new Set(refs)];
 }
@@ -268,7 +269,8 @@ function readSetting(github, slug) {
 
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
 // them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
-function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, everything = false }) {
+// `memo` (a Map, optional): the pass's merged-state reads, handed to order.waitsOn so a blocker several parts wait on is read once.
+function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, everything = false, memo }) {
   const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, unreadableError, waitsOn } = lib();
   const where = `${slug}#${number}`;
   const issue = given || github.issue(slug, number); // a GithubError (a 404 included) propagates
@@ -292,7 +294,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const { policyRead, ...setting } = policy !== undefined ? settingOf(policy, false) : inLine ? readSetting(github, slug) : { ...settingOf({}, false), policyRead: undefined }; // policyRead: undefined for a handed policy, a failed read, or an item not in line (closed or not ready), whose policy file is not read
   // behind the setting line a blocker holds the item until it is merged (order.waitsOn); without it, until it is closed
   const wider = inLine && setting.setting.wider;
-  const waits = wider ? waitsOn({ github, slug, issue }) : [];
+  const waits = wider ? waitsOn({ github, slug, issue, memo }) : [];
   let blockedBy = [];
   if (wider) blockedBy = waits.map((w) => w.text);
   else if (inLine) blockedBy = blockers({ github, slug, issue });
@@ -341,4 +343,11 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
 
 const readDoorFacts = (args) => gatherDoor(args).facts;
 
-module.exports = { verdict, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
+// One read of a file on main per repository and path for the client it wraps: the card and the convention documents are the same
+// for every item of a call or a pass. A failed read throws and is not kept. A new call or pass wraps the client again.
+function cachedFiles(client) {
+  const files = new Map();
+  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
+}
+
+module.exports = { verdict, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };

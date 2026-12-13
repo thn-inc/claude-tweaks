@@ -795,6 +795,7 @@ test('AC5: with the setting line on, a part\'s plan carries its order; a single 
   assert.deepStrictEqual([r.ok, r.plan.order], [true, order]);
   assert.strictEqual(run(withIssue(world(), { order: null }), { policy: WIDER_POLICY }).plan.order, null, 'a single item');
   assert.strictEqual(run(world()).plan.order, null, 'no line');
-  assert.strictEqual((run(withIssue(world(), { parent: 3, subIssues: 2, order }), { policy: WIDER_POLICY }).plan || {}).order || null, null, 'a parent that has sub-issues of its own is no part');
+  const parent = run(withIssue(world(), { parent: 3, subIssues: 2, order }), { policy: WIDER_POLICY });
+  assert.deepStrictEqual([parent.ok, parent.refused, parent.plan], [false, 'part-of-an-order', undefined], 'a parent that has sub-issues of its own is no part: refused, so no plan carries an order');
   assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
 });
