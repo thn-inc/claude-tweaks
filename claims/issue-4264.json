@@ -1,6 +1,8 @@
 {
-  "released": true,
-  "runId": "2026-11-26T162222-drive-4264",
-  "reason": "drive.js settle: express-escalated at commit",
-  "releasedAt": "2026-11-26T16:39:41.789Z"
+  "runId": "2026-12-13T071402-engine-4264",
+  "claimedAt": "2026-12-13T07:14:06.537Z",
+  "ttlHours": 8760,
+  "host": "Thomass-MacBook-Pro-3376.local",
+  "machine": "00ddebc5-27b9-45e0-8549-e5bf32c73643",
+  "release": "6.196.0"
 }
