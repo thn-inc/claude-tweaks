@@ -149,6 +149,20 @@ test('fileAtMain: reads the default branch once per slug', () => {
   assert.deepStrictEqual(branchReads[0], ['api', 'repos/o/r', '-q', '.default_branch']);
 });
 
+test('fileSizeAtMain: the contents API size through the session\'s gh, and withFileCache asks once per slug and path', () => {
+  const { gh, calls } = fakeGh((args) => (args[1] === 'repos/o/r' ? 'main\n' : JSON.stringify({ type: 'file', size: 10007358, encoding: 'none', content: '' })));
+  assert.deepStrictEqual(createDoorGithub({ gh }).fileSizeAtMain('o/r', 'a/big.md'), { size: 10007358 });
+  const cached = withFileCache(createDoorGithub({ gh }));
+  const before = calls.length;
+  assert.deepStrictEqual(cached.fileSizeAtMain('o/r', 'a/big.md'), { size: 10007358 });
+  assert.deepStrictEqual(cached.fileSizeAtMain('o/r', 'a/big.md'), { size: 10007358 });
+  assert.strictEqual(calls.length - before, 2); // the default branch, then the file: once
+  let n = 0;
+  const inner = withFileCache({ fileSizeAtMain: () => { n++; return { size: 1 }; } });
+  inner.fileSizeAtMain('o/r', 'a'); inner.fileSizeAtMain('o/r', 'a'); inner.fileSizeAtMain('o/r', 'b');
+  assert.strictEqual(n, 2);
+});
+
 test('withFileCache: one read per path; a throw is not kept', () => {
   let n = 0;
   let broken = true;

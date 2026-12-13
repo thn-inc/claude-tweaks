@@ -15,7 +15,7 @@ function lib() {
     const store = require('../issues/claim-store');
     loaded = {
       GithubError: claim.GithubError, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
-      settleRead: claim.settleRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain,
+      settleRead: claim.settleRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain, readSizeAtMain: claim.readSizeAtMain,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -79,14 +79,25 @@ function createDoorGithub({ gh }) {
     return readFileAtMain(must, defaultBranch, slug, filePath);
   }
 
+  // -> { size } | null when the file is not on the default branch
+  function fileSizeAtMain(slug, filePath) {
+    const { checkSlug, readSizeAtMain } = lib();
+    checkSlug(slug);
+    return readSizeAtMain(must, defaultBranch, slug, filePath);
+  }
+
   // The session cannot know the engine's login, and the door's label counts (auto:build, set-aside) are an admin's, never the engine's.
-  return { issue, api, fileAtMain, isEngine: () => false, engineMatcher: () => () => false };
+  return { issue, api, fileAtMain, fileSizeAtMain, isEngine: () => false, engineMatcher: () => () => false };
 }
 
 // One read per slug and path per client; a failed read throws and is not kept (the shape engine/status.js's doorRows uses).
 function withFileCache(client) {
   const files = new Map();
-  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
+  const sizes = new Map();
+  const cached = (map, read) => (slug, p) => { const key = `${slug}\0${p}`; if (!map.has(key)) map.set(key, read(slug, p)); return map.get(key); };
+  const out = { ...client, fileAtMain: cached(files, (slug, p) => client.fileAtMain(slug, p)) };
+  if (client.fileSizeAtMain) out.fileSizeAtMain = cached(sizes, (slug, p) => client.fileSizeAtMain(slug, p));
+  return out;
 }
 
 module.exports = { createDoorGithub, withFileCache };
