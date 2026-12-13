@@ -484,13 +484,45 @@ const REOPEN_LOG = [
 test('a closed issue, same set, after a merge: reopened, comment holds the new output, ready removed', async () => {
   const w = closedWorld();
   const r = await call(issue.onRetried, w, filedFor(), { claim: 'absent' });
-  assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'reopen an issue PATCH /issues/101', 'remove a label DELETE /issues/101/labels/ready']);
+  assert.deepStrictEqual(log(w), [...REOPEN_LOG, 'remove a label DELETE /issues/101/labels/ready', 'reopen an issue PATCH /issues/101']);
   assert.equal(w.issues.get(101).state, 'open');
   assert.deepStrictEqual(w.issues.get(101).labels, ['size:low', 'type:bug']);
   assert.ok(commentsOf(w, 101)[0].startsWith('The fix merged and main at a0f99e6 still fails the same 11 tests on the engine\'s machine. This issue is open again and ready is off.\n'));
   assert.ok(commentsOf(w, 101)[0].includes('run-liveness.test.js'));
   assert.deepStrictEqual(r.patches, []);
   assert.deepStrictEqual(r.claimReads, [101]);
+});
+
+test('a failed removal of ready leaves the issue closed; the next call removes it and reopens, with no second comment', async () => {
+  const w = closedWorld();
+  const api = w.api;
+  let refuse = true;
+  w.api = (args, c) => (c === 'remove a label' && refuse ? bad(500) : api(args, c));
+  const failing = filedFor();
+  const first = await call(issue.onRetried, w, failing);
+  assert.equal(first.said.length, 1);
+  assert.equal(w.issues.get(101).state, 'closed');
+  assert.ok(w.issues.get(101).labels.includes('ready'));
+  refuse = false;
+  await call(issue.onRetried, w, failing);
+  assert.equal(w.issues.get(101).state, 'open');
+  assert.ok(!w.issues.get(101).labels.includes('ready'));
+  assert.equal(commentsOf(w, 101).length, 1);
+});
+
+test('a second failed fix at another base reopens with its own comment; a repeat at the same base posts none', async () => {
+  const w = closedWorld();
+  await call(issue.onRetried, w, filedFor());
+  w.issues.get(101).state = 'closed'; // as a crash before the engine saw the reopen leaves it, for the repeat at the same base
+  await call(issue.onRetried, w, filedFor());
+  assert.equal(commentsOf(w, 101).length, 1, 'a crash-repeat at the same base posts one comment');
+  w.issues.get(101).state = 'closed';
+  w.issues.get(101).labels.push('ready');
+  await call(issue.onRetried, w, { ...filedFor(), base: 'b'.repeat(40) });
+  assert.equal(commentsOf(w, 101).length, 2);
+  assert.ok(commentsOf(w, 101)[1].startsWith('The fix merged and main at bbbbbbb still fails'));
+  assert.equal(w.issues.get(101).state, 'open');
+  assert.notEqual(issue.commentMarker('claude-tweaks', 'reopened', entry('main')), issue.commentMarker('claude-tweaks', 'reopened', entry('main', { base: 'b'.repeat(40) })));
 });
 
 test('a closed issue with no ready label is reopened with no label call', async () => {
@@ -779,6 +811,21 @@ test('an adopted issue of another base gets the changed comment once; one of thi
   seed(same, 101, { body: 'Body.\n' + markerLine('widgets', BASE, 'main') });
   await call(issue.onFailing, same, entry('main'));
   assert.equal(commentsOf(same, 101).length, 0);
+});
+
+test('a failed changed comment inside adopt records nothing, so the next call posts it', async () => {
+  const w = world({ refuseComment: true });
+  seed(w, 101, { body: 'Body.\n' + markerLine('widgets', 'c'.repeat(40), 'main') });
+  const failing = entry('main');
+  const first = await call(issue.onFailing, w, failing);
+  assert.deepStrictEqual(first.patches, []);
+  assert.equal(commentsOf(w, 101).length, 0);
+  w.refuseComment = false;
+  const second = await call(issue.onFailing, w, failing);
+  assert.equal(commentsOf(w, 101).length, 1);
+  assert.ok(commentsOf(w, 101)[0].startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n'));
+  assert.deepStrictEqual(second.patches, [{ issue: 101, filedTests: KEY(failing), filedChanged: 'main' }]);
+  assert.equal(w.issues.size, 1);
 });
 
 test('the claim variant of a reopened or passed comment hashes apart from the plain one', async () => {

@@ -260,16 +260,18 @@ const verdictWords = (failing) => ({
 }[formOf(failing)]);
 
 // The claim variant of a reopened or passed comment is another text, so it hashes apart: a plain comment posted after the claim is
-// released is not taken for the claim one's repeat.
-function keyHash(failing, claimed = false) {
+// released is not taken for the claim one's repeat. base is given for a reopened comment alone: a reopen is per base, so a second
+// failed fix (the same set at a later base) posts its own comment, while a crash's repeat at the same base still finds the first.
+function keyHash(failing, claimed = false, base = null) {
   const variant = claimed ? '|claimed' : '';
-  return crypto.createHash('sha256').update(verdictKey(failing.failure, failing.tests) + '|' + formOf(failing) + variant).digest('hex').slice(0, 12);
+  const at = base === null ? '' : '|' + base;
+  return crypto.createHash('sha256').update(verdictKey(failing.failure, failing.tests) + '|' + formOf(failing) + variant + at).digest('hex').slice(0, 12);
 }
 
 function commentMarker(repoName, kind, failing, claimed = false) {
   if (!KINDS.includes(kind)) throw new TypeError('commentMarker: kind must be one of ' + KINDS.join(', '));
   const variant = claimed && (kind === 'reopened' || kind === 'passed');
-  return '<!-- engine-base-comment ' + repoName + ' ' + kind + ' ' + keyHash(failing, variant) + ' -->';
+  return '<!-- engine-base-comment ' + repoName + ' ' + kind + ' ' + keyHash(failing, variant, kind === 'reopened' ? String(failing.base) : null) + ' -->';
 }
 
 // A comment's text, its marker last. kind: changed | reopened | passed | still-failing. For 'changed', sameSet: true is a verdict
@@ -405,12 +407,14 @@ function pullsBetween(github, slug, from, to) {
 // dispatch line its number.
 // An adopted issue another base filed gets the 'changed' comment, so it tells the new base, the verdict and the failing lines.
 function adopt(ctx, slug, { number, body }, { failing, held, key, record }) {
-  record({ issue: number, filedTests: key, filedChanged: formOf(failing) });
   if (body.includes(DISPATCH_PENDING)) editBody(ctx, slug, number, withNumber(body, number));
   const marker = body.split(/\r?\n/).map((l) => parseBaseFailedMarker(l)).find((m) => m !== null && m.repoName === nameOf(slug));
   if (marker && marker.sha !== sha7(failing.base)) {
     postOnce(ctx, slug, number, commentText('changed', failing, { repoName: nameOf(slug), held, scrub: scrubOf(ctx) }));
   }
+  // recorded last, as follow's open path posts first and records second: a failed edit or post leaves nothing recorded, so the
+  // next call reads the issue back and adopts it again rather than matching the key and returning
+  record({ issue: number, filedTests: key, filedChanged: formOf(failing) });
 }
 
 function fileNew(ctx, slug, { failing, held, key, record, say }) {
@@ -444,6 +448,13 @@ function fileNew(ctx, slug, { failing, held, key, record, say }) {
   return undefined;
 }
 
+// The spec's decision table, in the order of the branches below:
+//   no issue recorded (or one GitHub no longer has) -> file a new one, or adopt the one a read-back finds;
+//   open, same set and verdict -> nothing;
+//   open, set or verdict changed -> a 'changed' comment;
+//   closed, another set -> file a new issue;
+//   closed by hand (no merged pull request closed it) -> the 'still-failing' comment, once;
+//   closed by a merged pull request -> the 'reopened' comment, then (unless another lane holds a claim) remove ready and reopen.
 async function follow(ctx, { repo, failing, held = 0, record, say }) {
   const slug = slugOf(repo);
   const repoName = nameOf(slug);
@@ -478,12 +489,14 @@ async function follow(ctx, { repo, failing, held = 0, record, say }) {
   const claimed = claimBlocks(ctx, slug, n, issue.labels);
   postOnce(ctx, slug, n, commentText('reopened', failing, { ...o, claimed }));
   if (claimed) return undefined;
-  const r = pulls.reopenIssue(ctx.github, slug, n);
-  if (!r.ok) throw new GithubError('reopening ' + slug + '#' + n, r.detail);
+  // ready comes off before the reopen (both after the comment): a failed removal leaves the issue closed, so the next call
+  // repeats the whole reopen, where the other order leaves an open issue with ready, which the open branch never looks at again
   if (issue.labels.includes(LABELS.READY)) {
     const rm = pulls.removeLabel(ctx.github, slug, n, LABELS.READY);
     if (!rm.ok) throw new GithubError('removing a label of ' + slug + '#' + n, rm.detail);
   }
+  const r = pulls.reopenIssue(ctx.github, slug, n);
+  if (!r.ok) throw new GithubError('reopening ' + slug + '#' + n, r.detail);
   return undefined;
 }
 
@@ -521,6 +534,7 @@ const guarded = (fn) => async (ctx, args) => {
 };
 
 const onFailing = guarded(follow);
+// One function on purpose: follow tells a new failure from a retry by the entry's filedTests and filedChanged, not by which entry point was called.
 const onRetried = onFailing;
 const onPassedGuarded = guarded(onPassed);
 
