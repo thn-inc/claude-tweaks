@@ -4279,7 +4279,7 @@ const CARD_OFF = CARD_ON.replace('engine: on', 'engine: off');
 const POLICY_ON = 'engine-takes-small: on\n';
 const POLICY_SHOW = 'show origin/main:.claude-tweaks/policy.yml';
 const CARD_SHOW = 'show origin/main:.claude-tweaks/project-card.yml';
-const POLICY_LS_TREE = 'ls-tree --name-only origin/main -- .claude-tweaks/policy.yml';
+const POLICY_LS_TREE = 'ls-tree -z --name-only --end-of-options origin/main -- .claude-tweaks/policy.yml';
 const POLICY_WARNING = 'Warning: engine-small policy unreadable — no engine-small exclusions this pull: ';
 const UNREAD_WARNING = (n) => `Warning: the door could not read ${n} items this pull; they wait and neither lane takes them\n`;
 const smallRec = (number, labels) => ({ number, title: `r${number}`, labels: labels.map((name) => ({ name })), createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-10T10:00:00Z', facets: {} });
@@ -4327,7 +4327,7 @@ const engineSmallPull = ({ policy = POLICY_ON, lsTree = 'empty', card = CARD_ON,
       }
       if (call === POLICY_LS_TREE) {
         if (lsTree === 'throws') throw new Error('fatal: not a tree');
-        return lsTree === 'lists' || policy === 'fails' ? '.claude-tweaks/policy.yml\n' : '';
+        return lsTree === 'lists' || policy === 'fails' ? '.claude-tweaks/policy.yml\0' : '';
       }
       if (call === CARD_SHOW) {
         if (cardFails) throw new Error('fatal: path not in tree');

@@ -196,7 +196,7 @@ function fakeRun(scenario, { sessionDir } = {}) {
         if (files && Object.prototype.hasOwnProperty.call(files, sub[2].slice(colon + 1))) return '';
         throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: path '${sub[2].slice(colon + 1)}' does not exist in '${ref}'\n` });
       }
-      // #7013: `show origin/{branch}:{path}` and `ls-tree --name-only origin/{branch} -- {path}` read origin's files, as the real git does.
+      // #7013: `show origin/{branch}:{path}` and `ls-tree -z --name-only --end-of-options origin/{branch} -- {path}` read origin's files, as the real git does.
       if (sub.length === 2 && sub[0] === 'show' && /^origin\/[^:]+:./.test(sub[1])) {
         const colon = sub[1].indexOf(':');
         const ref = sub[1].slice(0, colon);
@@ -205,10 +205,10 @@ function fakeRun(scenario, { sessionDir } = {}) {
         if (files && Object.prototype.hasOwnProperty.call(files, file)) return String(files[file]);
         throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: path '${file}' does not exist in '${ref}'\n` });
       }
-      if (sub.length === 5 && sub[0] === 'ls-tree' && sub[1] === '--name-only' && sub[3] === '--') {
-        const files = originBranchFiles(scenario, sub[2].replace(/^origin\//, ''));
-        if (!files) throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: Not a valid object name ${sub[2]}\n` });
-        return Object.prototype.hasOwnProperty.call(files, sub[4]) ? `${sub[4]}\n` : '';
+      if (sub.length === 7 && sub[0] === 'ls-tree' && sub[1] === '-z' && sub[2] === '--name-only' && sub[3] === '--end-of-options' && sub[5] === '--') {
+        const files = originBranchFiles(scenario, sub[4].replace(/^origin\//, ''));
+        if (!files) throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: Not a valid object name ${sub[4]}\n` });
+        return Object.prototype.hasOwnProperty.call(files, sub[6]) ? `${sub[6]}\0` : '';
       }
     }
     throw new Error(`unexpected ${cmd} ${args.join(' ')}`);

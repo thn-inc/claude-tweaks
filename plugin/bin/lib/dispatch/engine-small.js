@@ -64,7 +64,7 @@ function readGate(run, integrationBranch) {
     text = String(run('git', ['show', `${ref}:${POLICY_PATH}`]));
   } catch {
     let listed = null;
-    try { listed = String(run('git', ['ls-tree', '--name-only', ref, '--', POLICY_PATH])).trim(); } catch { /* unreadable */ }
+    try { listed = String(run('git', ['ls-tree', '-z', '--name-only', '--end-of-options', ref, '--', POLICY_PATH])).split('\0').filter(Boolean).join('\0'); } catch { /* unreadable */ }
     if (listed === '') return { on: false, warning: null };
     return { on: false, warning: policyWarning(`git show ${ref}:${POLICY_PATH} failed`) };
   }
