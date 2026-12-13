@@ -192,6 +192,7 @@ test('AC4.1: an unreadable part means no comment and no close; the next look, re
   const unreadable = [7003];
   const w = fakeWorld({ issues: fiveMerged(), unreadable }); const dir = tmpDir(t);
   assert.equal(look(w, dir).outcome, 'unreadable');
+  assert.deepEqual(w.lines, [`${SLUG}: order #7000 was not looked at (a part's state could not be read); the next look reads it again`]);
   assert.deepEqual(w.writes, []);
   assert.deepEqual(orderClose.readClosedOrders(dir), []);
   unreadable.length = 0;

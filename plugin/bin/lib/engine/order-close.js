@@ -65,7 +65,11 @@ function commentText({ repo, parent, parts }) {
 function closeOrder({ github, slug, parent, dir, now, say = () => {} }) {
   const { issues, pulls, files, GithubError } = lib();
   const o = orderToClose({ github, slug, parent });
-  if (!o.close) return { outcome: o.unreadable ? 'unreadable' : 'not-merged' };
+  if (o.unreadable) {
+    say(`${slug}: order #${parent} was not looked at (a part's state could not be read); the next look reads it again`);
+    return { outcome: 'unreadable' };
+  }
+  if (!o.close) return { outcome: 'not-merged' };
   const marker = markerOf(slug, parent);
   try {
     const isMine = pulls.engineMatcher(github, slug);
