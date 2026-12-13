@@ -28,8 +28,9 @@ function sessionClaims(github, slug, { since }) {
   const list = pulls.must(github, what, [`repos/${slug}/commits?sha=${CLAIMS_BRANCH}&since=${encodeURIComponent(since)}&per_page=100`, '--paginate', '-q', '.[] | {sha: .sha, message: .commit.message, date: .commit.committer.date}'], 'read the claims branch');
   const out = [];
   for (const c of String(list).split('\n').filter((l) => l.trim() !== '').map((l) => pulls.json(what, l))) {
-    const m = c && typeof c.message === 'string' ? CLAIM_MESSAGE.exec(c.message) : null;
-    if (!m || typeof c.sha !== 'string') continue;
+    if (!c || typeof c !== 'object' || Array.isArray(c) || typeof c.sha !== 'string') throw new GithubError(what, 'GitHub answered with a commit that is not an object with a sha');
+    const m = typeof c.message === 'string' ? CLAIM_MESSAGE.exec(c.message) : null;
+    if (!m) continue;
     const issue = Number(m[1]);
     const read = pulls.json(what, pulls.must(github, what, [`repos/${slug}/contents/${claimFilePath(issue)}?ref=${c.sha}`, '-q', '{content: (.content | @base64d), sha: .sha}'], 'read the claim'));
     const blob = read && typeof read.content === 'string' ? parseBlob(read.content) : null;

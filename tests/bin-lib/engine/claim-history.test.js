@@ -66,6 +66,12 @@ test('a failed list or claim read throws GithubError', () => {
   assert.throws(() => sessionClaims(fake([claim(1)], { readFails: true }), SLUG, { since: SINCE }), GithubError);
 });
 
+test('a list entry that is not an object, or has no string sha, throws GithubError', () => {
+  const g = (line) => ({ api: () => ({ stdout: line, stderr: '', failure: null, status: null }) });
+  assert.throws(() => sessionClaims(g('null'), SLUG, { since: SINCE }), GithubError);
+  assert.throws(() => sessionClaims(g(JSON.stringify({ message: 'Claim issue #1' })), SLUG, { since: SINCE }), GithubError);
+});
+
 test('the list asks for the branch and the window', () => {
   const g = fake([]);
   sessionClaims(g, SLUG, { since: SINCE });

@@ -208,15 +208,16 @@ function world(t, opts = {}) {
       if (m) {
         let blob = w.blobs.get(m[1]);
         const ref = method === 'GET' && m[2] ? /(?:^|&)ref=([^&]*)/.exec(m[2]) : null;
-        if (ref && decodeURIComponent(ref[1]) !== 'claims-registry') blob = w.claimCommits.find((c) => c.sha === decodeURIComponent(ref[1]) && c.path === m[1]) || null;
+        if (ref && decodeURIComponent(ref[1]) !== 'claims-registry') blob = w.claimCommits.find((c) => c.sha === decodeURIComponent(ref[1]) && c.path === m[1]);
+        if (ref && blob && blob.blobSha) blob = { content: blob.content, sha: blob.blobSha };
         if (method === 'GET') return blob ? ok(JSON.stringify({ content: blob.content, sha: blob.sha })) : bad('gh: Not Found (HTTP 404)');
         const content = Buffer.from(fields.content, 'base64').toString('utf8');
         if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
         if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
         if (w.claimsBranch === 'created' && !remoteSha('claims-registry')) sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
-        const blobSha = sha();
+        const blobSha = sha(); // the one counter advance a claim write always made; the commit's own sha is derived from it
         w.blobs.set(m[1], { content, sha: blobSha });
-        w.claimCommits.push({ sha: sha(), message: fields.message, date: new Date(w.now).toISOString(), path: m[1], content });
+        w.claimCommits.push({ sha: `commit-${blobSha}`, blobSha, message: fields.message, date: new Date(w.now).toISOString(), path: m[1], content });
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');
       }
