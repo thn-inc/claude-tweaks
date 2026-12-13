@@ -252,12 +252,13 @@ function takeAway(dir) {
 // leftovers of an earlier attempt (`.cloning-*`, `.gone-*`) are taken away first, best effort (one that cannot be deleted
 // is left for the next attempt and for files.sweepEngine); an old `work/` is renamed aside, the new clone moved in, and
 // only then is the aside deleted, best effort, so a transient failure never destroys a copy that holds a commit nobody
-// pushed and a delete that fails (a locked file) never throws away the finished clone. -> { workDir, leftover? } where
+// pushed and a delete that fails (a locked file) never throws away the finished clone. `folder` is the already-asserted
+// folder the clone goes into (its caller asserts the kind: assertItemFolder for items/{name}, assertBaseFolder for bases/{name}). -> { workDir, leftover? } where
 // `leftover` lists the aside folders that could not be deleted.
-function cloneInto({ exec, github, slug, itemDir, baseRef, finish }) {
+function cloneInto({ exec, github, slug, folder, baseRef, finish }) {
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.split('/').some((p) => p === '.' || p === '..')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(slug))} is not owner/name`);
   checkBaseRef(baseRef);
-  const item = assertItemFolder(itemDir, 'create');
+  const item = folder;
   const workDir = path.join(item, 'work');
   fs.mkdirSync(item, { recursive: true });
   for (const n of fs.readdirSync(item)) if (/^\.(?:cloning|gone)-/.test(n)) { try { rmTree(path.join(item, n)); } catch { /* the next attempt, or sweepEngine, tries again */ } }
@@ -288,7 +289,7 @@ function create({ exec = defaultRun, github, slug, itemDir, number, run, baseRef
   const branch = branchName(number, run);
   let base;
   const { workDir, leftover } = cloneInto({
-    exec, github, slug, itemDir, baseRef,
+    exec, github, slug, folder: assertItemFolder(itemDir, 'create'), baseRef,
     finish: (gc) => { base = gc.out(['rev-parse', '--verify', 'HEAD']); gc.must(['update-ref', BASE_REF, base]); gc.must(['checkout', '-b', branch]); },
   });
   return { workDir, branch, base, ...(leftover ? { leftover } : {}) };
@@ -522,7 +523,7 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
   if (!isIntact(workDir, exec, github)) {
     let landed;
     const { leftover } = cloneInto({
-      exec, github, slug, itemDir: item, baseRef,
+      exec, github, slug, folder: item, baseRef,
       finish: (gc) => {
         // The base ref is the commit the item was branched at: the given `base`, or, when the caller has none, the one
         // commit this copy lands on. It is never the tip of baseRef, which has moved on since.
@@ -553,6 +554,48 @@ function restoreTo({ exec = defaultRun, github, slug, itemDir, branch, commit, p
   }
   gc.must(['checkout', '-f', '-B', branch, commit]); // moves the branch and resets the index and tracked files to the commit
   return { cloned: false, repaired: true, commit, clearedLock };
+}
+
+// ---- the repository's working copy for base runs (#7000) ----
+// {engine dir}/bases/{owner}-{name}/work: one copy per repository, not per item, that a base run checks out at a commit.
+// It is cloned with cloneInto's hardened clone, kept between runs, and put at the asked commit (detached, tracked files
+// and index with it, untracked files gone) on every call.
+function assertBaseFolder(baseDir, slug, what = 'the call') {
+  const resolved = path.resolve(baseDir);
+  if (path.basename(path.dirname(resolved)) !== 'bases') throw new WorkspaceError('bad-argument', `${what} takes a bases/{name} folder`);
+  if (typeof slug !== 'string' || !SLUG.test(slug) || path.basename(resolved) !== slug.replace('/', '-')) throw new WorkspaceError('bad-argument', `${what} takes the bases/{owner}-{name} folder of ${lineOf(null, JSON.stringify(slug))}`);
+  return resolved;
+}
+
+// -> { workDir, tree }: the copy detached at `commit`, `tree` being that commit's. A copy that is absent or not intact is cloned;
+// an intact one fetches `baseRef`. A copy that cannot be put at the commit (git-failed, nested-repository) is removed and
+// cloned again, once. A commit the repository does not hold is WorkspaceError lost, never a reason to clone again.
+function baseCopyAt({ exec = defaultRun, github, slug, baseDir, baseRef, commit }) {
+  checkHex('commit', commit);
+  checkBaseRef(baseRef);
+  const folder = assertBaseFolder(baseDir, slug, 'baseCopyAt');
+  const workDir = path.join(folder, 'work');
+  const clone = () => cloneInto({ exec, github, slug, folder, baseRef, finish: (gc) => { gc.must(['update-ref', BASE_REF, gc.out(['rev-parse', '--verify', 'HEAD'])]); } });
+  const settle = () => {
+    if (!hasObject(gitIn(workDir, exec, github), commit, 'commit')) throw new WorkspaceError('lost', `the commit ${commit.slice(0, 7)} is no longer in ${lineOf(github, slug)}`);
+    detachAt({ exec, github, workDir, commit });
+    const tree = headTree({ exec, github, workDir });
+    restoreTree({ exec, github, workDir, tree });
+    return { workDir, tree };
+  };
+  if (!isIntact(workDir, exec, github)) { clone(); return settle(); }
+  // two slugs can share one folder (a-b/c and a/b-c): a copy of the other repository is taken away and cloned again, once
+  const origin = gitIn(workDir, exec, github).call(['config', '--get', 'remote.origin.url']);
+  if (origin.code !== 0 || origin.stdout.trim() !== `https://${github.host}/${slug}.git`) { takeAway(workDir); clone(); return settle(); }
+  try {
+    fetchBase({ exec, github, workDir, baseRef });
+    return settle();
+  } catch (err) {
+    if (!(err instanceof WorkspaceError) || (err.code !== 'git-failed' && err.code !== 'nested-repository')) throw err;
+  }
+  takeAway(workDir);
+  clone();
+  return settle();
 }
 
 // Deletes the item's folder (the working copy and a test command's `test-{tag}` directory with it); only an items/{name}
@@ -793,7 +836,7 @@ function revertBranchName(number, run) {
 function revertOnto({ exec = defaultRun, github, slug, itemDir, number, run, baseRef, mergeCommit, single = false, identity = ENGINE_IDENTITY }) {
   checkHex('mergeCommit', mergeCommit);
   const branch = revertBranchName(number, run);
-  const { workDir } = cloneInto({ exec, github, slug, itemDir, baseRef, finish: (gc) => { gc.must(['checkout', '-b', branch]); } });
+  const { workDir } = cloneInto({ exec, github, slug, folder: assertItemFolder(itemDir, 'revertOnto'), baseRef, finish: (gc) => { gc.must(['checkout', '-b', branch]); } });
   const g = gitIn(workDir, exec, github);
   const parents = g.out(['rev-list', '--parents', '-n', '1', '--end-of-options', mergeCommit]).split(/\s+/).length - 1;
   if (!(parents === 2 || (parents === 1 && single === true))) return { state: 'not-single', parents };
@@ -832,5 +875,5 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 module.exports = {
   WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, keptRuns, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, fetchBase, holdsBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams, keepEndedWork,
-  detachAt, setBaseRef, secondParent, REMOTE_TIMEOUT_MS,
+  detachAt, setBaseRef, secondParent, baseCopyAt, REMOTE_TIMEOUT_MS,
 };

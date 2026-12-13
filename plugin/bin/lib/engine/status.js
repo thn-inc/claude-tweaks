@@ -24,6 +24,7 @@ const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText, leftForYouOf, keptEditsByItem } = require('./accept');
+const baseState = require('./base-state');
 const { forTerminal } = require('./holds');
 const pulls = require('./pulls');
 const { engineLabelState } = require('./admin-labels');
@@ -347,9 +348,12 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const bad = damagedLines(dir, damaged);
   if (bad.length) code = 1;
   const floor = [...(ident ? ident.setup : []), ...bad];
+  // a failing repository's wait (scope base:{repo}) is printed as its block from bases.json, in the wait's place; the block counts as a floor line
+  const failingBases = Object.entries(baseState.readBases(dir).repos).filter(([, e]) => e && typeof e === 'object' && e.failing && typeof e.failing === 'object').sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [repo, entry] of failingBases) floor.push(...baseState.failingBlock(repo, entry.failing, baseState.itemsHeld(dir, repo)));
   const cut = (l) => (l.startsWith('setup: ') ? `setup: ${collapse(l.slice('setup: '.length), 300)}` : l); // a waiting line is cut at 300: compare on that form
   for (const key of Object.keys(waits).sort()) {
-    if (!waits[key].event || waits[key].event.reason !== 'setup') continue;
+    if (!waits[key].event || waits[key].event.reason !== 'setup' || key.startsWith('base:')) continue;
     const prefix = Object.keys(SETUP_REMEDIES).find((p) => key.startsWith(p));
     const line = `setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`;
     if (!floor.some((l) => cut(l) === line)) floor.push(line);

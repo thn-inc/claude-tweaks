@@ -65,15 +65,17 @@ function record(dir, key, { outcome, lines }, nowMs) {
 }
 
 // Run `command` on the item's base in the item's own working copy, folder and sandbox, and answer what it says (#6572).
-// -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, cached, detail, reason, ran } (a setup verdict adds `treeMoved`). A verdict already recorded for the
+// -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, all, cached, detail, reason, ran, endedAt } (a setup verdict adds `treeMoved` and
+// `faultStep`, the step that faulted). `lines` is the first 3 failing lines, `all` every one (a cached verdict's `all` is its `lines`), `endedAt` the
+// clock in ms right after the run, null when none ran. A verdict already recorded for the
 // whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
 // the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
 async function compareWithBase(s, cp, { tree, command, version, testCtx, runTestCommand, runInstallCommand, openPackages }) {
   // a known limit: the key leaves out the item folder and the copy's ignored files, so every item of the repository on this base
-  // shares the verdict; the wait's text names base-tests.json so the maintainer can remove an entry
+  // shares the verdict; the wait's text names base-tests.json so the maintainer can see where it is kept
   const key = { repo: s.slug, base: cp.base, command, version };
   const hit = lookup(s.dir, key);
-  if (hit) return { verdict: hit.outcome === 'failed' ? 'red' : 'green', lines: hit.lines, cached: true, detail: null, reason: null, ran: false };
+  if (hit) return { verdict: hit.outcome === 'failed' ? 'red' : 'green', lines: hit.lines, all: hit.lines, cached: true, detail: null, reason: null, ran: false, endedAt: null };
   const putBack = () => {
     ensureCopy(s, cp, { routine: true });
     workspace.restoreTree({ ...at(s), tree });
@@ -88,13 +90,15 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
     throw err;
   }
   putBack();
-  if (r.setupFault) return { verdict: 'setup', lines: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true };
-  if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], cached: false, detail: null, reason: r.reason, ran: true };
+  const endedAt = s.now();
+  if (r.setupFault) return { verdict: 'setup', lines: [], all: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true, faultStep: r.faultStep || 'test', endedAt };
+  if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], all: [], cached: false, detail: null, reason: r.reason, ran: true, endedAt };
   // scrubbed before the cut, so the terminal shows these lines' paths named; the paths beside them stay real
-  const lines = failingLines(r.output, 3, s.scrub);
+  const all = failingLines(r.output, Infinity, s.scrub);
+  const lines = all.slice(0, 3);
   files.writeAtomic(outFile(s.itemDir), r.output);
-  record(s.dir, key, { outcome: r.outcome, lines }, s.now());
-  return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, cached: false, detail: null, reason: null, ran: true };
+  record(s.dir, key, { outcome: r.outcome, lines }, endedAt);
+  return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, all, cached: false, detail: null, reason: null, ran: true, endedAt };
 }
 
 module.exports = { compareWithBase, baselineCommand, failingLines, cacheFile, lookup, record, outFile, MAX_PER_REPO };

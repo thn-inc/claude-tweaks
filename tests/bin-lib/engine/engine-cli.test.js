@@ -59,6 +59,17 @@ test('AC9.1: when an engine already runs, engine once #N prints the added line, 
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
 });
 
+test('engine once #N in a failing repository prints the line and does nothing: no lock, no request, no claim', async (t) => {
+  const w = world(t);
+  require(path.join(LIB, 'engine', 'base-state')).recordFailing(w.dir, SLUG, { base: 'abc1234def0', failure: 'tests', tests: ['not ok 1 - x'], changed: 'cannot-tell' });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
+  assert.strictEqual(text(out), 'engine once: the base of acme/widgets fails on this machine (main at abc1234); the engine starts no visit there until a base passes · see engine status\n');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')) && !fs.existsSync(path.join(w.dir, 'requests')) && !fs.existsSync(path.join(w.dir, 'named-items.json')));
+  assert.strictEqual(w.blobs.size, 0);
+  assert.strictEqual(w.launches.length, 0);
+});
+
 test('engine once with no item while an engine runs prints the added line, then one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
