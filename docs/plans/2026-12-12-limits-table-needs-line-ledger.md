@@ -4,3 +4,6 @@
 |---|-------|------|--------|------------|
 | 1 | ops | Pre-flight divergence: local main was 17 commits behind origin/main at run start; the worktree caught up to origin/main (3d9912b12c) at creation. | observation | Caught up at worktree creation; nothing left behind. |
 | 2 | ops | Score the small route on its 17 items in both forms of the brief (without and with the Needs lines) with node tools/engine-replay-score.js <replay set>, and commit the plugin/engine/scored.json it writes to this PR (reason-not-auto: requires-judgment). | open | — |
+| 3 | build | SDD ruling — sandbox note rides its own limit-note material kind, never the maintainer's note slot: ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
+| 4 | build | SDD ruling — the Needs: other hold line is posted after the model-words path, so backticks show as single quotes: ratify or reverse at the Review Console (staged/sdd-ruling-2.md) | open | — |
+| 5 | build | SDD ruling — any line starting Needs: that does not parse makes the card invalid (the spec's rule, now documented): ratify or reverse at the Review Console (staged/sdd-ruling-3.md) | open | — |
