@@ -848,3 +848,29 @@ test('a new failure over an issue whose last comment said the base passes gets o
   assert.equal(commentsOf(w, 101).length, 2);
   assert.ok(commentsOf(w, 101)[1].startsWith('The base a0f99e6 fails other tests now: 11 tests (main changed).\n'));
 });
+
+// The real engine client's api path: gh's "(HTTP 410)" stderr goes through claim-store's classifier, not a status set by the fake.
+function realClientFor410(w) {
+  const { createGithub } = require(path.join(engine, 'claim'));
+  const exec = (f) => (f === '/usr/bin/security'
+    ? { code: 0, signal: null, stdout: 'tok_BASES_TEST_0123456789\n', stderr: '', error: null }
+    : { code: 1, signal: null, stdout: '', stderr: 'gh: This issue was deleted (HTTP 410)', error: null });
+  const real = createGithub({ exec, env: { PATH: process.env.PATH, HOME: os.tmpdir() }, platform: 'darwin', host: 'github.test' });
+  return { ...w, api: (args, callName) => (callName === 'read an issue' ? real.api(args, callName) : w.api(args, callName)) };
+}
+
+test('a 410 from the real client reads as gone: a follow files a new issue, a close counts as finished', async () => {
+  const w = world();
+  const github = realClientFor410(w);
+  const ctx = (g) => ({ github: g, dir: os.tmpdir(), now: () => 0, machine: 'h', machineId: 'i', readClaim: () => ({ state: 'absent' }) });
+  const said = [];
+  const failing = filedFor();
+  const ok = await issue.onRetried(ctx(github), { repo: SLUG, failing, held: 1, record: (p) => Object.assign(failing, p), say: (l) => said.push(l) });
+  assert.strictEqual(ok, true);
+  assert.equal(said.length, 1);
+  assert.match(said[0], /#101 cannot be read \(HTTP 410\); the engine no longer follows it/);
+  assert.equal(w.issues.size, 1, 'a new issue was filed');
+  const closeSaid = [];
+  assert.strictEqual(await issue.onPassed(ctx(realClientFor410(world())), { repo: SLUG, failing: filedFor(), held: 1, record: () => {}, say: (l) => closeSaid.push(l) }), true);
+  assert.match(closeSaid[0], /\(HTTP 410\)/);
+});
