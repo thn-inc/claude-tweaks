@@ -124,8 +124,9 @@ const PASSES = deepFreeze([
   row('blocker-landing', 'exclusion', 'malformed-blocker', true, false, true, 'open', 'same'),
   row('blocker-landing', 'exclusion', 'unlanded-blocker', true, false, true, 'open', 'fails-open'),
   row('driver-lane', 'exclusion', 'driver-lane', false, true, true, 'open', 'fails-open'),
-  // #7013: the door decides the lane; the gate is read from origin/{branch}; on files every in-line record waits as unread. Fails open.
-  row('engine-small', 'exclusion', 'engine-small', false, true, true, 'open', 'fails-open'),
+  // #7013: the door decides the lane; the gate is read from origin/{branch}; on files every in-line record waits as unread
+  // (it still excludes there: 'same', not fails-open). Fails open.
+  row('engine-small', 'exclusion', 'engine-small', false, true, true, 'open', 'same'),
   row('neighbour-in-flight', 'exclusion', 'neighbour-in-flight', false, true, true, 'stop', 'agent-fetched'),
   row('cross-pr-overlap', 'informational', null, false, false, true, 'open', 'skipped-empty'),
   row('near-dup-pairs', 'informational', null, false, false, true, 'n/a', 'same'),
@@ -1316,7 +1317,8 @@ function runDriverLane(ctx) {
 // #6395, #7013: once `engine-takes-small` is on and the project card says `engine: on`, both read from origin/{branch}, the door
 // decides the lane of each in-line singleton record (engine-small.js): one `engine-small` entry for each the engine takes
 // (`detail: { route }`) or that waits (`detail: { waits }`). On the files transport the door cannot be asked, so the pass
-// excludes every in-line record as unread instead of excluding nothing. Fails open: an absent policy file reads nothing more;
+// excludes every in-line record as unread instead of excluding nothing. The door client is built on the first in-line record;
+// a throw there leaves them all unread. Fails open: an absent policy file reads nothing more;
 // an unreadable one or card excludes none; only a refused appendExclusion stops the pull. Why here: queue-pull-notes.md.
 function runEngineSmall(ctx) {
   if (ctx.omit.has('engine-small')) return;
@@ -1326,8 +1328,8 @@ function runEngineSmall(ctx) {
   const computed = step(ctx, 'engine-small', () => {
     const gate = readGate((cmd, args) => deps.run(cmd, args, runOpts(ctx, { stdio: 'pipe' })), state.integrationBranch);
     const groups = gate.on ? readJson(paths['dispatch-groups.json']) : [];
-    const readVerdict = gate.on && transport !== 'files' ? deps.doorClient(ctx) : null;
-    return engineSmallExclusions({ groups, gate, transport, readVerdict, stderr: stream });
+    const openDoor = gate.on && transport !== 'files' ? () => deps.doorClient(ctx) : null;
+    return engineSmallExclusions({ groups, gate, transport, openDoor, stderr: stream });
   });
   if (!computed.ok) return;
   try {

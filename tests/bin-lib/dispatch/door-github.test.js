@@ -67,6 +67,11 @@ test('issue: a missing gh binary is gh-absent, not a network failure', () => {
   assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.failure === 'gh-absent');
 });
 
+test('issue: a failure with empty stderr and no error entry carries the fixed detail, not an empty one', () => {
+  const { gh } = fakeGh(() => { throw fail('', ''); });
+  assert.throws(() => createDoorGithub({ gh }).issue('o/r', 7), (e) => e.name === 'GithubError' && e.message === 'issue o/r#7: GitHub could not answer the read');
+});
+
 test('issue: a generic failure\'s message carries gh\'s stderr, not the command line or the query', () => {
   const cmd = new Error('Command failed: gh api graphql -f query=' + claim.ISSUE_QUERY + '\ngh: something broke');
   const { gh } = fakeGh(() => { throw Object.assign(cmd, { stderr: 'gh: something broke', stdout: '' }); });
@@ -117,6 +122,8 @@ test('fileAtMain: absent -> null, file -> { text, sha7 }, directory -> GithubErr
   const before = calls.length;
   for (const bad of ['', './a', 'a/../b', 'a//b', '/a']) assert.throws(() => client.fileAtMain('o/r', bad), (e) => e.name === 'GithubError' && e.status === null && e.failure === null);
   assert.strictEqual(calls.length, before, 'a refused path makes no call');
+  for (const bad of ['o/r/x', '../r']) assert.throws(() => client.fileAtMain(bad, 'a.md'), (e) => e.name === 'GithubError' && /is not owner\/name/.test(e.message));
+  assert.strictEqual(calls.length, before, 'a malformed slug makes no call');
 });
 
 test('fileAtMain: content that is not base64 throws a GithubError; other failures keep their classified status and failure', () => {
@@ -165,16 +172,16 @@ test('withFileCache: one read per path; a throw is not kept', () => {
 
 test('api: a failed call returns the classified failure and never throws', () => {
   const stdoutOnFail = '{"message":"Not Found"}';
-  const a = createDoorGithub({ gh: () => { throw fail('gh: Not Found (HTTP 404)', stdoutOnFail); } }).api(['repos/o/r'], 'read the repository');
+  const a = createDoorGithub({ gh: () => { throw fail('gh: Not Found (HTTP 404)', stdoutOnFail); } }).api(['repos/o/r']);
   assert.strictEqual(a.status, 404);
   assert.strictEqual(a.failure, null);
   assert.strictEqual(a.stdout, stdoutOnFail);
   assert.ok(/HTTP 404/.test(a.error));
-  const b = createDoorGithub({ gh: () => { throw fail('API rate limit exceeded'); } }).api(['repos/o/r'], 'x');
+  const b = createDoorGithub({ gh: () => { throw fail('API rate limit exceeded'); } }).api(['repos/o/r']);
   assert.strictEqual(b.failure, 'network-failure');
   assert.strictEqual(b.status, null);
   assert.strictEqual(b.stdout, null);
-  const ok = createDoorGithub({ gh: (args) => { assert.deepStrictEqual(args, ['api', 'repos/o/r']); return 'out'; } }).api(['repos/o/r'], 'x');
+  const ok = createDoorGithub({ gh: (args) => { assert.deepStrictEqual(args, ['api', 'repos/o/r']); return 'out'; } }).api(['repos/o/r']);
   assert.deepStrictEqual(ok, { stdout: 'out', failure: null, status: null });
 });
 

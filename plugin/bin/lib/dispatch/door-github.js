@@ -2,7 +2,8 @@
 // The session's GitHub client for the door (#7013): the `github` object `engine/door.js`'s reader reads through, over the
 // session's own `gh` (the queue pull's `deps.run('gh', ...)`). It answers like `engine/claim.js`'s `createGithub` for the four
 // calls the door makes, minus the engine's tokens, credential routing and call-permission table: the session reads with its
-// own login, so `call` is accepted and ignored. Requires `claim.js` and `claim-store.js` on first use, not at load:
+// own login, so `call` is accepted and ignored. The REST reads (mustRead, parseRead, readDefaultBranch, readFileAtMain) and
+// the slug check are claim.js's own. Requires `claim.js` and `claim-store.js` on first use, not at load:
 // `claim-store.js` loads node:child_process, and requiring this file loads neither it nor `engine/admit.js`.
 
 const GRAPHQL_FAILED = 'GitHub could not answer the read';
@@ -13,7 +14,8 @@ function lib() {
     const claim = require('../engine/claim');
     const store = require('../issues/claim-store');
     loaded = {
-      GithubError: claim.GithubError, encodePath: claim.encodePath, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
+      GithubError: claim.GithubError, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
+      mustRead: claim.mustRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -41,23 +43,14 @@ function createDoorGithub({ gh }) {
     // error is the spawn error's code, as claim.js's exec seam gives it: a missing gh reads as 'ENOENT' (gh-absent); the child's
     // message is never passed, since execFile's `Command failed: gh api graphql -f query=...` line carries the whole query
     const e = failure(what, { stdout: (err && err.stdout) ?? '', stderr: String((err && err.stderr) ?? ''), error: err && err.code === 'ENOENT' ? 'ENOENT' : '' });
-    return e.message ? e : new GithubError(what, GRAPHQL_FAILED, { status: e.status, failure: e.failure });
+    // GithubError's message is `${what}: ${detail}`: an empty detail (no error entry, empty stderr) gets the fixed one
+    return e.message.length > `${what}: `.length ? e : new GithubError(what, GRAPHQL_FAILED, { status: e.status, failure: e.failure });
   }
 
-  const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const refused = (what, r) => new (lib().GithubError)(what, oneLine(r.error || r.failure || `HTTP ${r.status}`) || GRAPHQL_FAILED, { status: r.status, failure: r.failure });
-  function must(what, args, { allow404 = false } = {}) {
-    const r = api(args);
-    if (allow404 && r.status === 404) return null;
-    if (r.failure || r.status) throw refused(what, r);
-    return r.stdout;
-  }
-  function parse(what, out) {
-    try { return JSON.parse(out); } catch { throw new (lib().GithubError)(what, 'GitHub answered with text that is not JSON'); }
-  }
+  const must = (what, args, opts) => lib().mustRead(api, what, args, opts);
 
   function issue(slug, number) {
-    const { GithubError, ISSUE_QUERY, shapeIssue, checkSlug } = lib();
+    const { GithubError, ISSUE_QUERY, shapeIssue, checkSlug, parseRead } = lib();
     checkSlug(slug);
     const what = `issue ${slug}#${number}`;
     const [owner, name] = slug.split('/');
@@ -67,34 +60,23 @@ function createDoorGithub({ gh }) {
     } catch (err) {
       throw issueFailure(what, err);
     }
-    const data = parse(what, stdout);
+    const data = parseRead(what, stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub answered without the issue');
     return shapeIssue(i);
   }
 
   function defaultBranch(slug) {
-    if (defaults.has(slug)) return defaults.get(slug);
-    const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
-    if (!out) throw new (lib().GithubError)(`default branch of ${slug}`, 'GitHub reported none');
-    defaults.set(slug, out);
-    return out;
+    const { checkSlug, readDefaultBranch } = lib();
+    checkSlug(slug);
+    return readDefaultBranch(must, defaults, slug);
   }
 
   // -> { text, sha7 } | null when the file is not on the default branch
   function fileAtMain(slug, filePath) {
-    const { GithubError, encodePath } = lib();
-    const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
-    if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-      throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
-    }
-    const branch = defaultBranch(slug);
-    const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
-    if (out === null) return null;
-    const j = parse(what, out);
-    if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
-    if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
-    return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+    const { checkSlug, readFileAtMain } = lib();
+    checkSlug(slug);
+    return readFileAtMain(must, defaultBranch, slug, filePath);
   }
 
   // The session cannot know the engine's login, and the door's label counts (auto:build, set-aside) are an admin's, never the engine's.

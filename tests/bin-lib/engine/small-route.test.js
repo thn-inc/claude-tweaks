@@ -13,8 +13,8 @@ const { readText } = require('../../helpers/read-skill');
 
 const FULL = ['size:low', 'ready', 'auto:build'];
 
-test('small-route exports SMALL only: size:low', () => {
-  assert.deepStrictEqual(Object.keys(require(path.join(LIB, 'engine', 'small-route'))), ['SMALL']);
+test('small-route no longer exports isSmallRoute; SMALL is size:low', () => {
+  assert.ok(!('isSmallRoute' in require(path.join(LIB, 'engine', 'small-route'))));
   assert.strictEqual(SMALL, 'size:low');
 });
 
@@ -67,8 +67,5 @@ test('loop candidatesOf takes single size:low ready granted issues once the gran
     },
   };
   const { items } = loop.listCandidates({ github, dir });
-  const single = (i) => i.parent === null && i.subIssues === 0;
-  const expected = issues.filter((i) => single(i) && FULL.every((l) => i.labels.includes(l)) && !i.labels.includes('bot:in-progress')).map((i) => i.number).sort((a, b) => a - b);
-  assert.deepStrictEqual(items.map((i) => i.number).sort((a, b) => a - b), expected);
-  assert.deepStrictEqual(expected, [1, 6]);
+  assert.deepStrictEqual(items.map((i) => i.number).sort((a, b) => a - b), [1, 6]);
 });

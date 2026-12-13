@@ -236,6 +236,47 @@ function issueFailure(what, r) {
   return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
 }
 
+// The REST reads createGithub and dispatch/door-github.js (#7013) share; each caller checks the slug first.
+// `api(args)` -> { stdout, failure, status, error? }: a failed read is a value, made a GithubError here.
+const refusedRead = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
+
+// -> stdout, or null for a 404 under allow404; any other failed read throws.
+function mustRead(api, what, args, { allow404 = false } = {}) {
+  const r = api(args);
+  if (allow404 && r.status === 404) return null;
+  if (r.failure || r.status) throw refusedRead(what, r);
+  return r.stdout;
+}
+
+function parseRead(what, out) {
+  try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
+}
+
+// The repository's default branch through `read(what, args)` (mustRead's shape), kept in the `defaults` map per slug.
+function readDefaultBranch(read, defaults, slug) {
+  if (defaults.has(slug)) return defaults.get(slug);
+  const out = String(read(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
+  if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
+  defaults.set(slug, out);
+  return out;
+}
+
+// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+// `read(what, args, opts)` is mustRead's shape; `defaultBranch(slug)` is the caller's.
+function readFileAtMain(read, defaultBranch, slug, filePath) {
+  const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
+  if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+    throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+  }
+  const branch = defaultBranch(slug);
+  const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
+  if (out === null) return null;
+  const j = parseRead(what, out);
+  if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
+  if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
+  return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+}
+
 const cleanEnvOf = (env) => {
   const out = { ...env };
   for (const k of AMBIENT) delete out[k];
@@ -502,18 +543,8 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     tell('failed');
   }
 
-  const refused = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
-
-  function must(what, args, call, { allow404 = false } = {}) {
-    const r = api(args, call);
-    if (allow404 && r.status === 404) return null;
-    if (r.failure || r.status) throw refused(what, r);
-    return r.stdout;
-  }
-
-  function parse(what, out) {
-    try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
-  }
+  const must = (what, args, call, opts) => mustRead((a) => api(a, call), what, args, opts);
+  const parse = parseRead;
 
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
@@ -548,28 +579,14 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   function defaultBranch(slug) {
     checkSlug(slug);
     mustBeMine(slug);
-    if (defaults.has(slug)) return defaults.get(slug);
-    const out = String(must(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'], 'read the repository')).trim();
-    if (!out) throw new GithubError(`default branch of ${slug}`, 'GitHub reported none');
-    defaults.set(slug, out);
-    return out;
+    return readDefaultBranch((what, args) => must(what, args, 'read the repository'), defaults, slug);
   }
 
-  // -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+  // -> { text, sha7 } | null when the file is not on the default branch.
   function fileAtMain(slug, filePath) {
     checkSlug(slug);
     mustBeMine(slug);
-    const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
-    if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-      throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
-    }
-    const branch = defaultBranch(slug);
-    const out = must(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], 'read a file on a branch', { allow404: true });
-    if (out === null) return null;
-    const j = parse(what, out);
-    if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
-    if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
-    return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+    return readFileAtMain((what, args, opts) => must(what, args, 'read a file on a branch', opts), defaultBranch, slug, filePath);
   }
 
   // Branch names (without refs/heads/) that start with `prefix`.
@@ -800,5 +817,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, mustRead, parseRead, readDefaultBranch, readFileAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

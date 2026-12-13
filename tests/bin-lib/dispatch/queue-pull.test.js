@@ -4270,7 +4270,7 @@ const ENGINE_SMALL_PASS = PASSES.filter((p) => p.id === 'engine-small');
 const engineSmall = require('../../../plugin/bin/lib/dispatch/engine-small');
 const door = require('../../../plugin/bin/lib/engine/door');
 const { loadProcess } = require('../../../plugin/bin/lib/engine/shapes');
-const { GithubError } = require('../../../plugin/bin/lib/engine/claim');
+const { GithubError, NoCredentialError } = require('../../../plugin/bin/lib/engine/claim');
 const { markerLine } = require('../../../plugin/bin/lib/engine/base-failed-marker');
 const doorWorld = require('../engine/door-world');
 const PROC = loadProcess();
@@ -4367,15 +4367,18 @@ test('engine-small: a record inside a two-record group is never asked about; it 
 });
 
 test('AC2.1: a size:medium failing-base record is the session lane\'s with and without the wider setting', () => {
-  const w = doorWorld.world();
   const body = `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main')}\n\n### Key Files\n\n- \`src/a.js\`\n`;
-  w.issues.set(9107, doorWorld.goodIssue({ number: 9107, labels: ['ready', 'size:medium', 'auto:build'], body }));
-  for (const policy of [POLICY_ON, `${POLICY_ON}engine-takes-wider: on\n`]) {
+  for (const [policy, wider] of [[POLICY_ON, false], [`${POLICY_ON}engine-takes-wider: on\n`, true]]) {
+    const w = doorWorld.world();
+    w.issues.set(9107, doorWorld.goodIssue({ number: 9107, labels: ['ready', 'size:medium', 'auto:build'], body }));
+    w.files.set(door.POLICY_PATH, { text: policy, sha7: 'abcdef0' }); // the door reads the setting from main's policy file
     const r = engineSmallPull({ policy, groups: [[{ ...smallRec(9107, MEDIUM_LABELS), body }]], reader: worldReader(w) });
     assert.deepEqual(entriesOf(r, 'engine-small'), [], policy);
     assert.equal(r.stderr, '', policy);
+    const facts = door.readDoorFacts({ github: w.github, slug: doorWorld.SLUG, number: 9107, permissions: new Map(), host: doorWorld.HOST, machine: null, now: doorWorld.NOW, process: PROC });
+    assert.deepEqual(facts.setting, { small: true, wider }, `the door read the setting: ${policy}`);
+    assert.equal(door.verdict(facts, { process: PROC }).reason, 'failing-base', 'the door places it in the session lane for its marker');
   }
-  assert.equal(worldReader(w)(9107).reason, 'failing-base', 'the door places it in the session lane for its marker');
 });
 
 test('AC2.2: no failing-base check is left in the queue', () => {
@@ -4511,6 +4514,33 @@ test('engine-small: a TypeError inside the door is a step error, not unread', ()
   assert.deepEqual(entriesOf(r, 'engine-small'), []);
   assert.deepEqual(r.errs.filter((l) => l.startsWith('queue-pull: engine-small: ')), ['queue-pull: engine-small: cannot read properties of undefined\n']);
   assert.ok(!r.stderr.includes('could not read'), r.stderr);
+});
+
+test('engine-small: a NoCredentialError waits as unread and counts in the unread Warning', () => {
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader: () => { throw new NoCredentialError('the token file ran out'); } });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread')]);
+  assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
+});
+
+test('engine-small: after two GitHub read failures in a row the door is not asked again; the rest wait as unread', () => {
+  const asked = [];
+  const tripped = engineSmallPull({ reader: (n) => { asked.push(n); throw new GithubError(`issue acme/widgets#${n}`, 'HTTP 502', { failure: 'network-failure' }); } });
+  assert.deepEqual(asked, [9101, 9102]);
+  assert.deepEqual(entriesOf(tripped, 'engine-small'), [9101, 9102, 9103, 9104, 9105].map((n) => waitsEntry(n, 'unread')));
+  assert.deepEqual(tripped.errs, [UNREAD_WARNING(5)]);
+  // a read that answers in between, or a setup fault on main, is no GitHub failure: the count starts again
+  const fails = { 9101: () => new GithubError('issue acme/widgets#9101', 'HTTP 502'), 9102: () => new door.DoorSetupError('no card'), 9103: () => new NoCredentialError('refused'), 9105: () => new GithubError('issue acme/widgets#9105', 'HTTP 502') };
+  const askedAll = [];
+  const reset = engineSmallPull({ reader: (n) => { askedAll.push(n); if (fails[n]) throw fails[n](); return { verdict: 'engine', route: 'small' }; } });
+  assert.deepEqual(askedAll, [9101, 9102, 9103, 9104, 9105]);
+  assert.deepEqual(entriesOf(reset, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread'), waitsEntry(9103, 'unread'), engineEntry(9104), waitsEntry(9105, 'unread')]);
+});
+
+test('engine-small: a doorClient that throws leaves every in-line record unread, not a step error', () => {
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 2), deps: { doorClient: () => { throw new Error('gh repo view exploded'); } } });
+  assert.equal(r.thrown, null);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread')]);
+  assert.deepEqual(r.errs, ['Warning: the door could not be set up: Error: gh repo view exploded\n', UNREAD_WARNING(2)]);
 });
 
 // A fake gh answering every read doorReader makes for in-line, admin-granted, size:low records (`bodyOf(n)` gives each body);
@@ -4703,4 +4733,8 @@ test('AC4.1: the engine-small reason is registered in every place an exclusion r
 
 test('engine-small CARD_PATH equals engine/admit.js\'s (the module does not import it)', () => {
   assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').CARD_PATH, require('../../../plugin/bin/lib/engine/admit').CARD_PATH);
+});
+
+test('engine-small POLICY_PATH equals engine/door.js\'s (the module does not import it)', () => {
+  assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').POLICY_PATH, door.POLICY_PATH);
 });
