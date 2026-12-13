@@ -278,6 +278,9 @@ const ME = 'engine-bot';
 const baseState = require(path.join(engine, 'base-state'));
 const KEY = (failing) => baseState.verdictKey(failing.failure, failing.tests);
 const ALL_ARGS = [];
+const dirs = [];
+test.after(() => { for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true }); });
+const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-')); dirs.push(dir); return dir; };
 
 const ok = (stdout = '') => ({ stdout, status: null, failure: null, error: null });
 const bad = (status) => ({ stdout: '', status, failure: null, error: 'gh: HTTP ' + status });
@@ -702,7 +705,7 @@ test('a NoCredentialError from any call prints one line and throws nothing', asy
 });
 
 test('an own claim acts when ctx carries neither host nor machine id: both are derived', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-'));
+  const dir = tmp();
   const id = '11111111-2222-4333-8444-555555555555';
   fs.writeFileSync(path.join(dir, 'machine-id'), id + '\n');
   const w = closedWorld(['ready']);
@@ -717,7 +720,7 @@ test('an own claim acts when ctx carries neither host nor machine id: both are d
 });
 
 test('with no ctx.scrub the filed body shows the engine folder and the home directory scrubbed', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'base-issue-'));
+  const dir = tmp();
   const home = os.homedir();
   const w = world();
   const failing = entry('cannot-tell', { tests: ['not ok 1 - tests/a.test.js › wrote ' + path.join(dir, 'x') + ' and ' + path.join(home, 'y')] });
