@@ -366,5 +366,25 @@
   "skill:machine-lane-tests": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1796946193090
+  },
+  "skill:.claude/skills/engine-github-call-naming/SKILL.md": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797168705317
+  },
+  "skill:.claude/skills/engine-output-path-scrubbing/SKILL.md": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797168706970
+  },
+  "skill:.claude/skills/engine-label-reads/SKILL.md": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797168708403
+  },
+  "skill:.claude/skills/node-test-output-evidence/SKILL.md": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797168709869
+  },
+  "skill:.claude/skills/engine-crash-and-signal-tests/SKILL.md": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797168711447
   }
 }
