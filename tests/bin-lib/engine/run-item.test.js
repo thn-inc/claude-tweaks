@@ -2448,7 +2448,8 @@ test('the review read\'s no-valid-card hold still carries the saved card, though
 });
 
 test('#7016: the Build launch carries the Needs fragment only when the admitted plan says wider', async (t) => {
-  const first = readText(path.join(shapes.BRIEFS_DIR, 'needs.md')).split('\n')[0];
+  const first = readText(path.join(shapes.BRIEFS_DIR, 'needs.md')).split('\n').find((l) => l.startsWith('- Needs: other'));
+  assert.ok(first);
   const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
   const inputWith = async (wider) => {
     const w = world(t);

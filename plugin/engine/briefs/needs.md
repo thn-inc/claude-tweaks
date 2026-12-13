@@ -8,4 +8,4 @@ When the item needs something this working copy does not let you do, say so on t
 - Needs: remove -- a file that must be deleted, by name.
 - Needs: rename -- a file that must be renamed, with its new name.
 - Needs: other -- anything else, only when no word above fits (last).
-Do not list a suite of tests/sandbox-refused-suites.txt in a test command or a done-when line: it is a guarded file. Put no token or secret in a Needs line.
+Do not add a suite to tests/sandbox-refused-suites.txt: it is a guarded file. Put no token or secret in a Needs line.

@@ -933,5 +933,5 @@ test('runBuild appends the fragment only when ctx.wider is true', async () => {
 test('the fragment names every word of the closed list and the guarded suite list', () => {
   for (const word of NEEDS_WORDS) assert.ok(NEEDS_FRAGMENT.includes('Needs: ' + word), word);
   assert.ok(NEEDS_FRAGMENT.includes('done-when: yes'));
-  assert.ok(NEEDS_FRAGMENT.includes('tests/sandbox-refused-suites.txt'));
+  assert.ok(NEEDS_FRAGMENT.includes('add a suite to tests/sandbox-refused-suites.txt'));
 });
