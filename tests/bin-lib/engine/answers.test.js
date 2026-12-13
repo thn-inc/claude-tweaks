@@ -968,6 +968,7 @@ test('#7015 AC13.1: a non-admin\'s set-aside on a held item changes nothing and 
   for (let i = 0; i < 2; i++) assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
   assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length], before);
   assert.strictEqual(w.lines.filter((l) => /set-aside was put on by dev, who has no admin rights: not counted/.test(l)).length, 1, w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => /#7\s+#7/.test(l)), `the notice names the item once: ${w.lines.join('\n')}`);
   assert.strictEqual(w.pulls.get(50).state, 'open');
   assert.deepStrictEqual([asideReplies(w).length, readyRemovals(w).length], [0, 0]);
 });
@@ -1031,6 +1032,16 @@ test('#7015: an admin\'s set-aside on an item waiting on CI behind the line is t
   assert.deepStrictEqual(readyRemovals(w), []);
   assert.strictEqual(asideReplies(w).length, 1);
   assert.ok(!w.comments.some((c) => c.body.includes('engine-given-back')));
+});
+
+test('#7015: an admin\'s set-aside on an item whose pull request is merged on GitHub (no mergeCommit yet) is no stop: Merge\'s recovery records it', async (t) => {
+  const w = await heldAside(t);
+  w.permissions.dev = 'write';
+  Object.assign(w.pulls.get(50), { state: 'closed', merged: true, mergedBy: { login: 'dev', type: 'User' }, mergeCommit: 'a'.repeat(40) });
+  asideEvent(w, 'labeled', 'boss');
+  await go(w).catch(() => null);
+  assert.deepStrictEqual([kinds(w, 'stopped').length, asideReplies(w).length, readyRemovals(w).length], [0, 0, 0], w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => l.includes('taken as a stop that keeps ready')), w.lines.join('\n'));
 });
 
 test('#7015: set-aside put on and taken off by an admin before the held turn stops nothing', async (t) => {

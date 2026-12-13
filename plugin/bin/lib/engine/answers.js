@@ -352,8 +352,10 @@ function setAsideHand(s, cp, where) {
   if (admitted && admitted.wider === true) {
     const aside = issueLabelState({ github: s.github, slug: s.slug, number: s.number, label: LABELS.SET_ASIDE, permissions: s.permissions });
     if (aside.unreadable !== null) throw unreadableError(s.slug, s.number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
-    noticeNotCounted(s.say, s.number, LABELS.SET_ASIDE, aside);
+    noticeNotCounted(s.sayLine, s.number, LABELS.SET_ASIDE, aside); // sayLine: the notice names the item itself
     if (aside.on) {
+      // a pull request merged already (by the engine before a kill, or by a non-admin) is Merge's recovery to record, not a stop
+      if (cp.pr !== null && cp.pr !== undefined && pulls.pull(s.github, s.slug, cp.pr).merged) return NONE;
       s.say('set-aside was put on by an admin: taken as a stop that keeps ready');
       return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', ''), { setAside: true }) };
     }
