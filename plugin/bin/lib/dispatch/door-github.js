@@ -2,7 +2,7 @@
 // The session's GitHub client for the door (#7013): the `github` object `engine/door.js`'s reader reads through, over the
 // session's own `gh` (the queue pull's `deps.run('gh', ...)`). It answers like `engine/claim.js`'s `createGithub` for the four
 // calls the door makes, minus the engine's tokens, credential routing and call-permission table: the session reads with its
-// own login, so `call` is accepted and ignored. The REST reads (mustRead, parseRead, readDefaultBranch, readFileAtMain) and
+// own login, so `call` is accepted and ignored. The REST reads (settleRead, parseRead, readDefaultBranch, readFileAtMain) and
 // the slug check are claim.js's own. Requires `claim.js` and `claim-store.js` on first use, not at load:
 // `claim-store.js` loads node:child_process, and requiring this file loads neither it nor `engine/admit.js`.
 
@@ -15,7 +15,7 @@ function lib() {
     const store = require('../issues/claim-store');
     loaded = {
       GithubError: claim.GithubError, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
-      mustRead: claim.mustRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain,
+      settleRead: claim.settleRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -47,7 +47,7 @@ function createDoorGithub({ gh }) {
     return e.message.length > `${what}: `.length ? e : new GithubError(what, GRAPHQL_FAILED, { status: e.status, failure: e.failure });
   }
 
-  const must = (what, args, opts) => lib().mustRead(api, what, args, opts);
+  const must = (what, args, opts) => lib().settleRead(what, api(args), opts);
 
   function issue(slug, number) {
     const { GithubError, ISSUE_QUERY, shapeIssue, checkSlug, parseRead } = lib();

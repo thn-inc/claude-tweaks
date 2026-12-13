@@ -237,12 +237,11 @@ function issueFailure(what, r) {
 }
 
 // The REST reads createGithub and dispatch/door-github.js (#7013) share; each caller checks the slug first.
-// `api(args)` -> { stdout, failure, status, error? }: a failed read is a value, made a GithubError here.
+// A read's result `r` ({ stdout, failure, status, error? }): a failed read is a value, made a GithubError here.
 const refusedRead = (what, r) => new GithubError(what, oneLine(r.error || r.failure || `HTTP ${r.status}`), { status: r.status, failure: r.failure });
 
-// -> stdout, or null for a 404 under allow404; any other failed read throws.
-function mustRead(api, what, args, { allow404 = false } = {}) {
-  const r = api(args);
+// -> stdout, or null for a 404 under allow404; any other failed read throws. Each client's own must makes the call.
+function settleRead(what, r, { allow404 = false } = {}) {
   if (allow404 && r.status === 404) return null;
   if (r.failure || r.status) throw refusedRead(what, r);
   return r.stdout;
@@ -252,7 +251,7 @@ function parseRead(what, out) {
   try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
 }
 
-// The repository's default branch through `read(what, args)` (mustRead's shape), kept in the `defaults` map per slug.
+// The repository's default branch through `read(what, args)` (a client's must), kept in the `defaults` map per slug.
 function readDefaultBranch(read, defaults, slug) {
   if (defaults.has(slug)) return defaults.get(slug);
   const out = String(read(`default branch of ${slug}`, [`repos/${slug}`, '-q', '.default_branch'])).trim();
@@ -262,7 +261,7 @@ function readDefaultBranch(read, defaults, slug) {
 }
 
 // -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
-// `read(what, args, opts)` is mustRead's shape; `defaultBranch(slug)` is the caller's.
+// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
 function readFileAtMain(read, defaultBranch, slug, filePath) {
   const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
   if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
@@ -543,7 +542,9 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     tell('failed');
   }
 
-  const must = (what, args, call, opts) => mustRead((a) => api(a, call), what, args, opts);
+  function must(what, args, call, opts) {
+    return settleRead(what, api(args, call), opts);
+  }
 
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
@@ -816,5 +817,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, mustRead, parseRead, readDefaultBranch, readFileAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, settleRead, parseRead, readDefaultBranch, readFileAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };
