@@ -4,6 +4,7 @@
 // the loop's candidate list all read a label's state here, so they cannot disagree about who may grant.
 //
 //   labelState(events, label, permissionOf, isEngine)  pure: the state of one label from pulls.issueEvents rows
+//   engineLabelState(events, label, isEngine)  pure: whether the engine's own label stands (#7019), from pulls.issueEvents rows
 //   issueLabelState({ github, slug, number, label, permissions })  the state of one label on one issue, read from its events; unreadable is set, never thrown
 //   buildGrant({ github, slug, number, permissions })   the state of `auto:build` on one issue, read from its events
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
@@ -25,16 +26,19 @@ const stamp = (e) => (typeof e.createdAt === 'string' ? Date.parse(e.createdAt) 
 const hasId = (e) => typeof e.id === 'number' && Number.isFinite(e.id);
 const isChange = (e) => e && (e.event === 'labeled' || e.event === 'unlabeled');
 
+// One label's label changes, oldest first: by time, then by id when both carry one, else as handed in.
+const orderedChanges = (events, label) => (events || []).filter((e) => isChange(e) && e.label === label)
+  .map((e, i) => ({ e, i }))
+  .sort((a, b) => stamp(a.e) - stamp(b.e) || (hasId(a.e) && hasId(b.e) ? a.e.id - b.e.id : 0) || a.i - b.i)
+  .map((x) => x.e);
+
 // -> { on, at, by, notCounted: [{ event, by, type, at }], unreadable }. `events` are pulls.issueEvents rows
 // ({ id, event, label, actor: { login, type } | null, createdAt }) in any order: they are sorted here, oldest first by time,
 // then by id when both carry one, else as handed in. The counted change is the newest one by a `User` whose permission is
 // `admin` and who is not the engine; every change after it is in `notCounted`, and none of them asks for a permission
 // unless it was made by a person. A permission that reads null makes the answer `unreadable` (that login).
 function labelState(events, label, permissionOf, isEngine = () => false) {
-  const ordered = (events || []).filter((e) => isChange(e) && e.label === label)
-    .map((e, i) => ({ e, i }))
-    .sort((a, b) => stamp(a.e) - stamp(b.e) || (hasId(a.e) && hasId(b.e) ? a.e.id - b.e.id : 0) || a.i - b.i)
-    .map((x) => x.e);
+  const ordered = orderedChanges(events, label);
   const asked = new Map();
   const permission = (login) => {
     if (!asked.has(login)) {
@@ -62,6 +66,16 @@ function labelState(events, label, permissionOf, isEngine = () => false) {
     notCounted: after,
     unreadable,
   };
+}
+
+// The engine's own label (#7019, edit-left): on exactly when its newest change is a `labeled` by the engine, so a person who
+// puts it back does not turn it on. Reads no permission and makes no GitHub call. -> { on, at }.
+function engineLabelState(events, label, isEngine) {
+  const ordered = orderedChanges(events, label);
+  const last = ordered[ordered.length - 1];
+  const login = last && last.actor && typeof last.actor.login === 'string' ? last.actor.login : '';
+  if (last && last.event === 'labeled' && login !== '' && isEngine(login)) return { on: true, at: last.createdAt };
+  return { on: false, at: null };
 }
 
 // `what` names the label's role in the text: the grant by default.
@@ -163,4 +177,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, engineLabelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };
