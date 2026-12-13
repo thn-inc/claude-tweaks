@@ -26,7 +26,7 @@ const graphql = (issue) => JSON.stringify({ data: { repository: { issue } } });
 test('issue: shapes a GraphQL answer exactly as claim.js\'s readIssue does', () => {
   const { gh, calls } = fakeGh(() => graphql(node()));
   const got = createDoorGithub({ gh }).issue('o/r', 7);
-  assert.deepStrictEqual(got, { number: 7, title: 't', body: 'b', state: 'OPEN', author: 'a', labels: ['ready'], parent: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 } });
+  assert.deepStrictEqual(got, { number: 7, title: 't', body: 'b', state: 'OPEN', author: 'a', labels: ['ready'], parent: null, order: null, subIssues: 0, blockedBy: { nodes: [], totalCount: 0 } });
   assert.strictEqual(calls.length, 1);
   assert.deepStrictEqual(calls[0].slice(0, 3), ['api', 'graphql', '-f']);
   assert.ok(calls[0].includes('query=' + claim.ISSUE_QUERY));
