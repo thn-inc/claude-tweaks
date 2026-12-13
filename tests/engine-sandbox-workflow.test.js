@@ -120,6 +120,11 @@ echo "$*" >> "$FAKE_LOG"
 if [ "$1 $2" = "run list" ]; then
   [ -n "$FAKE_LIST_EXIT" ] && exit 1
   [ -n "$FAKE_LIST_OUT" ] && echo "$FAKE_LIST_OUT"
+  if [ -n "$FAKE_RUNS_JSON" ]; then
+    expr=""
+    while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && expr="$2"; shift; done
+    printf '%s' "$FAKE_RUNS_JSON" | jq -r "$expr"
+  fi
   exit 0
 fi
 if [ "$1 $2" = "run download" ]; then
@@ -168,6 +173,18 @@ test('AC5.2: the lookup passes main\'s last green release, and none when there i
     assert.equal(c.r.status, 0, c.r.stderr);
     assert.equal(c.line, want, JSON.stringify(env));
   }
+});
+
+const HAS_JQ = !WIN && spawnSync('jq', ['--version']).status === 0;
+test('AC5.2: the fork-run filter, run through jq, skips pull_request runs and takes the newest push run', { skip: WIN ? 'win32: the bash steps are not run' : (HAS_JQ ? false : 'jq is not on PATH') }, () => {
+  const mixed = lookup({ FAKE_RUNS_JSON: '[{"event":"pull_request","databaseId":1},{"event":"push","databaseId":2}]', FAKE_ARTIFACT: '6.196.0' });
+  assert.equal(mixed.r.status, 0, mixed.r.stderr);
+  assert.equal(mixed.line, 'release=6.196.0');
+  assert.equal(mixed.calls[1], `run download 2 --repo o/r --name engine-release --dir ${mixed.dir}/last-green`);
+  const forks = lookup({ FAKE_RUNS_JSON: '[{"event":"pull_request","databaseId":1},{"event":"pull_request","databaseId":3}]', FAKE_ARTIFACT: '6.196.0' });
+  assert.equal(forks.r.status, 0, forks.r.stderr);
+  assert.equal(forks.line, 'release=');
+  assert.equal(forks.calls.length, 1);
 });
 
 test('AC5.1: a green run\'s first line gives the uploaded release, and a run with no verdict line fails the step', { skip: WIN }, () => {

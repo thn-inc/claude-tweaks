@@ -239,7 +239,7 @@ Exit codes:
 
 ## The engine sandbox check
 
-The check is the job `engine sandbox (macOS)` in `.github/workflows/engine-test-step.yml`. It runs on every pull request, on main after every merge, daily at 04:17 UTC and by hand. It runs exactly `node plugin/bin/engine.js sandbox` from the pull request's own tree, so a change to the sandbox, the card or the lists of skipped suites is checked by itself.
+The check is the job `engine sandbox (macOS)` in `.github/workflows/engine-test-step.yml`. It runs on every pull request, on main after every merge, daily at 04:17 UTC and by hand. It runs `node plugin/bin/engine.js sandbox` from the pull request's own tree, passing `--log` and, when the lookup below finds one, `--last-green`, so a change to the sandbox, the card or the lists of skipped suites is checked by itself.
 
 The workflow only calls the command. It holds no test list and no sandbox rule, and `tests/engine-sandbox-workflow.test.js` enforces that.
 
@@ -247,7 +247,7 @@ To fill `--last-green`, the job lists main's green runs, skips the ones a pull r
 
 The check is required in main's branch rules from the merge that adds it. Making it not required is the way back, and it is the maintainer's call.
 
-When it goes red after a runner or image change with no repository change, read its output first. The fix is to rewrite the test or to list the suite under a known cause, never by widening the sandbox. A flaky test is fixed, never listed. Until it is fixed, whether to make the check not required is the maintainer's call.
+When it goes red after a runner or image change with no repository change, read its output first. Fix it by rewriting the test or by listing the suite under a known cause, never by widening the sandbox. A flaky test is fixed, never listed. Until it is fixed, whether to make the check not required is the maintainer's call.
 
 On main, a run in progress is never cancelled. A run still pending when a newer merge's run joins the group may be superseded by it, and that newer run tests a main that contains the older merge. A pull request's run in progress is cancelled by the next push to it.
 

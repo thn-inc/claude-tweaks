@@ -95,7 +95,7 @@ test('the setup steps describe engine sandbox: what it runs, what it prints, exi
 test('#7004: the engine sandbox check section says what the check runs, that it is required from its merge, the way back, and why the name is pinned', () => {
   const text = readText(DOC);
   const body = section(text, '## The engine sandbox check');
-  for (const w of ['engine sandbox (macOS)', 'node plugin/bin/engine.js sandbox', '--last-green', 'engine-release', 'required', 'not required', 'never by widening the sandbox', 'orphans', 'superseded', 'tests/engine-sandbox-workflow.test.js', '### The first run']) {
+  for (const w of ['engine sandbox (macOS)', 'node plugin/bin/engine.js sandbox', '--last-green', 'engine-release', "is required in main's branch rules", 'not required', 'never by widening the sandbox', 'orphans', 'superseded', 'tests/engine-sandbox-workflow.test.js', '### The first run']) {
     assert.ok(body.includes(w), `missing ${w}`);
   }
   const heads = text.split('\n').filter((l) => l.startsWith('## '));

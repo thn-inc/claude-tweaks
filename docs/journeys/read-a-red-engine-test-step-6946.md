@@ -7,16 +7,16 @@ files:
   - plugin/bin/lib/engine/sandbox.js
 ---
 
-# Read a Red engine-test-step Check and Reproduce It
+# Read a Red engine sandbox (macOS) Check and Reproduce It
 
-**Persona:** a maintainer whose pull request went green in `test.yml` but shows `engine-test-step` red, and who must decide whether the change breaks the engine's Test step before merging it.
+**Persona:** a maintainer whose pull request went green in `test.yml` but shows `engine sandbox (macOS)` red, and who must decide whether the change breaks the engine's Test step before merging it.
 **Goal:** know which tests fail only under the engine's sandbox at the engine's path length, reproduce them on a Mac, and push a fix that turns the check green.
 **Entry point:** the pull request's checks list, the `engine sandbox (macOS)` job of the `engine-test-step` workflow.
-**Success state:** `engine-test-step` is green on the pull request's final head, and the job log starts at the verdict line, which reads `engine sandbox (macOS) · engine {release} - passed`.
+**Success state:** `engine sandbox (macOS)` is green on the pull request's final head, and the job log starts at the verdict line, which reads `engine sandbox (macOS) · engine {release} - passed`.
 
 ## Steps
 
-### 1. Open the red job's log — `engine-test-step` on the pull request
+### 1. Open the red job's log — `engine sandbox (macOS)` on the pull request
 - **URL:** the pull request's Checks tab, job `engine sandbox (macOS)`, step running `node plugin/bin/engine.js sandbox --log "$RUNNER_TEMP/engine-test-step.log"`
 - **Action:** read the top of the step's output, then its last lines.
 - **Should feel:** like the verdict is already named. The job log starts at the command's verdict line, `engine sandbox (macOS) · engine {release} - failed`, the release line, and the failing tests sorted into lists: `N tests pass in the ordinary test job and fail under the engine's test sandbox:` names the tests that fail only under the sandbox, `N tests fail outside the sandbox too:` the ones the change breaks anywhere. The test output itself is in the log artifact.
@@ -35,14 +35,14 @@ files:
 
 ### 3. Reproduce on a Mac — `engine sandbox`
 - **URL:** `node plugin/bin/engine.js sandbox --log {file}` from the checkout, or `--command "node --test {test-file}"` to run one file
-- **Action:** commit the change first, then run the command. It clones the checkout's HEAD standalone into an engine-length item folder under `/tmp` and runs the card's `tests.baseline` (or the given command) through the engine's Test step: that is what `node plugin/bin/engine.js sandbox` runs.
+- **Action:** commit the change first, then run the command. It clones the checkout's HEAD standalone into an engine-length item folder under `/tmp` and runs the card's `tests.baseline` (or the given command) through the engine's Test step.
 - **Should feel:** like running the engine's own Test step on demand: the same profile, the same reduced environment, the same folder length.
 - **Should understand:** uncommitted edits are not tested (the clone is detached at the checkout's HEAD); a linked worktree is never used, because its gitfile points outside the profile.
 - **Red flags:** exit 2 with `engine sandbox: the engine's test sandbox exists on macOS only` or `engine sandbox: the test sandbox could not start on this machine: …`; a reproduction that passes while CI failed (compare the commit each run cloned and the working copy paths).
 
 ### 4. Fix and push — the pull request's branch
 - **URL:** the pull request after the push
-- **Action:** fix the test or the code, push, and wait for `engine-test-step` on the new head.
+- **Action:** fix the test or the code, push, and wait for `engine sandbox (macOS)` on the new head.
 - **Should feel:** settled. The check that caught it now passes for the same reason the engine will.
 - **Red flags:** a fix that only skips the failing test under the sandbox without saying why.
 
