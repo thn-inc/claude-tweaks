@@ -199,12 +199,28 @@ test('AC12: scrubPlan scrubs, redacts and cuts each title and need, and leaves f
 test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
   const dir = tmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const opts = { doneWhenCount: 1, planLimit: 16000 };
+  const opts = { doneWhenCount: 1 };
   assert.strictEqual(plan.readPlan(dir, opts), null);
   plan.writePlan(dir, { v: 2 });
   assert.throws(() => plan.readPlan(dir, opts), (err) => err.name === 'CheckpointError' && err.code === 'CHECKPOINT_INVALID');
   plan.writePlan(dir, aPlan(2));
   assert.deepStrictEqual(plan.readPlan(dir, opts), aPlan(2));
+});
+
+test('a reply just under the plan limit stays readable after its scrub lengthens it', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const limit = proc.limits.medium.plan;
+  const p = aPlan(1);
+  p.tasks[0].title = 'password="two words';
+  p.tasks[0].tests = ['x'.repeat(limit - JSON.stringify(p).length - 3)];
+  assert.strictEqual(JSON.stringify(p).length, limit - 1);
+  assert.strictEqual(plan.parsePlan(JSON.stringify(p), { doneWhen: [{ n: 1, text: 'a' }], limits: proc.limits }).ok, true);
+  const kept = plan.scrubPlan(p, (s) => s);
+  assert.strictEqual(kept.tasks[0].title, plan.CANNOT_SHOW);
+  assert.ok(JSON.stringify(kept).length > limit);
+  plan.writePlan(dir, kept);
+  assert.deepStrictEqual(plan.readPlan(dir, { doneWhenCount: 1 }), kept);
 });
 
 // --- runPlan and planEnd: the planner's read-only launch -----------------------------------------------------------

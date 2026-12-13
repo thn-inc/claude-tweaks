@@ -354,7 +354,7 @@ function admittedForPlan(s) {
 // The plan a `written` checkpoint names, read before the step after it: one missing or not a valid plan is a damaged checkpoint.
 function writtenPlan(s) {
   const admitted = admittedForPlan(s);
-  const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length, planLimit: s.proc.limits.medium.plan });
+  const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length });
   if (plan === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
   return plan;
 }

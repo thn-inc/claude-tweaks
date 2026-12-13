@@ -47,7 +47,7 @@ async function mediumAt(t, { keyFiles = ['src/a.js'], patch = {} } = {}) {
 const reply = (plan = aPlan()) => ({ reply: JSON.stringify(plan) });
 const unknownStep = (r) => {
   assert.deepStrictEqual([r.end, r.reason], ['faulted', 'checkpoint']);
-  assert.ok(r.text.includes('plan · write'), r.text);
+  assert.ok(r.text.endsWith("its checkpoint's last step plan · write is not one this engine knows"), r.text);
 };
 
 test('AC3: a valid 4-task reply is written as plan.json, the checkpoint records it, one started and one finished event at plan · write', async (t) => {
@@ -235,11 +235,24 @@ test('AC12: the plan is written scrubbed: a home path reads ~, a withheld title 
   assert.strictEqual(written.tasks[1].title, 'a text that cannot be shown');
 });
 
+test('a reply just under the plan limit whose scrub lengthens it is still read at the Plan check', async (t) => {
+  const w = await mediumAt(t);
+  const plan = aPlan(1);
+  plan.tasks[0].title = 'password="two words';
+  plan.tasks[0].tests = ['x'.repeat(proc.limits.medium.plan - JSON.stringify(plan).length - 3)];
+  assert.strictEqual(JSON.stringify(plan).length, proc.limits.medium.plan - 1);
+  w.queue.push(reply(plan));
+  const r = await go(w);
+  assert.strictEqual(w.cp().planState, 'written');
+  assert.ok(fs.readFileSync(planFile(w), 'utf8').length > proc.limits.medium.plan);
+  unknownStep(r);
+});
+
 test('AC14: an engine restart during the planner repeats the visit: one interrupted event at plan · write, no try used', async (t) => {
   const w = await mediumAt(t);
-  await new Promise((resolve) => {
+  await new Promise((resolve, reject) => {
     w.queue.push({ hang: true, onHang: () => resolve() });
-    go(w).then(() => resolve()); // never settles once the planner hangs: the engine is killed there
+    go(w).then(() => resolve(), reject); // never settles once the planner hangs: the engine is killed there
   });
   assert.strictEqual(w.cp().worker.step, 'plan.write');
   const endsBefore = w.cp().ends;

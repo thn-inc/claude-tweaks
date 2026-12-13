@@ -156,11 +156,13 @@ function scrubPlan(plan, scrub) {
 
 const writePlan = (itemDir, plan) => writeObject(itemDir, 'plan.json', plan);
 
-// -> the plan, or null when the item has none; a file that is there and is not a valid plan is a CheckpointError.
-function readPlan(itemDir, { doneWhenCount, planLimit }) {
+// -> the plan, or null when the item has none; a file that is there and is not a valid plan is a CheckpointError. The plan's
+// length is not measured again: the limit bounds the planner's reply (parsePlan), and the kept copy is scrubbed, which can
+// lengthen a title or a need's words (CANNOT_SHOW, a redaction), so a reply just under the limit stays readable.
+function readPlan(itemDir, { doneWhenCount }) {
   const plan = readObject(itemDir, 'plan.json');
   if (plan === null) return null;
-  const v = validatePlan(plan, { doneWhenCount, planLimit });
+  const v = validatePlan(plan, { doneWhenCount });
   if (!v.ok) throw named('CHECKPOINT_INVALID', `plan.json is invalid: ${v.errors.join('; ')}`);
   return plan;
 }
