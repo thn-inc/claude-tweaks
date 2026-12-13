@@ -4,6 +4,7 @@ files:
   - tests/engine-route-chart.test.js
   - docs/engine-route.md
   - plugin/engine/process.json
+  - plugin/bin/lib/engine/shapes.js
 ---
 
 # Redraw the Engine Route After Changing the Process Data
@@ -34,18 +35,20 @@ files:
 
 ### 3. Read the new route
 - **URL:** `docs/engine-route.md` on GitHub (the Mermaid block renders as a chart)
-- **Action:** check the picture shows the change: one box per station in route order, a box per step naming `code` or `worker: {brief}`, solid arrows to the next step and station, and a dashed `back` arrow from each step that sends work back to the station it names.
+- **Action:** check the picture shows the change: one box per station in the order `process.json` lists them, a box per step naming `code` or `worker: {brief}` (and, for a step with a `routes` tag, the routes it belongs to, as in `implement<br/>worker: implement<br/>small`), solid arrows to the next step and station, and a dashed `back` arrow from each step that sends work back to the station it names.
 - **Should feel:** a quick confirmation that the data says what was meant.
-- **Should understand:** the picture is drawn from the data, not edited, so a wrong picture means the data is wrong. Fix `process.json`, not the document.
-- **Red flags:** hand-editing `docs/engine-route.md`. The next test run fails it again.
+- **Should understand:**
+  - The picture is drawn from the data, not edited, so a wrong picture means the data is wrong. Fix `process.json`, not the document.
+  - With more than one route, arrows are drawn per route through `routeSteps` (`plugin/bin/lib/engine/shapes.js`): inside a station a route runs its own steps in file order, less the steps tagged for other routes, so the small route's `build` reads `implement` then `commit` and the medium route's reads `task` then `commit`, never `implement` then `task`. An arrow every route that lists the station draws is unlabelled; one only some routes draw carries their names (`-- medium -->`). Between stations each route's arrow runs from its own last step to its own first step at the next station.
+- **Red flags:** hand-editing `docs/engine-route.md`. The next test run fails it again. An arrow from one route's step to a step tagged only for another route (`build__implement --> build__task`).
 
 ### 4. Commit both together
 - **URL:** `git add plugin/engine/process.json docs/engine-route.md`
 - **Action:** commit the data change and the regenerated document in one commit, then re-run the test.
 - **Should feel:** routine, one extra file per process change.
-- **Should understand:** a change to `process.json` also changes the scoring stamp (`tests/bin-lib/engine/scored-stamp.test.js` asks for `node tools/engine-replay-score.js <replay set>`); the route chart does not, because `docs/engine-route.md` is not one of the scored files.
+- **Should understand:** a change to `process.json` also changes the scoring stamp of each route whose part of the file changed (`tests/bin-lib/engine/scored-stamp.test.js` asks for `node tools/engine-replay-score.js <replay set> --route {name}`; a change to a shared key such as `fit` or to a step a route runs moves that route's stamp); the route chart does not, because `docs/engine-route.md` is not one of the scored files.
 - **Red flags:** committing `process.json` without the document, which leaves the test red on the pull request.
 
 ## Origin
 
-Built for #6522 (factory design, Amendments of 2026-12-03): draw the route from the process data, and fail when the picture is out of date.
+Built for #6522 (factory design, Amendments of 2026-12-03): draw the route from the process data, and fail when the picture is out of date. Updated for #7014 (factory v7 slice 4): a second route, per-step `routes` tags, per-route arrows inside a station, and stations drawn in file order.
