@@ -849,8 +849,9 @@ async function runLoop(args, deps, engine) {
       for (const repo of list.repos || []) {
         if (list.notes.has(repo) || !mayTake(repo)) continue;
         const last = ordersLookedAt.get(repo);
-        if (last !== undefined && files.msOf(deps.now) - last < orderClose.ORDER_LOOK_MS) continue;
-        ordersLookedAt.set(repo, files.msOf(deps.now));
+        const nowMs = msOf(deps.now);
+        if (last !== undefined && nowMs - last < orderClose.ORDER_LOOK_MS) continue;
+        ordersLookedAt.set(repo, nowMs);
         try {
           (deps.lookOrders || orderClose.lookRepo)({ github, slug: repo, dir, now: deps.now, say: (l) => out(collapse(sayScrub(l), 300)) });
         } catch (err) {
