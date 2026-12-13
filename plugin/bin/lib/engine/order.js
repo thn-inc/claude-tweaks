@@ -3,7 +3,7 @@
 //  - mergedState({ github, ref }) -> 'merged' | 'not-merged' | 'unreadable': the one meaning of "a blocking part is merged". An
 //    issue is merged when a pull request that closes it was merged into the repository's default branch (the issue may still be
 //    open: GitHub closes it later), or when it was closed by hand as completed, whatever references it. A close as not
-//    planned, or a merged pull request into another branch, is not merged. Any failure to read it is 'unreadable', never 'merged'.
+//    planned is not merged, and when the issue is not closed as completed a merged pull request into another branch is not merged. Any failure to read it is 'unreadable', never 'merged'.
 //  - blockingRefs(issue, slug) -> every reference that blocks an item: body lines, cross-repository lines, symbolic lines, native
 //    links. waitsOn({ github, slug, issue }) -> the ones that still hold it ([] means nothing does).
 //  - listParts({ github, slug, number }) -> the sub-issues of an order.
@@ -45,7 +45,7 @@ const argsOf = (query, owner, name, number, cursor) => [
 
 function mergedState({ github, ref }) {
   const { GRAPHQL_INT_MAX } = lib();
-  if (!ref || typeof ref.repo !== 'string' || !OWNER_NAME.test(ref.repo) || !Number.isInteger(ref.number) || ref.number < 1 || ref.number > GRAPHQL_INT_MAX) return 'unreadable';
+  if (!ref || typeof ref.repo !== 'string' || !OWNER_NAME.test(ref.repo) || /(^|\/)\.\.?(\/|$)/.test(ref.repo) || !Number.isInteger(ref.number) || ref.number < 1 || ref.number > GRAPHQL_INT_MAX) return 'unreadable';
   const [owner, name] = ref.repo.split('/');
   let cursor = null;
   for (let page = 0; page < MAX_PAGES; page++) {

@@ -77,7 +77,8 @@ test('every other failure of the read is unreadable, and an unexpected error is 
   assert.equal(order.mergedState({ github: fake({ issues: { 'acme/widgets#5': { state: 'OPEN' } }, base: '' }), ref: REF }), 'unreadable', 'no default branch');
   const none = fake({ issues: { 'acme/widgets#5': { state: 'OPEN' } } });
   for (const number of [2147483648, 0, -1, 1.5, '5', null]) assert.equal(order.mergedState({ github: none, ref: { repo: 'acme/widgets', number } }), 'unreadable', String(number));
-  assert.equal(none.calls.length, 0, 'a number out of range makes no call');
+  for (const repo of ['./widgets', '../widgets', 'acme/.', 'acme/..']) assert.equal(order.mergedState({ github: none, ref: { repo, number: 5 } }), 'unreadable', repo);
+  assert.equal(none.calls.length, 0, 'a number out of range or an owner or name of . or .. makes no call');
   const bug = { api() { throw new TypeError('a bug'); } };
   assert.throws(() => order.mergedState({ github: bug, ref: REF }), TypeError);
 });
