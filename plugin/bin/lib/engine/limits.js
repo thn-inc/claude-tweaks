@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { NEEDS_WORDS, NEED_SANDBOX, NEED_OTHER, parseNeeds, result } = require('./shapes');
-const { createFailureCollector } = require('./failing-output');
+const { createFailureCollector, MAX_NAME } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
@@ -58,7 +58,8 @@ function refusalsOf(table) {
 
 // The sandbox refusal a test's own failing output shows (#7016): the first refusal of the table whose pattern is in a failure
 // block whose file is one the item changed (a block with no file never counts). `workDir` is the working copy the test ran in:
-// a file named by an absolute path under it is read as the path inside it. The note is the table's, never composed here.
+// a file named by an absolute path under it is read as the path inside it. The collector keeps only the last MAX_NAME characters of a
+// block's file, so a longer path is matched by that tail. The note is the table's, never composed here.
 function sandboxRefusal({ output, changed, refusals, workDir }) {
   if (typeof output !== 'string' || !Array.isArray(changed) || !Array.isArray(refusals)) return null;
   const posix = (p) => p.replace(/\\/g, '/');
@@ -68,8 +69,9 @@ function sandboxRefusal({ output, changed, refusals, workDir }) {
   for (const block of collector.result().blocks) {
     let file = posix(block.file);
     if (file === '(file not named)') continue;
-    if (root && file.startsWith(root)) file = file.slice(root.length);
-    if (!changed.some((c) => posix(c) === file)) continue;
+    const names = (c) => [posix(c), ...(root ? [root + posix(c)] : [])]
+      .some((full) => full === file || (file.length === MAX_NAME && full.length > MAX_NAME && full.endsWith(file)));
+    if (!changed.some(names)) continue;
     const lines = block.text.split('\n');
     const hit = refusals.find((r) => lines.some((line) => line.includes(r.pattern)));
     if (hit) return hit;

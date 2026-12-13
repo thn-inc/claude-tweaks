@@ -105,6 +105,10 @@ test('sandboxRefusal fires only for a changed test file\'s block', () => {
   assert.strictEqual(run(specBlock('tests/a.test.js'), ['tests/b.test.js']), null);
   assert.strictEqual(run(specBlock(null), ['tests/a.test.js']), null);
   assert.deepStrictEqual(run(specBlock('/work/tests/a.test.js'), ['tests/a.test.js'], '/work'), ps);
+  const deep = '/private/tmp/' + 'd'.repeat(220) + '/work'; // the collector keeps a file name's last 200 characters
+  assert.deepStrictEqual(run(specBlock(deep + '/tests/a.test.js'), ['tests/a.test.js'], deep), ps);
+  assert.strictEqual(run(specBlock(deep + '/tests/a.test.js'), ['tests/b.test.js'], deep), null);
+  assert.strictEqual(run(specBlock('/elsewhere/' + 'd'.repeat(220) + '/tests/a.test.js'), ['tests/a.test.js'], deep), null);
   assert.deepStrictEqual(run(tapBlock('tests/a.test.js'), ['tests/a.test.js']), ps);
   assert.strictEqual(run(specBlock('tests/a.test.js').replace('ps: operation', 'PS: Operation'), ['tests/a.test.js']), null);
   assert.strictEqual(run('', ['tests/a.test.js']), null);
