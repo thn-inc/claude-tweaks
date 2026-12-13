@@ -105,7 +105,7 @@ function failingOf(dir, repo, { say = noSay } = {}) {
 function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
   let git = null;
   try {
-    const out = run('git', ['--version']);
+    const out = run('git', ['version']);
     const m = out && out.code === 0 ? /git version (\d+(?:\.\d+)+)/.exec(String(out.stdout)) : null;
     if (m) git = m[1];
   } catch { /* unreadable: null */ }
@@ -340,12 +340,12 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
   return { started: true };
 }
 
-// One cycle of a failing repository: tests main again when its head moved or an hour has passed (or only judges again when the
-// last judgment was interrupted). -> 'idle'|'cleared'|'same'|'changed'|'interrupted'|'unrunnable'|'blocked'
-// ('blocked': main passes but bases.json may not be written, so the failing state stays)
-async function retryFailing(ctx, { repo, card, say = noSay }) {
+// Whether a failing repository's base is due this cycle: its main's head moved, an hour passed since the last try, or a judgment is due
+// again. Reads main's head once (an unreadable one is said once and counts as not moved). The loop asks it before it reads the card and
+// hands the answer to retryFailing, so the head is read once per cycle. -> { failing, head, moved, hour, due }
+function baseRunDue(ctx, { repo, say = noSay }) {
   const failing = failingOf(ctx.dir, repo, { say });
-  if (!failing) return 'idle';
+  if (!failing) return { failing: null, head: null, moved: false, hour: false, due: false };
   let head = null;
   try {
     head = pulls.branchHead(ctx.github, repo, ctx.github.defaultBranch(repo));
@@ -355,8 +355,17 @@ async function retryFailing(ctx, { repo, card, say = noSay }) {
   const tried = Date.parse(failing.triedAt);
   const hour = !Number.isFinite(tried) || ctx.now() - tried >= BASE_RETRY_MS;
   const moved = head !== null && head !== failing.mainHead;
+  return { failing, head, moved, hour, due: moved || hour || failing.rejudge === true };
+}
+
+// One cycle of a failing repository: tests main again when its head moved or an hour has passed (or only judges again when the
+// last judgment was interrupted). -> 'idle'|'cleared'|'same'|'changed'|'interrupted'|'unrunnable'|'blocked'
+// ('blocked': main passes but bases.json may not be written, so the failing state stays)
+async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
+  const d = due || baseRunDue(ctx, { repo, say });
+  const { failing, head, moved, hour } = d;
+  if (!failing || !d.due) return 'idle';
   const rejudgeOnly = failing.rejudge === true && !moved && !hour;
-  if (!moved && !hour && !rejudgeOnly) return 'idle';
 
   // a verdict again (the main run is skipped when only the judgment is due)
   const rejudge = async (current, { base, failure, tests }) => {
@@ -422,5 +431,5 @@ function sweepCopies(dir, repos) {
 module.exports = {
   BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
-  runBaseAt, judgeFailingBase, enterFailing, syncWaits, retryFailing, sweepCopies, installOf,
+  runBaseAt, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

@@ -1841,7 +1841,6 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     const innerComposed = new RegExp(`\\bconst ${inner} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
     const gated = composed ? composed[1] : (innerComposed ? innerComposed[1] : inner);
     assert.match(code, new RegExp(`\\bconst ${gated} = gate\\.cycle\\(`), `${gated} is not assigned from gate.cycle(`);
-    closures.add(named[1]);
     closures.add(inner); // the turn's loop.may is mayTake (token skip + gate); the picker's may adds the failing-base guard (#7000) on top. The bare gate closure is not accepted for loop.may.
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
@@ -3851,6 +3850,37 @@ test('an idle cycle over a failing repository reads no card; the cycle that test
   assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
   assert.strictEqual(reads, 1, textOf(c.out));
   assert.strictEqual(w.baseRuns.length, 1);
+});
+
+test('a failing repository whose card does not read is said once and its retry skipped; a GithubError or NoCredentialError from the read is said once and the loop goes on', async (t) => {
+  // a card that is gone from main: the refusal is said once across cycles and no base run starts
+  const w = loopWorld(t);
+  failBase(w);
+  const stood = JSON.stringify(baseState.failingOf(w.dir, W.SLUG));
+  trunkCommit(w);
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const refusals = c.out.filter((l) => l.includes('there is no project card') && l.includes('the failing base is not tested again until it reads'));
+  assert.strictEqual(refusals.length, 1, textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.strictEqual(JSON.stringify(baseState.failingOf(w.dir, W.SLUG)), stood, 'the failing state is untouched: no try was made');
+  assert.ok(!c.out.some((l) => l.includes('could not be run on this machine')), textOf(c.out));
+
+  // a read that throws a GithubError or a NoCredentialError: said once, no run, the loop goes on to the next cycle
+  const real = check.readCard;
+  t.after(() => { check.readCard = real; });
+  for (const make of [() => new GithubError('read the card', 'HTTP 502'), () => Object.assign(new Error('the token was refused'), { name: 'NoCredentialError' })]) {
+    const v = loopWorld(t);
+    failBase(v);
+    trunkCommit(v);
+    check.readCard = (o) => { throw make(); };
+    const vc = loopCli(v, { onSleep: stopAfter(3) });
+    assert.strictEqual(await engineCli.run(['run'], vc.deps), 130, textOf(vc.out));
+    assert.strictEqual(vc.out.filter((l) => l.includes('the project card could not be read') && l.includes('the failing base is not tested again this cycle')).length, 1, textOf(vc.out));
+    assert.strictEqual(v.baseRuns.length, 0);
+    assert.ok(vc.state.slept.length >= 3, 'the loop went on past the fault');
+  }
 });
 
 test('AC4.1: the block is printed once when the state starts, not every cycle', async (t) => {

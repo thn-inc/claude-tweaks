@@ -172,7 +172,7 @@ test('AC17.1: machineFacts reads git through the run seam and the system as os.r
   const calls = [];
   const run = (file, args) => { calls.push([file, args]); return { code: 0, stdout: 'git version 2.47.1\n', stderr: '', error: null }; };
   assert.deepStrictEqual(bs.machineFacts({ run, release: () => '27.2.0', version: 'v22.1.0' }), { git: '2.47.1', system: '27.2', node: '22.1.0' });
-  assert.deepStrictEqual(calls, [['git', ['--version']]]);
+  assert.deepStrictEqual(calls, [['git', ['version']]]);
   assert.strictEqual(bs.machineFacts({ run: () => ({ code: 0, stdout: 'git version 2.39.3 (Apple Git-145)' }) }).git, '2.39.3');
   assert.strictEqual(bs.machineFacts({ run: () => ({ code: null, stdout: '', error: 'ENOENT' }) }).git, null);
   assert.strictEqual(bs.machineFacts({ run: () => { throw new Error('x'); } }).git, null);
@@ -215,7 +215,7 @@ test('machineFacts runs git through the exec seam with a PATH-only environment',
   const calls = [];
   const exec = (file, args, o) => { calls.push([file, args, o]); return { code: 0, stdout: 'git version 2.50.0\n' }; };
   assert.strictEqual(bs.machineFacts({ runCmd: exec, release: () => '27.2.0', version: 'v22.1.0' }).git, '2.50.0');
-  assert.deepStrictEqual(calls, [['git', ['--version'], { env: { PATH: process.env.PATH || '' } }]]);
+  assert.deepStrictEqual(calls, [['git', ['version'], { env: { PATH: process.env.PATH || '' } }]]);
 });
 
 // ---- base runs, the verdict, the wait and the retry ----
@@ -291,6 +291,7 @@ function world(t, { card = CARD } = {}) {
   mock.method(pulls, 'branchHead', () => { if (w.head.fail) throw new Error('head read failed'); return w.head.value; });
   w.say = (x) => w.said.push(x);
   w.enter = (base, failure, tests, extra = {}) => bs.enterFailing(w.ctx, { repo: SLUG, card, base, failure, tests, say: w.say, ...extra });
+  w.card = card;
   w.retry = () => bs.retryFailing(w.ctx, { repo: SLUG, card, say: w.say });
   w.pass = (base, extra = {}) => bs.recordPass(dir, SLUG, { base, endedAt: T0 - 60 * MIN, command: 'npm test', install: card.tests.install || null, machine: FACTS, ...extra });
   w.failing = () => bs.failingOf(dir, SLUG);
@@ -607,6 +608,31 @@ test('syncWaits changes nothing while bases.json may not be read', (t) => {
   assert.deepStrictEqual(bs.syncWaits({ dir: w.dir, now: T0, account: 'a1', say: () => {} }), []);
   assert.deepStrictEqual(Object.keys(events.readWaiting(w.dir)), ['base:' + SLUG]);
   assert.strictEqual(events.newestEvents(w.dir).filter((e) => e.kind === 'cleared').length, 0);
+});
+
+test('baseRunDue is the one due rule: moved head, an hour, or a judgment due; an unreadable head is said once and counts as not moved; retryFailing given its answer reads the head no more', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  const ask = () => bs.baseRunDue(w.ctx, { repo: SLUG, say: w.say });
+  assert.deepStrictEqual(ask().due, false);
+  assert.strictEqual(bs.baseRunDue(w.ctx, { repo: 'acme/none' }).due, false);
+  w.head.value = w.commit(failStatus(ls));
+  assert.deepStrictEqual([ask().due, ask().moved, ask().head], [true, true, w.head.value]);
+  w.head.value = c2;
+  w.clock.now += 61 * MIN;
+  assert.deepStrictEqual([ask().due, ask().hour], [true, true]);
+  w.clock.now -= 61 * MIN;
+  w.head.fail = true;
+  assert.deepStrictEqual([ask().due, ask().head], [false, null]);
+  assert.strictEqual(w.said.filter((l) => l.includes('main\'s head could not be read')).length, 1);
+  w.head.fail = false;
+  const calls = () => pulls.branchHead.mock.calls.length;
+  const before = calls();
+  assert.strictEqual(await bs.retryFailing(w.ctx, { repo: SLUG, card: w.card, say: w.say, due: ask() }), 'idle');
+  assert.strictEqual(calls() - before, 1, 'the ask read the head once, retryFailing with its answer none');
 });
 
 test('Review Focus 3: branchHead throwing every cycle is said once and the hourly rule still runs', async (t) => {

@@ -584,7 +584,7 @@ function world(t, opts = {}) {
     if (b.hang) {
       b.onHang && b.onHang();
       // a run that hangs ends as interrupted when its signal aborts, as the real runner does
-      await new Promise((resolve) => { if (o.signal && o.signal.aborted) resolve(); else if (o.signal) o.signal.addEventListener('abort', () => resolve()); });
+      await new Promise((resolve) => { if (o.signal && o.signal.aborted) resolve(); else if (o.signal) o.signal.addEventListener('abort', () => resolve(), { once: true }); });
       return { outcome: 'interrupted', reason: 'signal', code: null, signal: 'SIGTERM', output: '', cut: false, detail: null };
     }
     w.testDone = true;
