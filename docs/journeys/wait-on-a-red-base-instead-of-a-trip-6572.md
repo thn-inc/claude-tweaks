@@ -49,8 +49,12 @@ files:
 - **Should understand:**
   - `base-tests.json` is kept: the verdict is looked up by repository, base commit, command and engine version. A cached red is not trusted as it stands; it is run again fresh before a failing state starts, and while a failing state is open the engine tests main again on its own each hour instead of on each item's failure.
   - The repository's wait ends when a test of main passes (`lastPass` is recorded), until then the wait stays, and a repository leaving `repositories.json` removes only its working copy, not the failing state or the wait.
+  - While the state is open the engine starts no visit in the repository: the loop admits no new item there, and every item it holds keeps its place with no step run, no comment and no question (its line reads `waiting (setup): waits for the failing base of {repo}: see engine status`). Only a `stop` answer on a held item and an `accept` answer at Accept are carried out. `engine once #N` for an item of that repository prints `engine once: the base of {owner/name} fails on this machine (main at {sha7}); the engine starts no visit there until a base passes · see engine status` and exits 0, claiming nothing.
+  - The engine tests main again in the repository's own working copy when main's head moves (after every merge) and every hour, whatever else the loop is doing. The `engine status` block says so: `setup · {owner/name}: main at {sha7} fails {N} tests on this machine` (or `fails its install step`), then what changed, then `the engine starts no visit in this repository` with the count of items that keep their place, and `it tests main again after every merge, and every hour`.
 - **Red flags:**
   - A cached red verdict that starts a failing state without a fresh run.
+  - A new item admitted, or a Build, Test or Review step started, in a repository whose base fails.
+  - A failing state still open after main's head moved to a commit whose base passes on this machine.
 
 ### 4. Let main's fix reach the waiting item
 - **URL:** the engine's `test · affected` line on the next pass
@@ -83,5 +87,5 @@ files:
 ## Origin
 - Created during the build of #6572 (run `2026-12-04T164418-spec-6572`). #4271 was held four times by Test failures that were the environment's (#6453, #6564, #6570); the engine charged each one to the item.
 - Related: `keep-loopback-suites-out-of-the-engines-test-step-6453.md` (the card's `tests.affected`, which `tests.baseline` mirrors), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `pause-resume-and-read-the-engine-6388.md` (`engine status`).
-- Rewritten during the build of #7000 (run `2026-12-12T193720-spec-7000`): the wait is the repository's (`base:{owner/name}`, `bases.json`), the item's text points at `engine status`, and nothing is removed by hand.
+- Rewritten during the build of #7000 (run `2026-12-12T193720-spec-7000`): the wait is the repository's (`base:{owner/name}`, `bases.json`), the item's text points at `engine status`, and nothing is removed by hand. Wrap-up added to step 3 that no visit starts in a failing repository (`engine once #N` included), the retry after a merge or each hour, and the `engine status` block's lines.
 - Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 4 says the update moves the base, that a `merge` answer shares the same update, and that a hand push or deletion on GitHub is never overwritten.
