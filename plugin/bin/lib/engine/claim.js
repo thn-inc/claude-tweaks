@@ -544,7 +544,6 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
   }
 
   const must = (what, args, call, opts) => mustRead((a) => api(a, call), what, args, opts);
-  const parse = parseRead;
 
   // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
@@ -569,7 +568,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       }
       throw issueFailure(what, r);
     }
-    const data = parse(what, r.stdout);
+    const data = parseRead(what, r.stdout);
     const i = data && data.data && data.data.repository && data.data.repository.issue;
     if (!i) throw new GithubError(what, 'GitHub answered without the issue'); // exit 0, no issue and no error entry: not proof it is missing
     return shapeIssue(i);
@@ -604,7 +603,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     if (picked.login !== null) return picked.login;
     if (cachedLogin !== null) return cachedLogin;
     const what = 'the engine\'s own account';
-    const j = parse(what, must(what, ['user'], "read the engine's own account"));
+    const j = parseRead(what, must(what, ['user'], "read the engine's own account"));
     if (!j || typeof j.login !== 'string' || j.login === '') throw new GithubError(what, 'GitHub reported no login');
     cachedLogin = j.login;
     return cachedLogin;
