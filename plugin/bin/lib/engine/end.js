@@ -342,9 +342,13 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 
 // endWithoutMerge for the step machine's item state `s` (item-state.js makeState): the call run-item.js, merge.js and
 // answers.js make, with `why` from WHY.
-const endFor = (s, reason) => endWithoutMerge({
-  github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
-  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
-});
+// A reason WHY has no line for (a given-back ending among them) is refused rather than taken down the stop path.
+const endFor = (s, reason) => {
+  if (!Object.prototype.hasOwnProperty.call(WHY, reason)) throw new Error(`endFor has no end for '${reason}'`);
+  return endWithoutMerge({
+    github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
+    host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
+  });
+};
 
 module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };

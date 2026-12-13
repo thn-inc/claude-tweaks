@@ -62,6 +62,12 @@ test('a given-back ending is finished by the give-back act (run-item.js\'s grant
   assert.strictEqual(fs.existsSync(w.itemDir), false);
 });
 
+test('endFor refuses a reason it has no end for, a given-back ending included, and changes nothing', (t) => {
+  const { w, s } = seeded(t, { extra: { question: null } });
+  assert.throws(() => endFor(s, 'given-back'), /endFor has no end for 'given-back'/);
+  assert.deepStrictEqual([closing(w), stoppedEvents(w).length, fs.existsSync(w.itemDir)], [[], 0, true]);
+});
+
 for (const reason of ['stop', 'grant-removed']) {
   test(`AC9: every end without a merge leaves the same things (${reason})`, (t) => {
     const { w, s } = seeded(t);
