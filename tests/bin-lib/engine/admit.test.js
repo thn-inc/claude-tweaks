@@ -753,3 +753,13 @@ test('AC22.2: an item in its window is not one of the questions that wait for th
   const r = run(w);
   assert.deepStrictEqual([r.ok, r.waiting], [false, 'questions'], 'the fifth real question waits');
 });
+
+test('#7019: an issue whose edit-left the engine put on is refused with reason edit-left, whatever the setting says', () => {
+  for (const extra of [{}, { policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } }]) {
+    const w = world({ events: [{ id: 20, number: 7, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'engine-bot', type: 'Bot' }, created_at: '2026-12-10T09:00:00Z' }] });
+    w.issues.set(7, goodIssue({ labels: [...goodIssue().labels, 'edit-left'] }));
+    w.github.engineMatcher = () => (login) => login === 'engine-bot';
+    const r = run(w, extra);
+    assert.deepStrictEqual([r.ok, r.refused, r.event.kind, r.event.reason], [false, 'edit-left', 'refused', 'edit-left'], JSON.stringify(extra));
+  }
+});
