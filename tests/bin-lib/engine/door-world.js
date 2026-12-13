@@ -104,6 +104,14 @@ function world(opts = {}) {
   };
   return w;
 }
+// Serves order.js's merged-state read (closedByPullRequestsReferences) for every issue of the world: the issue's state and stateReason, and the closing pull requests.
+function serveMergedState(w, { state, reason = null, prs = [] }) {
+  const api = w.github.api;
+  w.github.api = (args, call) => (/closedByPullRequestsReferences/.test(args.join(' '))
+    ? { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state, stateReason: reason, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: prs } } } } }), failure: null, status: null }
+    : api(args, call));
+  return w;
+}
 const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
 
-module.exports = { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };
+module.exports = { serveMergedState, world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };

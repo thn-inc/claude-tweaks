@@ -690,7 +690,7 @@ test('engine status: any argument prints the usage and returns 2', async (t) => 
   const w = world(t);
   const c = cli(w);
   assert.strictEqual(await engine.run(['status', 'now'], c.deps), 2);
-  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken]\n']);
+  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken | --order N | --order owner/name#N]\n']);
 });
 
 test('engine status through run prints the lines and returns the code', async (t) => {
@@ -893,7 +893,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', givenBackLines: 'function', notTakenLines: 'function', USAGE_STATUS: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', givenBackLines: 'function', notTakenLines: 'function', orderLines: 'function', refsText: 'function', USAGE_STATUS: 'string', USAGE_ORDER: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
@@ -1415,6 +1415,393 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
 test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
   const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
   assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
+});
+
+// ---- #7026: what waits for a part before it ----
+
+const { LABELS: VOCAB } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const { cardMarker } = require(path.join(LIB, 'engine', 'end'));
+const WAITS_HEADING = 'waits for a part before it (neither lane takes these)';
+const WIDER_LINES = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const HOUR_MS = 3600e3;
+const DAY_MS = 24 * HOUR_MS;
+const waitsOf = (lines) => { const i = lines.indexOf(WAITS_HEADING); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i + 1, end < 0 ? undefined : end); };
+const part = (number, body, extra = {}) => goodIssue({ number, title: `Part ${number}`, body: `${body}\n\n### Key Files\n\n- \`src/a.js\`\n`, ...extra });
+
+// Walk 2: #7003 checkpointed at Build (admit plan: a part of order #7000), its last event at 09:40; #7004 blocked by #7003; #7005 by
+// #7003 and #7004; #7012 by #7010, not ready since the engine's stop card two days ago; #7021 by thn-inc/dispatch#655, held by a
+// session claim three hours old. `wider`: the setting line on main.
+function walkWorld(t, { wider = true } = {}) {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  if (wider) w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(7003, goodIssue({ number: 7003, title: 'Part 7003', labels: [VOCAB.AUTO_BUILD] }));
+  const item = checkpoint.itemDir(w.dir, 'widgets', 7003);
+  fs.mkdirSync(item, { recursive: true });
+  checkpoint.writeCheckpoint(item, { ...JSON.parse(readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'checkpoint.json'))), item: `${SLUG}#7003`, held: null, commit: '', pushed: false, last: { station: 'build', step: 'implement', try: 1 } }, now(w)());
+  checkpoint.writeAdmit(item, { order: { number: 7000, title: 'The order', body: 'The order body.' } });
+  fs.appendFileSync(path.join(w.dir, 'events.jsonl'), `${JSON.stringify({ v: 1, kind: 'started', repo: SLUG, item: 7003, at: new Date(w.now - 20 * 60000).toISOString() })}\n`);
+  w.issues.set(7004, part(7004, 'Blocked by #7003'));
+  w.issues.set(7005, part(7005, 'Blocked by #7003\nBlocked by #7004'));
+  w.issues.set(7010, goodIssue({ number: 7010, title: 'Part 7010', labels: [VOCAB.AUTO_BUILD] }));
+  w.comments.push({ number: 7010, id: ++w.commentIds, login: 'engine-bot', type: 'Bot', body: `## The card\nStopped.\n${cardMarker('widgets', 7010)}`, createdAt: new Date(w.now - 2 * DAY_MS - HOUR_MS).toISOString() });
+  w.issues.set(7012, part(7012, 'Blocked by #7010'));
+  w.issues.set(655, goodIssue({ number: 655, title: 'Dispatch 655', repo: 'thn-inc/dispatch', labels: [] }));
+  w.blobs.set('claims/issue-655.json', { content: JSON.stringify({ runId: '2026-11-30T070000-spec-655', claimedAt: new Date(w.now - 3 * HOUR_MS).toISOString(), ttlHours: 8, host: 'laptop' }), sha: 'c'.repeat(40) });
+  w.issues.set(7021, part(7021, 'Blocked by thn-inc/dispatch#655'));
+  return w;
+}
+
+test('AC6.1: engine status prints the waits section as walk 2 draws it', (t) => {
+  const w = walkWorld(t);
+  const r = ask(w);
+  const working = r.lines.indexOf('working');
+  assert.deepStrictEqual(r.lines.slice(working, working + 2), ['working', '  acme/widgets #7003   build · commit   at its checkpoint   a part of order #7000']);
+  assert.deepStrictEqual(r.lines.slice(working + 2, working + 4), ['', WAITS_HEADING], 'the section comes right after working');
+  assert.deepStrictEqual(waitsOf(r.lines), [
+    '  acme/widgets #7004   waits for #7003 · with the engine, at Build since 09:40',
+    '  acme/widgets #7005   waits for #7003 and #7004 · #7004 waits itself',
+    '  acme/widgets #7012   waits for #7010 · with no lane for 2 days: not `ready` since a stop on 2026-11-28',
+    '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the session lane, claimed 3 h ago',
+  ]);
+  assert.ok(!r.lines.includes('orders the engine closed'), 'not printed until Engine closes the parent of an order writes them');
+  assert.strictEqual(r.code, 0);
+});
+
+test('the waits section: an engine claim elsewhere, a closed part, a ready part, a stop under a day and none found', (t) => {
+  const w = walkWorld(t);
+  w.blobs.set('claims/issue-655.json', { content: JSON.stringify({ runId: '2026-11-30T094500-engine-655', claimedAt: new Date(w.now - 15 * 60000).toISOString(), ttlHours: 8760, host: 'laptop', machine: 'other-id' }), sha: 'd'.repeat(40) });
+  w.issues.get(7010).body = 'Not ready.';
+  w.comments[w.comments.length - 1].createdAt = new Date(w.now - 5 * HOUR_MS).toISOString();
+  w.issues.set(7030, goodIssue({ number: 7030, title: 'Part 7030', state: 'CLOSED', stateReason: 'NOT_PLANNED', labels: [VOCAB.AUTO_BUILD] }));
+  w.issues.set(7031, part(7031, 'Blocked by #7030'));
+  w.issues.set(7040, goodIssue({ number: 7040, title: 'Part 7040', labels: [VOCAB.READY] }));
+  w.issues.set(7041, part(7041, 'Blocked by #7040'));
+  w.issues.set(7050, goodIssue({ number: 7050, title: 'Part 7050', labels: [] }));
+  w.issues.set(7051, part(7051, 'Blocked by #7050\nBlocked by #7004'));
+  const r = ask(w);
+  assert.deepStrictEqual(waitsOf(r.lines).slice(2), [
+    '  acme/widgets #7012   waits for #7010 · with no lane since today: not `ready` since a stop on 2026-11-30',
+    '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the engine on another machine, claimed 15 min ago',
+    '  acme/widgets #7031   waits for #7030 · closed without a merged pull request',
+    '  acme/widgets #7041   waits for #7040 · with no lane yet: `ready`, not claimed',
+    '  acme/widgets #7051   waits for #7050 and #7004 · #7004 waits itself',
+  ]);
+  w.issues.get(7051).body = 'Blocked by #7050\nBlocked by #7040\n\n### Key Files\n\n- `src/a.js`\n';
+  assert.strictEqual(waitsOf(ask(w).lines)[6], '  acme/widgets #7051   waits for #7050 and #7040 · #7050 with no lane: not `ready`', 'no case-4 ref: the first is placed, and named');
+});
+
+test('the ref list joins A, A and B, A, B and C, and shows owner/name#N as owner/name #N', () => {
+  assert.strictEqual(status.refsText(['#1']), '#1');
+  assert.strictEqual(status.refsText(['#1', 'o/r#2']), '#1 and o/r #2');
+  assert.strictEqual(status.refsText(['#1', '#2', 'o/r#3 (state unreadable)']), '#1, #2 and o/r #3 (state unreadable)');
+});
+
+test('a cycle prints one hop and ends', (t) => {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(20, part(20, 'Blocked by #21'));
+  w.issues.set(21, part(21, 'Blocked by #20'));
+  const r = ask(w);
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #20   waits for #21 · #21 waits itself', '  acme/widgets #21   waits for #20 · #20 waits itself']);
+  assert.strictEqual(r.code, 0);
+});
+
+test('a blocking issue in a repository with no token reads state unknown', (t) => {
+  const w = world(t, { hub: true });
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(655, goodIssue({ number: 655, title: 'Dispatch 655', repo: 'thn-inc/dispatch', labels: [] }));
+  w.issues.set(30, part(30, 'Blocked by thn-inc/dispatch#655'));
+  const r = ask(w);
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #30   waits for thn-inc/dispatch #655 (state unreadable) · state unknown']);
+  assert.strictEqual(r.code, 1);
+});
+
+test('a read of the blocking issue that fails reads state unknown, and the code is 1', (t) => {
+  const w = walkWorld(t);
+  w.mergedReadsDown = true; // the blocker's merged-state read fails
+  const r = ask(w);
+  assert.strictEqual(waitsOf(r.lines)[2], '  acme/widgets #7012   waits for #7010 (state unreadable) · state unknown');
+  assert.strictEqual(r.code, 1);
+});
+
+test('a read made to place a readable blocker that fails (its stop card\'s comments) reads state unknown, and the code is 1', (t) => {
+  const w = walkWorld(t);
+  w.issues.delete(7); // #7017: the door reads an undecided item's comments for its given-back mark, so the world's ready #7 would fail its block first
+  w.commentReadsDown = true;
+  const r = ask(w);
+  assert.strictEqual(waitsOf(r.lines)[2], '  acme/widgets #7012   waits for #7010 · state unknown');
+  assert.strictEqual(r.code, 1);
+});
+
+test('a stop card a later stop edited dates the wait from its last edit, not its first post', (t) => {
+  const w = walkWorld(t);
+  w.comments[w.comments.length - 1].updatedAt = new Date(w.now - 5 * HOUR_MS).toISOString(); // posted two days ago, edited by today's stop
+  assert.strictEqual(waitsOf(ask(w).lines)[2], '  acme/widgets #7012   waits for #7010 · with no lane since today: not `ready` since a stop on 2026-11-30');
+});
+
+test('a blocker line naming a part not filed yet waits as not filed yet, no state unknown: the code stays 0', (t) => {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(40, part(40, 'Blocked by: the engine part (left for acme/widgets)'));
+  const r = ask(w);
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #40   waits for the engine part (left for acme/widgets) · not filed yet']);
+  assert.strictEqual(r.code, 0);
+});
+
+test('with the setting line absent no waits section is printed', (t) => {
+  const w = walkWorld(t, { wider: false });
+  const r = ask(w);
+  assert.strictEqual(r.lines.indexOf(WAITS_HEADING), -1);
+  assert.ok(!r.lines.some((l) => l.includes(' waits for ')), r.lines.join('\n'));
+});
+
+test('an engine claim of this machine with no checkpoint here is with the engine on this machine', (t) => {
+  const w = walkWorld(t);
+  w.blobs.set('claims/issue-655.json', { content: JSON.stringify({ runId: '2026-11-30T093000-engine-655', claimedAt: new Date(w.now - 30 * 60000).toISOString(), ttlHours: 8760, host: MACHINE }), sha: 'e'.repeat(40) }); // a claim with no id: its host (this machine's name) decides
+  assert.strictEqual(waitsOf(ask(w).lines)[3], '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the engine on this machine, claimed 30 min ago');
+});
+
+test('an unreadable ref beside the placed one is said after it, and the code is 1', (t) => {
+  const w = walkWorld(t);
+  w.issues.set(7060, part(7060, 'Blocked by #7004\nBlocked by #99999999999'));
+  const r = ask(w);
+  assert.strictEqual(waitsOf(r.lines)[4], '  acme/widgets #7060   waits for #7004 and #99999999999 (state unreadable) · #7004 waits itself · #99999999999 (state unreadable) state unknown');
+  assert.strictEqual(r.code, 1);
+});
+
+test('a ref placed for two items is read once in a status call, and again in the next call', (t) => {
+  const w = walkWorld(t);
+  w.issues.set(7040, goodIssue({ number: 7040, title: 'Part 7040', labels: [VOCAB.READY] }));
+  w.issues.set(7041, part(7041, 'Blocked by #7040'));
+  w.issues.set(7042, part(7042, 'Blocked by #7040'));
+  const rows = waitsOf(ask(w).lines);
+  assert.deepStrictEqual(rows.slice(-2), ['  acme/widgets #7041   waits for #7040 · with no lane yet: `ready`, not claimed', '  acme/widgets #7042   waits for #7040 · with no lane yet: `ready`, not claimed']);
+  assert.strictEqual(w.reads.filter((x) => x === 'issue 7040').length, 1);
+  ask(w);
+  assert.strictEqual(w.reads.filter((x) => x === 'issue 7040').length, 2, 'nothing is kept across calls');
+});
+
+test('a blocker in another repository has its claim and issue read through github.for(that repository)', (t) => {
+  const w = world(t);
+  paths_add(w);
+  quiet(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.issues.set(655, goodIssue({ number: 655, title: 'Dispatch 655', repo: 'thn-inc/dispatch', labels: [VOCAB.READY] }));
+  w.issues.set(30, part(30, 'Blocked by thn-inc/dispatch#655'));
+  const base = fake(w).github;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const seen = [];
+  const sibling = { ...theirs, api: (args, call) => { seen.push(call); return theirs.api(args, call); }, issue: (slug, n) => { seen.push(`issue ${slug}#${n}`); return theirs.issue(slug, n); } };
+  const dispatchArgs = (args) => args.some((a) => /thn-inc\/dispatch|owner=thn-inc/.test(String(a)));
+  const github = {
+    ...base,
+    api: (args, call) => { if (dispatchArgs(args)) throw new Error(`the base client read thn-inc/dispatch: ${args.join(' ')}`); return base.api(args, call); },
+    issue: (slug, n) => { if (slug === 'thn-inc/dispatch') throw new Error('the base client read the issue of thn-inc/dispatch'); return base.issue(slug, n); },
+    for: (repo) => (repo === 'thn-inc/dispatch' ? sibling : base.for(repo)),
+  };
+  const r = ask(w, { github });
+  assert.deepStrictEqual(waitsOf(r.lines), ['  acme/widgets #30   waits for thn-inc/dispatch #655 · with no lane yet: `ready`, not claimed']);
+  assert.ok(seen.includes('read the claim'), seen.join(', '));
+  assert.ok(seen.includes('issue thn-inc/dispatch#655'), seen.join(', '));
+  assert.strictEqual(r.code, 0);
+});
+
+// ---- #7026: engine status --order N ----
+
+const ORDER_HEAD = (k) => `order #7000 · ${k} parts · the door's verdict today`;
+const orderCard = () => readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/ui/**');
+const keyed = (...files) => files.map((f) => `- \`${f}\``).join('\n');
+const sized = (number, size, body, files, extra = {}) => goodIssue({ number, title: `Part ${number}`, body: `${body}\n\n### Key Files\n\n${keyed(...files)}\n`, parent: 7000, labels: [VOCAB.READY, VOCAB.AUTO_BUILD, `size:${size}`], ...extra });
+
+// An order #7000 of eight parts, the policy line on main and a card with a screen path and the engine's own guarded paths.
+function orderWorld(t) {
+  const w = world(t);
+  paths_add(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  w.files.set(CARD, { text: orderCard(), sha7: '3fa9c02' });
+  w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', subIssues: 8, labels: [] }));
+  w.issues.set(7001, sized(7001, 'low', 'Small.', ['src/a.js']));
+  w.issues.set(7002, sized(7002, 'low', 'No key files named.', []));
+  w.issues.set(7003, sized(7003, 'medium', 'Medium, guarded.', ['plugin/bin/engine.js']));
+  w.issues.set(7004, sized(7004, 'low', 'Blocked by #7003', ['plugin/bin/lib/engine/door.js']));
+  w.issues.set(7005, sized(7005, 'low', 'Blocked by #7003\nBlocked by #7004', ['src/ui/page.js']));
+  w.issues.set(7006, sized(7006, 'low', 'Closed.', ['src/a.js'], { state: 'CLOSED' }));
+  w.issues.set(7007, sized(7007, 'low', 'Closed.', ['src/a.js'], { state: 'CLOSED', stateReason: 'NOT_PLANNED' }));
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  return w;
+}
+const orderOf = (w, extra = {}) => status.orderLines({ dir: w.dir, github: w.github, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), slug: SLUG, number: 7000, ...extra });
+
+test('AC7.1: engine status --order 7000 prints the door verdict for every part, grouped as walk 2 draws it', (t) => {
+  const w = orderWorld(t);
+  w.issues.delete(7006); w.issues.delete(7007); w.issues.delete(7008); w.issues.delete(7002);
+  w.issues.get(7000).subIssues = 4;
+  const r = orderOf(w);
+  assert.deepStrictEqual(r.lines, [
+    ORDER_HEAD(4),
+    "  the engine's              #7001 small · #7004 small, waits for #7003",
+    "  the session lane's        #7003 medium · #7005 a screen path, waits for #7003 and #7004",
+    '  will stop at Merge        #7003 and #7004 name a guarded path in their key files: yours to read',
+  ]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('a closed part and a not-ready part are listed under the lane they would get, with merged / not ready', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7009, sized(7009, 'low', 'No grant.', ['src/a.js'], { labels: [VOCAB.READY, 'size:low'] }));
+  w.issues.get(7000).subIssues = 9;
+  const r = orderOf(w);
+  assert.deepStrictEqual(r.lines.slice(0, 2), [ORDER_HEAD(9), "  the engine's              #7001 small · #7002 small, names no key files · #7004 small, waits for #7003 · #7006 small, merged · #7007 small, closed · #7008 small, not ready · #7009 small, no grant"]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('a claimed part is listed with claimed', (t) => {
+  const w = orderWorld(t);
+  w.blobs.set('claims/issue-7001.json', { content: JSON.stringify({ runId: '2026-11-30T070000-spec-7001', claimedAt: new Date(w.now - 3 * HOUR_MS).toISOString(), ttlHours: 8, host: 'laptop' }), sha: 'c'.repeat(40) });
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7001 small, claimed · '), line);
+});
+
+test('AC8.2: --order on an issue with no sub-issues prints the not-an-order line and exits 1; a missing issue says so', (t) => {
+  const w = orderWorld(t);
+  assert.deepStrictEqual(orderOf(w, { number: 7001 }), { lines: ['#7001 is not an order: it has no parts'], code: 1 });
+  assert.deepStrictEqual(orderOf(w, { number: 9999 }), { lines: ['#9999: no such issue'], code: 1 });
+});
+
+test('a failed read of the parts says so with its message, and a part whose read fails is listed as could not be read', (t) => {
+  const w = orderWorld(t);
+  const down = { ...w.github, api: (args, call) => { if (args.some((a) => /subIssues/.test(String(a)))) throw new claim.GithubError('the parts', 'HTTP 502'); return w.github.api(args, call); } };
+  const r = orderOf(w, { github: down });
+  assert.strictEqual(r.code, 1);
+  assert.match(r.lines[0], /^order #7000 could not be read \(.*HTTP 502/);
+  const one = { ...w.github, issue: (slug, n) => { if (n === 7001) throw new claim.GithubError('issue', 'HTTP 502'); return w.github.issue(slug, n); } };
+  const p = orderOf(w, { github: one });
+  assert.strictEqual(p.code, 1);
+  assert.ok(p.lines[2].includes('#7001 could not be read'), p.lines[2]);
+  assert.ok(!p.lines[1].includes('#7001'), 'not under the engine');
+});
+
+test('a part in another repository is labelled owner/name #N and read through that repository\'s client', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const seen = [];
+  const github = { ...w.github, for: (repo) => (repo === 'thn-inc/dispatch' ? { ...theirs, issue: (slug, n) => { seen.push(`${slug}#${n}`); return theirs.issue(slug, n); } } : w.github.for(repo)) };
+  const r = orderOf(w, { github });
+  assert.ok(r.lines[1].includes('thn-inc/dispatch #655 small'), r.lines[1]);
+  assert.deepStrictEqual(seen, ['thn-inc/dispatch#655']);
+  assert.strictEqual(orderOf(w, { github, longForm: true }).lines[0], 'order acme/widgets #7000 · 9 parts · the door\'s verdict today');
+});
+
+test('AC8.3: engine status --order makes no write to GitHub and no file in the engine folder', async (t) => {
+  const w = orderWorld(t);
+  const before = snapshot(w.dir);
+  const seen = [];
+  const c = cli(w, { createGithub: () => ({ ...w.github, api: (args, call) => { seen.push(args); return w.github.api(args, call); } }) });
+  assert.strictEqual(await engine.run(['status', '--order', '7000'], c.deps), 0, c.out.join(''));
+  assert.ok(c.out[0].startsWith('order #7000 · 8 parts'), c.out[0]);
+  assert.deepStrictEqual(w.writes, []);
+  assert.deepStrictEqual(w.created, []);
+  assert.ok(seen.length > 0);
+  assert.ok(!seen.some((a) => a.some((x, i) => /^(-X|--method)$/.test(String(x)) && /^(POST|PATCH|PUT|DELETE)$/i.test(String(a[i + 1])))), 'only reads');
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('a part in a repository with no token is listed as could not be read', async (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const noCred = { ...w.github, for: (repo) => { if (repo === 'thn-inc/dispatch') throw new claim.NoCredentialError('no token for thn-inc/dispatch'); return w.github.for(repo); } };
+  const r = orderOf(w, { github: noCred });
+  assert.strictEqual(r.code, 1);
+  assert.ok(r.lines[2].includes('thn-inc/dispatch #655 could not be read'), r.lines[2]);
+});
+
+test('a part held by this machine\'s own claim is listed with claimed too', (t) => {
+  const w = orderWorld(t);
+  w.blobs.set('claims/issue-7001.json', { content: JSON.stringify({ runId: '2026-11-30T093000-engine-7001', claimedAt: new Date(w.now - 30 * 60000).toISOString(), ttlHours: 8760, host: MACHINE }), sha: 'e'.repeat(40) });
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7001 small, claimed · '), line);
+});
+
+test('a policy file that cannot be read lists that repository\'s parts as could not be read, never as today\'s verdicts, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0', down: true });
+  const r = orderOf(w);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.lines[1], "  the engine's              none");
+  assert.ok(r.lines[2].includes('#7001 could not be read · #7002 could not be read'), r.lines[2]);
+});
+
+test('a closed part whose merged state cannot be read says so, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  const down = (c) => ({ ...c, api: (args, call) => { if (args.some((a) => /closedByPullRequestsReferences/.test(String(a)))) return { stdout: '', failure: 'network-failure', status: null }; return c.api(args, call); } });
+  const g = { ...down(w.github), for: (repo) => down(w.github.for(repo)) }; // mergedState reads through github.for
+  const r = orderOf(w, { github: g });
+  assert.ok(r.lines[1].includes('#7006 small, merged state could not be read'), r.lines[1]);
+  assert.ok(r.lines[1].includes('#7007 small, merged state could not be read'), r.lines[1]);
+  assert.strictEqual(r.code, 1);
+});
+
+test('an open part that is not ready still shows the blocker it will meet', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.\nBlocked by #7003', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  const line = orderOf(w).lines[1];
+  assert.ok(line.includes('#7008 small, not ready, waits for #7003'), line);
+});
+
+test('a blocker whose state cannot be read, on a ready part or a not-ready one, makes the code 1', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7008, sized(7008, 'low', 'Not ready.\nBlocked by #99999999999', ['src/a.js'], { labels: [VOCAB.AUTO_BUILD, 'size:low'] }));
+  const r = orderOf(w);
+  assert.ok(r.lines[1].includes('#7008 small, not ready, waits for #99999999999 (state unreadable)'), r.lines[1]);
+  assert.strictEqual(r.code, 1);
+  const x = orderWorld(t);
+  x.issues.set(7004, sized(7004, 'low', 'Blocked by #99999999999', ['src/a.js']));
+  const ready = orderOf(x);
+  assert.ok(ready.lines.join('\n').includes('#7004 small, waits for #99999999999 (state unreadable)'), ready.lines.join('\n'));
+  assert.strictEqual(ready.code, 1);
+});
+
+test('a project card the door cannot use makes every part read as could not be read, and the code is 1', (t) => {
+  const w = orderWorld(t);
+  w.files.set(CARD, { text: 'not: [a card', sha7: '3fa9c02' });
+  const r = orderOf(w);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.lines[1], "  the engine's              none");
+  assert.ok(r.lines[2].includes('#7001 could not be read') && r.lines[2].includes('#7008 could not be read'), r.lines[2]);
+});
+
+test('--order: a blocker line naming a part not filed yet still holds the part, and the code stays 0', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(7004, sized(7004, 'low', 'Blocked by: the engine part (left for acme/widgets)', ['src/a.js']));
+  const r = orderOf(w);
+  assert.ok(r.lines[1].includes('#7004 small, waits for the engine part (left for acme/widgets)'), r.lines[1]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('--order: a grant is counted with the permissions of the part\'s own repository: an admin of one repository is no admin of another', (t) => {
+  const w = orderWorld(t);
+  w.issues.set(655, sized(655, 'low', 'Elsewhere.', ['src/a.js'], { repo: 'thn-inc/dispatch', parent: 7000 }));
+  w.issues.get(7000).subIssues = 9;
+  const theirs = w.makeGithub(claim, 'thn-inc/dispatch');
+  const asked = [];
+  // every account reads in thn-inc/dispatch, build-admin (who put auto:build on) included
+  const readOnly = { ...theirs, api: (args, call) => { if (/\/collaborators\/[^/]+\/permission$/.test(String(args[0]))) { asked.push(args[0]); return { stdout: JSON.stringify({ permission: 'read', role_name: 'read' }), failure: null, status: null }; } return theirs.api(args, call); } };
+  const github = { ...w.github, for: (repo) => (repo === 'thn-inc/dispatch' ? readOnly : w.github.for(repo)) };
+  const r = orderOf(w, { github });
+  assert.ok(r.lines[1].startsWith("  the engine's              #7001 small · "), r.lines[1]);
+  assert.ok(r.lines[1].includes('thn-inc/dispatch #655 small, no grant'), r.lines[1]);
+  assert.ok(asked.length > 0 && asked.every((p) => p.startsWith('repos/thn-inc/dispatch/')), asked.join(', '));
 });
 
 // ---- the failing-base block (#7000) ----

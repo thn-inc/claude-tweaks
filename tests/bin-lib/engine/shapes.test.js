@@ -392,7 +392,7 @@ test('the refused, paused and resumed kinds require their fields and pass as the
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'given-back',
+    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back',
   ]);
   assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
   assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
