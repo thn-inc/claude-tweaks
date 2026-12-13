@@ -894,7 +894,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', USAGE_STATUS: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', yoursRows: 'function', USAGE_STATUS: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
@@ -1457,4 +1457,58 @@ test('a label-events read that fails says could not be read in the section and t
   assert.strictEqual(rows.length, 2);
   assert.ok(rows[1].startsWith('  (could not be read: events of acme/widgets#12'), rows[1]);
   assert.deepStrictEqual(yoursOf(r.lines.slice(split)), [YOURS, `${EDIT_LEAD}none`]);
+});
+
+test('yours to do: a list that stopped at its cap adds the more line', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  const real = issuesModule.listOpenIssues;
+  issuesModule.listOpenIssues = (g, repo, o) => { const r = real(g, repo, o); return o && o.labels && o.labels.includes('edit-left') ? { ...r, more: true } : r; };
+  t.after(() => { issuesModule.listOpenIssues = real; });
+  const MORE = `  the list stopped at ${resolveValue('backlog-fetch-limit', undefined)} issues; later ones are not counted`;
+  assert.deepStrictEqual(yoursOf(ask(w).lines).slice(-1), [MORE]);
+});
+
+test('yours to do: a labeled time that does not parse leaves the age part out', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  w.events_.find((e) => e.number === 12 && e.label && e.label.name === 'edit-left').created_at = 'not a time';
+  const rows = yoursOf(ask(w).lines);
+  assert.strictEqual(rows.length, 2);
+  assert.ok(rows[1].startsWith(`${EDIT_LEAD}#12  `) && !rows[1].includes(' · open '), rows[1]);
+});
+
+test('yours to do: long words are cut at 200 characters', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  acceptComment(w, 12, ['x'.repeat(300)]);
+  const row = yoursOf(ask(w).lines)[1];
+  const words = row.slice(`${EDIT_LEAD}#12  `.length, row.indexOf(' · open '));
+  assert.ok(words.length <= 200 && words.length > 150, String(words.length));
+  assert.ok(!words.includes('x'.repeat(250)));
+});
+
+test('yours to do: a NoCredentialError on the events read says could not be read in the section and the code is 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  const f = fake(w);
+  const github = { ...f.github, api: (args, call) => { if (/\/issues\/12\/events$/.test(String(args[0]))) throw new claim.NoCredentialError('the token was refused'); return f.github.api(args, call); } };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(yoursOf(r.lines), [YOURS, `  (could not be read: ${new claim.NoCredentialError('the token was refused').message})`]);
+});
+
+test('yours to do: a kept checkpoint whose editLeft has no edits array falls through to the comment words, never a TypeError', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  acceptComment(w, 12, ['close #13 as done']);
+  const rows = status.yoursRows({ github: fake(w).github, repos: [SLUG], now: now(w), checkpoints: [{ item: `${SLUG}#12`, editLeft: { step: 'replied' } }] });
+  assert.strictEqual(rows[0].error, undefined);
+  assert.strictEqual(rows[0].rows.length, 1);
+  assert.ok(rows[0].rows[0].includes('#12  close #13 as done'), rows[0].rows[0]);
 });

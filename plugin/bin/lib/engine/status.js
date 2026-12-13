@@ -173,7 +173,7 @@ function doorCountLines(items, words = door.REASON_WORDS) {
 
 // The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
 // issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest engine
-// comment that holds Left-for-you lines, else none kept. A failed read stops that repository's block (READ_FAULTS); anything else propagates.
+// comment that holds Left-for-you lines, else none kept. A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
 function yoursRows({ github, repos, now, checkpoints }) {
   const ms = files.msOf(now);
   return repos.map((repo) => {
@@ -186,7 +186,7 @@ function yoursRows({ github, repos, now, checkpoints }) {
         const state = engineLabelState(pulls.issueEvents(github, repo, issue.number), LABELS.EDIT_LEFT, isMine);
         if (!state.on) continue;
         const kept = checkpoints.find((cp) => cp.item === `${repo}#${issue.number}`);
-        let edits = kept && kept.editLeft ? kept.editLeft.edits : [];
+        let edits = kept && kept.editLeft && Array.isArray(kept.editLeft.edits) ? kept.editLeft.edits : [];
         if (edits.length === 0) {
           const mine = pulls.comments(github, repo, issue.number).filter((c) => isMine(c.login)).reverse();
           const found = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0);
@@ -198,7 +198,7 @@ function yoursRows({ github, repos, now, checkpoints }) {
       }
       return { repo, rows, more: listed.more };
     } catch (err) {
-      if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return { repo, error: collapse(err.message, 200) };
+      if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };
       throw err;
     }
   });
@@ -411,4 +411,4 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, USAGE_STATUS };
+module.exports = { statusLines, identityLines, doorRows, yoursRows, doorCountLines, notTakenLines, USAGE_STATUS };
