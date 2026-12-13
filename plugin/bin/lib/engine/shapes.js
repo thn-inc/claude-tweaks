@@ -278,15 +278,30 @@ const tokensFor = (chars, charsPerToken) => Math.ceil(chars / charsPerToken);
 const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
 
 // A worker step fits when its fixed load, brief, a full handoff card and the largest allowed material of every
-// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under half
-// the step's context ceiling: the other half is the worker's room to read and reply. A brief counts at the larger
+// kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under the
+// share of the step's context ceiling its routes let a visit be sent (the smallest limits.{route}.sendShare among the
+// routes that run the step, half for a step on no route with a limits block): the rest is the worker's room to read and reply. A brief counts at the larger
 // of its pinned size and its measured size, so a brief written longer than its pin fails the fit instead of hiding
 // behind the pin.
+function stepSendShares(proc) {
+  const shares = new Map();
+  for (const route of Object.keys(isObject(proc.limits) ? proc.limits : {})) {
+    const block = proc.limits[route];
+    if (!isObject(block) || !hasOwn(proc.routes || {}, route)) continue;
+    for (const name of routeSteps(proc, route).keys()) {
+      shares.set(name, Math.min(shares.get(name) ?? Infinity, block.sendShare));
+    }
+  }
+  return shares;
+}
+
 function checkFit(proc, { measuredBriefs = {} } = {}) {
   const { fixedLoad, charsPerToken, briefs } = proc.fit;
   const cardTokens = tokensFor(proc.handoffCard, charsPerToken);
   const out = [];
-  for (const [name, step] of workerSteps(proc)) {
+  const workers = workerSteps(proc);
+  const shares = stepSendShares(proc);
+  for (const [name, step] of workers) {
     if (!isPosInt(briefs[step.brief])) {
       throw new Error(`${name}: brief ${JSON.stringify(step.brief)} has no pinned size in fit.briefs`);
     }
@@ -297,7 +312,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
       sum += Math.max(briefs[f], measuredBriefs[f] ?? 0);
     }
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
-    const limit = step.context / 2;
+    const limit = step.context * (shares.get(name) ?? 0.5);
     out.push({ step: name, sum, limit, ok: sum < limit });
   }
   return out;

@@ -193,18 +193,16 @@ test('fit.trialRewrittenShare: 0 and 1 pass, -0.1, 1.1, NaN and a string fail, a
 });
 
 // ---- route tags and limits (#7014) ----
-const base = () => structuredClone(loadProcess());
 const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 });
 // the shipped data carries the medium route, so a medium copy is a copy of it
-const medium = () => base();
 const errorsOf = (p) => validateProcess(p).errors;
 
 test('route tags and limits: a valid medium copy validates', () => {
-  assert.deepStrictEqual(validateProcess(medium()), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateProcess(copy(loadProcess())), { ok: true, errors: [] });
 });
 
 test('route tags and limits: a copy with no limits key still validates, and the required lists are unchanged', () => {
-  const p = medium();
+  const p = copy(loadProcess());
   delete p.limits;
   assert.deepStrictEqual(validateProcess(p), { ok: true, errors: [] });
   assert.deepStrictEqual([...PROCESS_REQUIRED], ['process', 'version', 'routes', 'roundTrips', 'waitingForYou', 'worker', 'stations', 'handoffCard', 'fit']);
@@ -213,7 +211,7 @@ test('route tags and limits: a copy with no limits key still validates, and the 
 });
 
 const rejects = (name, mutate, expected) => test(`route tags and limits: ${name}`, () => {
-  const p = medium();
+  const p = copy(loadProcess());
   mutate(p);
   assert.ok(errorsOf(p).includes(expected), `${expected} not in ${JSON.stringify(errorsOf(p))}`);
 });
@@ -242,14 +240,14 @@ rejects('limits not an object', (p) => { p.limits = []; }, 'limits must be an ob
 rejects('a limits block not an object', (p) => { p.limits.medium = 3; }, 'limits.medium must be an object');
 test('route tags and limits: sendShare 1 and a small share pass', () => {
   for (const ok of [1, 0.01]) {
-    const p = medium();
+    const p = copy(loadProcess());
     p.limits.medium.sendShare = ok;
     assert.deepStrictEqual(validateProcess(p), { ok: true, errors: [] }, String(ok));
   }
 });
 
 test('routeSteps / routeWorkerSteps over a medium copy', () => {
-  const p = medium();
+  const p = copy(loadProcess());
   assert.deepStrictEqual([...routeSteps(p, 'small').keys()], ['schedule.admit', 'schedule.claim', 'schedule.workspace', 'build.implement', 'build.commit', 'test.affected', 'review.read', 'merge.open', 'merge.ci', 'merge.facts', 'merge.land', 'merge.clean-up', 'accept.ask']);
   assert.deepStrictEqual([...routeSteps(p, 'medium').keys()].filter((k) => k.startsWith('build.')), ['build.task', 'build.commit']);
   assert.deepStrictEqual([...routeSteps(p, 'medium').keys()].filter((k) => k.startsWith('plan.')), ['plan.write', 'plan.check', 'plan.split']);
@@ -258,14 +256,25 @@ test('routeSteps / routeWorkerSteps over a medium copy', () => {
 });
 
 test('RF2b: routeSteps throws when a route is not a list of stations', () => {
-  const p = copy(base());
+  const p = copy(loadProcess());
   p.routes.small = 'build';
   assert.throws(() => routeSteps(p, 'small'), /routes\.small is not a list of stations/);
 });
 
 test('RF2: routeSteps throws naming an unknown route', () => {
-  assert.throws(() => routeSteps(base(), 'large'), /unknown route "large"/);
-  assert.throws(() => routeWorkerSteps(base(), 'toString'), /unknown route "toString"/);
+  assert.throws(() => routeSteps(loadProcess(), 'large'), /unknown route "large"/);
+  assert.throws(() => routeWorkerSteps(loadProcess(), 'toString'), /unknown route "toString"/);
+});
+
+test('checkFit takes the share of a step from the limits of the routes that run it', () => {
+  const p = copy(loadProcess());
+  p.limits.medium.sendShare = 0.4;
+  const byStep = new Map(checkFit(p).map((e) => [e.step, e]));
+  assert.strictEqual(byStep.get('build.task').ok, false);
+  assert.strictEqual(byStep.get('build.task').sum, 57768);
+  assert.strictEqual(byStep.get('build.task').limit, 48000);
+  assert.strictEqual(byStep.get('build.implement').ok, true);
+  assert.strictEqual(byStep.get('build.implement').limit, loadProcess().stations.build[0].context / 2);
 });
 
 // ---- the shipped medium route (#7014) ----
