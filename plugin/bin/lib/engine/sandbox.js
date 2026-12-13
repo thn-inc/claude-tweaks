@@ -140,6 +140,8 @@ const CLOSED_ROOTS = Object.freeze([
   '/Users', '/home', '/root', '/mnt', '/media', '/run/media', '/Volumes', '/srv',
   '/private/tmp', '/private/var/folders', '/Library/Keychains',
 ]);
+// One list, two readers: the Seatbelt profile (`anyDepth`) and the door's `no-write-path` reason (release.js, then door.js `pathReason`).
+// A name added here changes door verdicts too.
 // What the CLI's sandbox keeps unwritable in its working directory (configuration other tools run), and all of `.git`.
 const PROTECTED_NAMES = Object.freeze([
   '.gitconfig', '.gitmodules', '.bashrc', '.bash_profile', '.zshrc', '.zprofile', '.profile', '.ripgreprc', '.mcp.json',

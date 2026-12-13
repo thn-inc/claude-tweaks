@@ -10,6 +10,8 @@ const {
   PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
 } = require(path.join(LIB, 'engine', 'sandbox'));
 const paths = require(path.join(LIB, 'engine', 'paths'));
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { PROTECTED_NAMES } = require(path.join(LIB, 'engine', 'sandbox'));
 
 const BUILD = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const REVIEW = ['Read', 'Grep', 'Glob'];
@@ -191,6 +193,14 @@ test('seatbeltProfile: the names the CLI protects, and .git, are denied at any d
   const pinned = regexOf('(deny file-write-unlink file-write-create');
   for (const p of ['.claude', 'x/y/.claude']) assert.match(wc + '/' + p, pinned, p);
   for (const p of ['.claude/note', 'a.claude', 'src']) assert.doesNotMatch(wc + '/' + p, pinned, p);
+});
+
+test('PROTECTED_NAMES is the one list the Seatbelt profile and the door read', () => {
+  const wc = '/home/ann/work/copy';
+  const line = profileOf({ workingCopy: wc }).split('\n').find((l) => l.startsWith('(deny file-write* (regex '));
+  const denied = new RegExp(JSON.parse(line.slice('(deny file-write* (regex '.length, -2)));
+  for (const n of PROTECTED_NAMES) assert.match(wc + '/' + n, denied, n);
+  assert.strictEqual(loadRelease().protectedNames, PROTECTED_NAMES);
 });
 
 // Found live: a working copy renamed into the temporary directory carried its .git out of the path rule.
