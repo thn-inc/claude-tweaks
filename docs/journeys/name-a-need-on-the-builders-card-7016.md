@@ -9,6 +9,7 @@ files:
   - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/holds.js
   - plugin/engine/examples/handoff-card-needs.txt
+  - plugin/bin/lib/engine/judge-try.js
 ---
 
 # Name a Need on the Builder's Card
@@ -69,12 +70,24 @@ files:
   - The builder's words shown without the `not checked` marking.
   - A hold after a card with no Needs line carrying the line.
 
+### 5. See a give-back need end the item at Build
+- **URL:** the item's events and the issue's comments
+- **Action:** with the line on, let a small item's builder end its card with `Needs: network to add the package yaml` (any `STATUS:`).
+- **Should feel:** final and quiet: the item leaves the engine at once, with no trip back and no question.
+- **Should understand:**
+  - `network`, `tool`, `remove`, `rename`, `protected` and `sandbox` give the item back at Build, and so does `github … ; done-when: yes`. `other`, and `github … ; done-when: no`, give nothing back: the item goes on as before.
+  - The check runs before the try is judged, so a `STATUS: done` card is not committed, a `gap` card raises no hold, and no second Build try runs.
+  - With the line off, a `Needs:` line changes nothing: no `given-back` event, no comment.
+  - What happens next is the give-back itself: `read-an-item-the-engine-gave-back-7017.md`.
+- **Red flags:**
+  - A commit, a Test run or a second Build try after a give-back need.
+  - A give-back with the line off, or on `Needs: other`.
+
 ## Not in this journey
 
-- Giving an item back on a `Needs:` line at Build, and the report's count of items given back (the "Giving back on a Needs line" part).
 - Listing a `Needs: github` edit at Accept's edit list and the label `edit-left` (the "Edit left for the maintainer" part).
 - The planner writing the same line on a task, and the plan check reading it.
 
 ## Origin
 
-Built by record #7016 (factory v7 slice 4, walk 3c's limits table and walk 3b's closed list). The score of the small route with the brief in both forms is in `score-the-briefs-on-the-replay-set-6390.md`.
+Built by record #7016 (factory v7 slice 4, walk 3c's limits table and walk 3b's closed list). Step 5 added by record #7018 (giving back on a Needs line). The score of the small route with the brief in both forms is in `score-the-briefs-on-the-replay-set-6390.md`.
