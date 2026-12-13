@@ -1451,7 +1451,7 @@ test('#7015 AC15: a --not-taken row for a scored-file item reads a scored file',
   const stamps = require(path.join(LIB, 'engine', 'stamps')).readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['src/a.js'], files: {}, runs: [] } } }));
   const release = { ...loadRelease({ process: shapes.loadProcess() }), stamps };
   const r = status.notTakenLines({ github: anyLabelList(w).github, dir: w.dir, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), release });
-  assert.ok(r.lines.some((l) => l.includes('a scored file')), r.lines.join('\n'));
+  assert.deepStrictEqual(r.lines, ['  acme/widgets #7   a scored file']);
 });
 
 // ---- #7026: what waits for a part before it ----

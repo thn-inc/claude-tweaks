@@ -658,7 +658,9 @@ test('#7015 AC7.1 AC7.2: a protected path is no-write-path and a scored file is 
   assert.deepStrictEqual(at(['plugin/engine/briefs/implement.md']), { path: 'plugin/engine/briefs/implement.md', reason: 'scored-file' });
   for (const p of ['.claudex/a', 'a.git/b', 'docs/.claude', 'src/a.js']) assert.strictEqual(at([p]), null, p);
   assert.deepStrictEqual(at(['plugin/engine/process.json', 'src/ui/x.js', '.git/HEAD'], ['src/ui/**']), { path: 'src/ui/x.js', reason: 'screen-path' });
+  assert.deepStrictEqual(at(['plugin/engine/process.json', '.git/HEAD']), { path: '.git/HEAD', reason: 'no-write-path' }, 'no-write path before scored file, whatever the path order');
   assert.throws(() => door.pathReason(['.git/x'], { card: { screens: [] }, release: { process: proc } }), TypeError);
+  assert.throws(() => verdict(base({ setting: WIDER.setting }), null), TypeError, 'behind the line a null release fails loud at the paths mark');
 });
 test('#7015 AC7.1 AC7.2: behind the line the key files give no-write-path and scored-file; with the line absent the item is the engine\'s', () => {
   const f = (k, wider = true) => base({ keyFiles: [k], setting: { small: true, wider } });
@@ -672,8 +674,10 @@ test('#7015 AC5.1: set-aside comes before a screen path (mark 7 before mark 8)',
   assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...SCREEN, setAside: true }), rel(STAMPED))), ['session', 'set-aside']);
 });
 test('#7015 AC7.3: a key file not on main counts 0 and is no hit', () => {
-  const f = MED({ keyFiles: ['gone.js'], keyFileSizes: [{ path: 'gone.js', chars: 0 }] });
-  assert.deepStrictEqual(verdict(f, rel(MET)), engineMedium);
+  const w = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `gone.js`\n' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } });
+  assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'gone.js', chars: 0 }]);
+  assert.deepStrictEqual(verdict(g.facts, rel(MET)), engineMedium);
 });
 test('every reason has its words, and every door reason is a refused reason', () => {
   assert.deepStrictEqual(Object.keys(REASON_WORDS).sort(), [...REASONS].sort());

@@ -15,8 +15,8 @@
 //    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
 //    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), not small is read last (`size`,
 //    after the card, so a missing or broken card waits on setup for a medium item), and the path checks come before the length
-//    checks: a screen path, then `too-long` (the body, then the conventions, against the small route's limits, for an item on the
-//    small route only). Without the line the order above is kept exactly.
+//    checks: a screen path, a path no worker may write, a scored file (pathReason), then `too-long` (the body, then the conventions, against the small route's limits, for an item on the
+//    small route only), then `too-large` (a medium item). Without the line the order above is kept exactly.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
 //  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup
@@ -161,7 +161,7 @@ const MARKS = Object.freeze([
   {
     name: 'paths', card: true,
     read: (facts, release, ctx) => {
-      if (!facts.setting.wider || release === null) { // the line absent: today's screen check
+      if (!facts.setting.wider) { // the line absent: today's screen check
         for (const file of facts.keyFiles) {
           if (matchesAny(file, facts.card.screens)) return session('screen-path', `${ctx.where} names ${oneLine(file)}, a screen path of the project card`);
         }
