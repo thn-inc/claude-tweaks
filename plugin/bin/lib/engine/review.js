@@ -60,11 +60,11 @@ function replyText(outputFile) {
 // Read, Grep and Glob and no test command, and any throw as a setup fault. `input` is the text, or a function of no arguments that
 // returns it (called after the checkpoint read, inside the guard). `ctx` is as runReview's.
 // -> { launch, name, starts } | { setupFault: true, detail }
-async function launchReadOnly({ ctx, step, prefix, input, signal }) {
+async function launchReadOnly({ ctx, step, prefix, label = prefix, input, signal }) {
   const { itemDir, workDir } = ctx;
   try {
     const onDisk = checkpoint.readCheckpoint(itemDir);
-    if (onDisk === null) return setup(`there is no checkpoint on disk; the engine writes it before a ${prefix} launch`);
+    if (onDisk === null) return setup(`there is no checkpoint on disk; the engine writes it before a ${label} launch`);
     const text = typeof input === 'function' ? input() : input;
     const starts = (onDisk.starts || 0) + 1;
     checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);
@@ -108,7 +108,7 @@ async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal 
     const card = ctx.card !== undefined && ctx.card !== null ? ctx.card : `#${ctx.number} ${ctx.title}`;
     return reviewInput({ proc: ctx.proc, brief, card, material }).text;
   };
-  const r = await launchReadOnly({ ctx, step, prefix: 'review', input, signal });
+  const r = await launchReadOnly({ ctx, step, prefix: 'review', label: 'Review', input, signal });
   if (r.setupFault) return r;
   const reply = r.launch.outcome === 'ended' ? findings.parseReply(replyText(r.launch.outputFile), { openIds }) : null;
   return launchResult({ ...r, tryNo, reply });
