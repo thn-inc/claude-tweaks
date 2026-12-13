@@ -120,8 +120,18 @@ Expected: FAIL (`routeSteps is not a function`, missing error strings).
 **Files:**
 - Modify: `plugin/engine/process.json`
 - Modify: `plugin/bin/lib/engine/shapes.js` (`STEPS` only)
-- Modify (before the data edit, Step 3a): `plugin/bin/lib/engine/admit.js:98-105` (`modelsFor` → `routeWorkerSteps(proc, ROUTE)`; `ROUTE` is already `'small'`), `plugin/bin/lib/engine/door.js:76-81` (`limits` → `routeWorkerSteps(proc, 'small')`; this function moved here from `admit.js` after the record was written — the record's "`admit.js` `limits()`" means it), `plugin/bin/lib/engine/conventions.js:20-27` (`conventionLimit`), `plugin/bin/lib/engine/report.js:363` (`guardFigures`: `shapes.routeWorkerSteps(proc, 'small')`), `tools/engine-replay-score/score-item.js` (lines 29 and 218: `routeWorkerSteps(proc, 'small').get('build.implement')`)
-- Test: `tests/bin-lib/engine/admit.test.js` (add AC10.1, edit no expected value); run unchanged: `run-item.test.js`, `report.test.js`, `conventions.test.js`, `door.test.js`, `tests/engine-replay-score/score-item.test.js`, `tests/engine-replay-score/cli.test.js`
+- Modify: `plugin/bin/lib/engine/admit.js:98-105` (Step 3a, before the data edit; `modelsFor` → `routeWorkerSteps(proc, ROUTE)`; `ROUTE` is already `'small'`)
+- Modify: `plugin/bin/lib/engine/door.js:76-81` (Step 3a; `limits` → `routeWorkerSteps(proc, 'small')`; this function moved here from `admit.js` after the record was written — the record's "`admit.js` `limits()`" means it)
+- Modify: `plugin/bin/lib/engine/conventions.js:20-27` (Step 3a; `conventionLimit`)
+- Modify: `plugin/bin/lib/engine/report.js:363` (Step 3a; `guardFigures`: `shapes.routeWorkerSteps(proc, 'small')`)
+- Modify: `tools/engine-replay-score/score-item.js` (Step 3a; lines 29 and 218: `routeWorkerSteps(proc, 'small').get('build.implement')`)
+- Test: `tests/bin-lib/engine/admit.test.js` (add AC10.1, edit no expected value)
+- Test: `tests/bin-lib/engine/conventions.test.js` (run unchanged)
+- Test: `tests/bin-lib/engine/report.test.js` (run unchanged)
+- Test: `tests/bin-lib/engine/run-item.test.js` (run unchanged)
+- Test: `tests/bin-lib/engine/door.test.js` (run unchanged)
+- Test: `tests/engine-replay-score/score-item.test.js` (run unchanged)
+- Test: `tests/engine-replay-score/cli.test.js` (run unchanged)
 - `tools/engine-replay-score.js` — no edit: its only route-dependent read is `modelsFor` (line 160), fixed through `admit.js`.
 - Test: `tests/bin-lib/engine/process-fit.test.js` (the pinned `checkFit` step list; the "briefs are written by a later part" allowance must also cover `plan` and `task`)
 - Test: `tests/bin-lib/engine/shapes.test.js:962` (the pinned `STEPS` key list)
