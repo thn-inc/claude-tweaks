@@ -110,13 +110,13 @@ function fakeRunner(result = { outcome: 'passed', output: '' }) {
   return fn;
 }
 
-async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights } = {}) {
+async function score({ diff, fx = fixture(), mergedFiles = ['src/b.js'], base, launcher = fakeLauncher(), runner = fakeRunner(), scratch, scrub, proc = PROC, card = CARD, deps = {}, signal, weights, wider } = {}) {
   const dir = scratch || scratchDir('replay-score-scratch-');
   const item = { name: '42', issue: '# Fix a\nChange `src/a.js`.\n', title: 'Fix a', base: base || fx.base, mergedFiles, diff };
   const r = await scoreItem({
     item, root: fx.root, scratch: dir, proc, card, models: MODELS,
     scrub: scrub || scrubOf({ replayDir: path.join(dir, 'set'), scratch: dir, home: os.homedir(), root: fx.root }), signal,
-    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps }, weights,
+    deps: { launchWorker: launcher, runTestCommand: runner, now: NOW, ...deps }, weights, wider,
   });
   return { r, launcher, runner, scratch: dir, fx };
 }
@@ -785,6 +785,82 @@ test("a failing Test whose base fails too holds the item with the engine's text,
   assert.strictEqual(r.line.trips, 0);
   assert.strictEqual(runner.baseCalls.length, 1);
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
+});
+
+const PS_NOTE = 'A test you changed needs \`ps\`, which the test sandbox refuses: write the test without it.';
+const PS_OUT = (at) => ['✔ fine (1ms)', `  test at ${at}:3:1`, '✖ uses ps (2ms)', '    Error: ps: operation not permitted', '  more'].join('\n') + '\n';
+const failsWith = (output) => withBase(fakeRunner((n) => (n === 1 ? { outcome: 'failed', reason: null, output } : PASSED)));
+
+test('a failing Test whose block for a changed test file shows a sandbox refusal trips back with the table\'s note and no base comparison (#7016)', async () => {
+  const runner = failsWith(PS_OUT('src/a.js'));
+  const { r, handed } = await withHanded(() => score({ runner }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 1, 'one trip on the shared counter');
+  assert.strictEqual(runner.baseCalls.length, 0, 'no base comparison');
+  assert.strictEqual(handed.build.length, 2);
+  assert.strictEqual(handed.build[0]['limit-note'], undefined);
+  assert.strictEqual(handed.build[1]['limit-note'], PS_NOTE);
+  assert.strictEqual(handed.build[1]['failing-output'], PS_OUT('src/a.js'), 'the failing output goes beside the note');
+});
+
+test('the same refusal in the block of an unchanged file runs the base comparison as today (#7016)', async () => {
+  const runner = failsWith(PS_OUT('src/other.js'));
+  const { r, handed } = await withHanded(() => score({ runner }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(runner.baseCalls.length, 1);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(handed.build[1]['limit-note'], undefined);
+});
+
+test('a sandbox trip counts on the one counter: a second failing Test past roundTrips 1 is held (#7016)', async () => {
+  const runner = withBase(fakeRunner({ outcome: 'failed', reason: null, output: PS_OUT('src/a.js') }));
+  const { r } = await score({ runner, proc: { ...PROC, roundTrips: 1 } });
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (tests-failed)');
+});
+
+test('the next visit after a convention trip that followed a sandbox trip carries no limit-note (#7016)', async () => {
+  // Test 1 fails with the refusal (trip 1, note handed); the visit that follows leaves b.js, whose convention it did not read
+  // (convention trip 2): that visit is handed the document and not the note.
+  const launcher = fakeLauncher({
+    card: 'done',
+    act: (opts, n) => { if (n === 2) fs.writeFileSync(path.join(opts.workingCopy, 'src', 'b.js'), 'b\n'); },
+  });
+  const { r, handed } = await withHanded(() => score({
+    fx: fixture({ files: { 'docs/b-conv.md': CONVENTION } }), launcher, card: conventionCard,
+    runner: failsWith(PS_OUT('src/a.js')), proc: { ...PROC, roundTrips: 3 },
+  }));
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.trips, 2);
+  assert.strictEqual(handed.build[1]['limit-note'], PS_NOTE);
+  assert.strictEqual(handed.build[2]['limit-note'], undefined, 'the convention trip drops the note');
+  assert.ok(handed.build[2].convention.length > 0);
+});
+
+test('a refusal check that throws falls through to the base comparison (#7016)', async () => {
+  const limits = require('../../plugin/bin/lib/engine/limits');
+  const { loadLimits } = limits;
+  limits.loadLimits = () => { throw new Error('table unreadable'); };
+  try {
+    const runner = failsWith(PS_OUT('src/a.js'));
+    const { r } = await score({ runner });
+    assert.strictEqual(r.notRun, undefined, r.notRun);
+    assert.strictEqual(runner.baseCalls.length, 1);
+    assert.strictEqual(r.line.trips, 1);
+  } finally { limits.loadLimits = loadLimits; }
+});
+
+test('wider: true hands the Build the Needs fragment, and without it the input has none (#7016)', async () => {
+  const needs = readText(path.join(BRIEFS_DIR, 'needs.md'));
+  const needLine = needs.split('\n').find((l) => l.startsWith('- Needs: other'));
+  assert.ok(needLine, 'needs.md carries the Needs: other line');
+  const inputOf = (launcher) => launcher.calls.find((c) => c.name.startsWith('build-')).input;
+  const wide = fakeLauncher();
+  await score({ launcher: wide, wider: true });
+  assert.ok(String(inputOf(wide)).includes(needLine));
+  const plain = fakeLauncher();
+  await score({ launcher: plain });
+  assert.ok(!String(inputOf(plain)).includes(needLine));
 });
 
 test('AC2.1: a finding inside the change with ship false, then a fixed verdict, makes one trip back and passes', async () => {
