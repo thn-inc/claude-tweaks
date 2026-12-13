@@ -3680,6 +3680,7 @@ function redirectRawTargets(t, quoting) {
         if (rawTarget === tail) targetKinds = kinds.slice(opEnd);
         let split = false;
         let takeNext = false;
+        let plainNext = false; // the next token follows a plain `>`/`>>`/`>|`, not `>&`: an fd-like word is a file
         // #4211: a chained redirect (`a>b>c`, `2>/dev/null>x`) is one token; bash writes every
         // target. Only a bare `>` splits (a quoted one is file text), and only before a bare `)`,
         // which ends the word. The first piece stays the target below; each later one is its own.
@@ -3730,6 +3731,10 @@ function redirectRawTargets(t, quoting) {
                   // `x>ok>& file`: the token ends in `>&`, the word is the next token (f7).
                   else if (rest === '' && end === tail.length && w === sub.slice(map(s), map(end))) takeNext = true;
                 } else if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
+              } else if (end === tail.length) {
+                // `x>ok> /main/leak`, `x>ok>> f`: the token ends in a bare operator; the file is the next token (f9).
+                takeNext = true;
+                plainNext = true;
               }
               from = end;
             });
@@ -3765,7 +3770,7 @@ function redirectRawTargets(t, quoting) {
           if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
           const nParen = nk ? nk[0] === 'b' : false;
           if (nw !== '' && nAmbig === null || nAmbig === 1 && nw !== '') {
-            if (!isFdDupTarget(nw) && !(nw[0] === '(' && nParen)) later.push(nw);
+            if ((plainNext || !isFdDupTarget(nw)) && !(nw[0] === '(' && nParen)) later.push(nw);
           }
           rawTarget = first;
           ambig = firstAmbig;
