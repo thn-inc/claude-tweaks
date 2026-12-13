@@ -4545,3 +4545,14 @@ test('#4211: a $VAR in a chained redirect still splits; ambiguity is per piece',
   assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>$WT/a>ok', '/r'), w('/main/a', 'ok'));
   assert.deepStrictEqual(fileWriteTargets("V='x y'; echo a>b>$V", '/r'), w('b'));
 });
+
+// #4211 review finding f6: a later `>&file` after a plain `>` writes the file (csh form); an fd dup
+// writes nothing, and `>>&f` is a syntax error.
+test('#4211: a later >&file piece resolves like the first one; a later fd dup does not', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&/main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>&/main/leak>ok', '/r'), w('/main/leak', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&2', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&-', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>>&f', '/r'), w('ok'));
+});

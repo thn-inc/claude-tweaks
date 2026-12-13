@@ -3712,7 +3712,13 @@ function redirectRawTargets(t, quoting) {
                 if (pa !== null && pa !== 1) w = '';
                 else if (pa === 1) w = w.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
                 const bareFirst = rk[s] === 'b';
-                if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
+                // A later `>&file` after a plain `>` is the csh form that writes the file (as the
+                // ampOp branch below); only an fd dup (`2`, `-`) or nothing is dropped. After `>>`
+                // or `>|` (s skipped a character) a bare `&` is a syntax error: nothing is written.
+                if (w[0] === '&' && bareFirst && s === from + 1) {
+                  const rest = w.slice(1);
+                  if (rest !== '' && !isFdDupTarget(rest)) later.push(rest);
+                } else if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
               }
               from = end;
             });
