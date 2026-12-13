@@ -111,8 +111,10 @@ function sumTokens(...blocks) {
 // that is not whole (the tree cannot be read), stays not run: the harness could not run the item.
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
-// -> { built, tree, blocks, ceilings, held?, empty? }: the passing or held try, the tree it left, every try's worker
-// block, and how many of its tries ended at a ceiling (the last included).
+// A try whose card's Needs line gives the item back (judge-try's givesBackAtBuild, under --wider) ends the visit with
+// `givenBack` (the need) and no tree: the engine's give-back act commits nothing and runs no Test or Review.
+// -> { built, tree, blocks, ceilings, held?, empty?, givenBack? }: the passing, held or given-back try, the tree it left
+// (none when given back), every try's worker block, and how many of its tries ended at a ceiling (the last included).
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {} }) {
   const ends = [];
   const blocks = [];
@@ -178,10 +180,8 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       blocks.push(built.block);
       if (built.outputFile) streams.push(built.outputFile);
       last = built;
-      if (gives) {
-        const said = `given back at Build: needs ${gives.need}`;
-        return heldOr({ held: said, empty: `${said} (no change)`, notRun: `the Build worker gave the item back (needs ${gives.need}) and its stream is cut short` });
-      }
+      // run-item's give-back act: the engine commits nothing and runs no Test or Review after it, so the tree is not staged
+      if (gives) return { built, blocks, ceilings: ceilingsOf(), givenBack: gives.need };
       const end = judgeTry.buildEnd(built, stage);
       if (end.passed) return { built, tree: end.built, blocks, ceilings: ceilingsOf() };
       const { entry } = end;
@@ -239,7 +239,7 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
     blocks.push(...visit.blocks);
     ceilings += visit.ceilings;
     const out = (v) => ({ ...v, blocks, ceilings, trips, material });
-    if (visit.held) return out(visit);
+    if (visit.held || visit.givenBack) return out(visit);
     const chk = await step('stage', () => build.afterBuild({ ctx: { github, workDir, base, projectCard, material }, workerStreams: streams }),
       (msg) => `the worker's tree could not be staged: ${msg}`);
     if (chk.incompleteStream || chk.noChange) stop("the checks after Build found the worker's stream cut short or no change");
@@ -375,14 +375,16 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let testsFirstTime = null;
   let testsLastTime = false;
   let held;
+  let givenBack; // the need of a Build give-back: the item goes no further, as the engine's give-back act ends it
   let changed = [];
   let final = null; // the last local commit and its tree, where the merged change's tests are laid over
   for (;;) {
     const visit = await buildVisits({ ctx, itemDir, workDir, github, base, material: handed, start, trips, streams, signal, proc, projectCard, root, deps });
     buildBlocks.push(...visit.blocks);
     ceilings += visit.ceilings;
-    ({ trips, held } = visit);
+    ({ trips, held, givenBack } = visit);
     handed = visit.material;
+    if (givenBack) { changed = []; break; }
     // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff
     if (visit.empty) { changed = []; break; }
     const { built, tree } = visit;
@@ -487,6 +489,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const line = {
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
     tokens: sumTokens(...buildBlocks, ...reviewBlocks), findings: doc, ...(held ? { held } : {}),
+    ...(givenBack ? { givenBack } : {}),
   };
   const judged = { ceilings, trips, testsLastTime };
   // points: Build's tokens under the implement model's family, Review's under the read model's (summed when the same)
@@ -499,8 +502,10 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   }
   const points = weights ? pointsOf(tokensByKey, weights) : null;
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
-  const mergedTests = final === null ? 'not laid over: Build left no change'
-    : await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
+  let mergedTests;
+  if (givenBack) mergedTests = 'not laid over: the item was given back at Build';
+  else if (final === null) mergedTests = 'not laid over: Build left no change';
+  else mergedTests = await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
   const { pass, failed } = passOf({ ...line, ...judged });
   return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests, points };
 }
@@ -527,8 +532,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
 
 // The harness's pass rule, one closed rule over the printed line: the first failing condition of five, in this order, is
 // named; none failing is a pass. A listed finding is not open, so it does not fail the item (findings.openFindings).
-// `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
-// one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
+// `givenBack` is the need when a Build worker's card gave the item back on its Needs line (under --wider); the line then
+// has no files, no Test and no Review. Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).
 function passOf(line) {
   if (line.held) return { pass: false, failed: `held: ${line.held}` };

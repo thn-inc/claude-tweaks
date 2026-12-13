@@ -1061,7 +1061,7 @@ for (const c of PARITY) {
 // A Build card with a Needs line between Open: and STATUS:, as the engine's own suites make one.
 const needsCard = (status, needs) => cardText(status).replace(`STATUS: ${status}`, `Needs: ${needs}\nSTATUS: ${status}`);
 
-test('parity: a Needs card under wider is a give-back to the engine and a held Build to the harness alike (#7018)', async (t) => {
+test('parity: a Needs card under wider is a give-back to the engine and to the harness alike (#7018)', async (t) => {
   const { go, edit } = require('../bin-lib/engine/run-item-harness');
   const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
   const NEED = 'network to add yaml';
@@ -1080,15 +1080,20 @@ test('parity: a Needs card under wider is a give-back to the engine and a held B
     try {
       ({ r } = await score({ wider: on, launcher: endsLauncher({ card: (n) => (n === 1 ? needsCard('partial', NEED) : 'done'), build: () => ({}), review: () => ({}) }) }));
     } finally { harness.restore(); }
+    assert.strictEqual(r.notRun, undefined, r.notRun);
     if (on) {
       assert.strictEqual(ended, 'given-back');
-      assert.strictEqual(r.notRun, undefined, r.notRun);
-      assert.strictEqual(r.line.held, 'given back at Build: needs network');
       assert.deepStrictEqual(engine.seen, ['gives-back network']);
+      // a give-back, not a hold: no Test and no Review of the tree, as the engine commits nothing after it
+      assert.strictEqual(r.line.held, undefined);
+      assert.strictEqual(r.line.givenBack, 'network');
+      assert.deepStrictEqual([r.line.pass, r.line.failed], [false, 'given back']);
+      assert.deepStrictEqual([r.line.filesChanged, r.line.findings, r.line.testsLastTime], [[], null, false]);
     } else {
       assert.strictEqual(engine.seen[0], 'gives-back null');
+      assert.strictEqual(r.line.givenBack, undefined);
     }
-    assert.deepStrictEqual(harness.seen.slice(0, engine.seen.length), engine.seen, 'the harness asked as the engine did');
+    assert.deepStrictEqual(harness.seen, engine.seen, 'the harness asked as the engine did');
   }
 });
 
