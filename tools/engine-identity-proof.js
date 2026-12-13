@@ -42,6 +42,7 @@ const paths = require('../plugin/bin/lib/engine/paths');
 const shapes = require('../plugin/bin/lib/engine/shapes');
 const pulls = require('../plugin/bin/lib/engine/pulls');
 const issues = require('../plugin/bin/lib/engine/issues');
+const order = require('../plugin/bin/lib/engine/order');
 const { grantStates } = require('../plugin/bin/lib/engine/admin-labels');
 const workspace = require('../plugin/bin/lib/engine/workspace');
 const { collapse } = require('../plugin/bin/lib/engine/files');
@@ -468,6 +469,12 @@ const GROUPS = [
       asEngine.engineMatcher = () => () => true; // the grant readers compare through engineMatcher
       c.v.grant = await c.step('read the grant history', () => grantStates({ github: asEngine, slug, numbers: [n], labels: [LABEL] }).get(n).get(LABEL));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
+      await c.step('read whether a blocking part is merged', () => {
+        if (order.mergedState({ github, ref: { repo: slug, number: n } }) === 'unreadable') throw new claim.GithubError('the proof\'s issue', 'whether it is merged could not be read');
+      });
+      await c.step('list the parts of an order', () => {
+        if (order.listParts({ github, slug, number: n }).missing) throw new claim.GithubError('the proof\'s issue', 'it was not found');
+      });
       await c.step('find a merged pull request', () => {
         const list = pulls.json('pull requests', pulls.must(github, 'pull requests', [`repos/${slug}/pulls?state=closed&head=${enc(`${c.owner}:${green.branch}`)}&per_page=100`], 'find a merged pull request'));
         if (!Array.isArray(list) || !list.some((p) => p && typeof p.merged_at === 'string')) throw new claim.GithubError('pull requests', 'the merged pull request was not listed');

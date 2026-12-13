@@ -37,7 +37,9 @@
 // Build runs the same install. `installStep` is installFirst with its folders opened and left open: run-item.js calls it before
 // the Build worker and holds the folders for the Build visit (the worker gets the home), closing them itself.
 //
-// -> { outcome: 'passed' | 'failed' | 'interrupted', reason, output, cut, treeMoved, setupFault, detail }. `outcome`,
+// -> { outcome: 'passed' | 'failed' | 'interrupted', reason, output, cut, treeMoved, setupFault, faultStep, detail }. `faultStep` is
+//    'install' for every fault the install step builds, 'test' for the test command's own setup faults and the checks before
+//    it, and null when `setupFault` is false. `outcome`,
 //    `reason`, `output`, `cut` are the runner's own words; `detail` is one printable line (the runner's, or this module's)
 //    or null. A fault before the command ran is `failed` with reason null and no output. An already aborted signal
 //    answers `interrupted` (reason pause, else engine-restart) before anything runs, as runBuild does.
@@ -61,13 +63,15 @@ function putBack(at, tree) {
 }
 
 function fault(detail, extra = {}) {
-  return { outcome: 'failed', reason: null, output: '', cut: false, treeMoved: false, setupFault: true, detail: collapse(detail, DETAIL_MAX), ...extra };
+  return { outcome: 'failed', reason: null, output: '', cut: false, treeMoved: false, setupFault: true, faultStep: 'test', detail: collapse(detail, DETAIL_MAX), ...extra };
 }
 
 // The card's install, on the committed tree, before the test command. -> null (go on to the test command) or the result
 // that ends the step. The restore after it is the one the test command gets anyway; it keeps ignored installs.
 // `aim` finishes "the committed tree is not ..." in the tree-moved line: what the tree is for (the test command, by default).
 async function installFirst({ ctx, at, tree, before, install, signal, runInstallCommand, packages, aim = 'what would be tested' }) {
+  // every fault from here is the install's: `faultStep` says so without anyone reading `detail`
+  const bad = (detail, extra = {}) => fault(detail, { faultStep: 'install', ...extra });
   let result;
   try {
     result = await runInstallCommand({
@@ -76,15 +80,15 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
       packages: { store: packages.store, home: packages.home },
     });
   } catch (err) {
-    return fault(`the install command failed (${describe(err)})${putBack(at, tree)}`);
+    return bad(`the install command failed (${describe(err)})${putBack(at, tree)}`);
   }
   if (result === null || typeof result !== 'object' || !OUTCOMES.includes(result.outcome)) {
-    return fault(`the install command failed (it answered with no usable outcome)${putBack(at, tree)}`);
+    return bad(`the install command failed (it answered with no usable outcome)${putBack(at, tree)}`);
   }
   if (result.outcome === 'interrupted') {
     // A put-back that fails is named, as every other one here is; the stop is still the stop, not a setup fault.
     const left = putBack(at, tree);
-    return { outcome: 'interrupted', reason: result.reason === undefined ? null : result.reason, output: '', cut: false, treeMoved: false, setupFault: false, detail: left ? collapse(left.slice(2), DETAIL_MAX) : null };
+    return { outcome: 'interrupted', reason: result.reason === undefined ? null : result.reason, output: '', cut: false, treeMoved: false, setupFault: false, faultStep: null, detail: left ? collapse(left.slice(2), DETAIL_MAX) : null };
   }
   if (result.outcome === 'failed') {
     let how = `exit ${result.code}`;
@@ -99,15 +103,15 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
     // The runner's own notes (a temporary directory or process record left, a proxy that would not close) ride along, as the
     // test command's do; a launch error's detail is already the reason.
     const notes = result.reason !== 'launch-error' && typeof result.detail === 'string' && result.detail ? `; ${result.detail}` : '';
-    return fault(`the install command failed (${how})${quoted ? `: ${quoted}` : ''}${notes}${putBack(at, tree)}`);
+    return bad(`the install command failed (${how})${quoted ? `: ${quoted}` : ''}${notes}${putBack(at, tree)}`);
   }
   try {
     if (workspace.headAt(at) !== before || workspace.indexTree(at) !== tree) {
-      return fault(`HEAD or the index moved while the install command ran; the committed tree is not ${aim}`, { treeMoved: true });
+      return bad(`HEAD or the index moved while the install command ran; the committed tree is not ${aim}`, { treeMoved: true });
     }
     workspace.restoreTree({ ...at, tree });
   } catch (err) {
-    return fault(`the working copy could not be put back at the committed tree after the install: ${describe(err)}`);
+    return bad(`the working copy could not be put back at the committed tree after the install: ${describe(err)}`);
   }
   return null;
 }
@@ -123,7 +127,7 @@ async function installStep({
   const install = ctx.projectCard && ctx.projectCard.tests && ctx.projectCard.tests.install;
   if (typeof install !== 'string' || install === '') return { packages: null };
   if (signal && signal.aborted) {
-    return { stopped: { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, detail: null } };
+    return { stopped: { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, faultStep: null, detail: null } };
   }
   const { exec, github, workDir } = ctx;
   const at = { exec, github, workDir };
@@ -133,7 +137,7 @@ async function installStep({
     before = workspace.headAt(at);
     packages = openPackages(ctx.outDir || ctx.itemDir);
   } catch (err) {
-    return { stopped: fault(`the package folders for the install could not be made: ${describe(err)}`) };
+    return { stopped: fault(`the package folders for the install could not be made: ${describe(err)}`, { faultStep: 'install' }) };
   }
   let stopped = null;
   let done = false;
@@ -159,7 +163,7 @@ async function runTest({
   openPackages = require('./worker').openPackages,
 }) {
   if (signal && signal.aborted) {
-    return { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, detail: null };
+    return { outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', output: '', cut: false, treeMoved: false, setupFault: false, faultStep: null, detail: null };
   }
   const card = ctx.projectCard && ctx.projectCard.tests && ctx.projectCard.tests.affected;
   const line = command !== undefined ? command : card;
@@ -182,7 +186,7 @@ async function runTest({
   try {
     packages = openPackages(ctx.outDir || ctx.itemDir);
   } catch (err) {
-    return fault(`the package folders for the install could not be made: ${describe(err)}`);
+    return fault(`the package folders for the install could not be made: ${describe(err)}`, { faultStep: 'install' });
   }
   let out;
   let note = null;
@@ -221,18 +225,20 @@ async function installedAndTested({ ctx, at, tree, before, line, install, signal
   if (result === null || typeof result !== 'object' || !OUTCOMES.includes(result.outcome)) {
     return fault(`the test command answered with no usable outcome${putBack(at, tree)}`);
   }
+  const launchFailed = result.outcome === 'failed' && result.reason === 'launch-error';
   const out = {
     outcome: result.outcome, reason: result.reason === undefined ? null : result.reason, output: typeof result.output === 'string' ? result.output : '',
     cut: result.cut === true, treeMoved: false,
-    setupFault: result.outcome === 'failed' && result.reason === 'launch-error',
+    setupFault: launchFailed,
+    faultStep: launchFailed ? 'test' : null,
     detail: result.detail ? collapse(result.detail, DETAIL_MAX) : null,
   };
   try {
     const moved = workspace.headAt(at) !== before || workspace.indexTree(at) !== tree;
-    if (moved) return { ...out, treeMoved: true, setupFault: true, detail: 'HEAD or the index moved while the test command ran; the committed tree is not what was tested' };
+    if (moved) return { ...out, treeMoved: true, setupFault: true, faultStep: 'test', detail: 'HEAD or the index moved while the test command ran; the committed tree is not what was tested' };
     workspace.restoreTree({ ...at, tree });
   } catch (err) {
-    return { ...out, setupFault: true, detail: collapse(`the working copy could not be put back at the committed tree: ${describe(err)}`, DETAIL_MAX) };
+    return { ...out, setupFault: true, faultStep: 'test', detail: collapse(`the working copy could not be put back at the committed tree: ${describe(err)}`, DETAIL_MAX) };
   }
   return out;
 }

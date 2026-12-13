@@ -59,6 +59,17 @@ test('AC9.1: when an engine already runs, engine once #N prints the added line, 
   assert.ok(fs.existsSync(path.join(w.dir, 'lock')), 'the running engine keeps its lock');
 });
 
+test('engine once #N in a failing repository prints the line and does nothing: no lock, no request, no claim', async (t) => {
+  const w = world(t);
+  require(path.join(LIB, 'engine', 'base-state')).recordFailing(w.dir, SLUG, { base: 'abc1234def0', failure: 'tests', tests: ['not ok 1 - x'], changed: 'cannot-tell' });
+  const { deps, out } = cli(w);
+  assert.strictEqual(await engine.run(['once', '#7'], deps), 0);
+  assert.strictEqual(text(out), 'engine once: the base of acme/widgets fails on this machine (main at abc1234); the engine starts no visit there until a base passes · see engine status\n');
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')) && !fs.existsSync(path.join(w.dir, 'requests')) && !fs.existsSync(path.join(w.dir, 'named-items.json')));
+  assert.strictEqual(w.blobs.size, 0);
+  assert.strictEqual(w.launches.length, 0);
+});
+
 test('engine once with no item while an engine runs prints the added line, then one line, and exits', async (t) => {
   const w = world(t);
   w.alivePids.add(7777);
@@ -1142,5 +1153,49 @@ test('AC11.1: engine status --not-taken prints one line per session-lane item an
 test('AC11.2: engine status --other prints the usage and exits 2', async (t) => {
   const c = cli(world(t));
   assert.strictEqual(await engine.run(['status', '--other'], c.deps), 2);
-  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken]\n']);
+  assert.deepStrictEqual(c.out, ['usage: engine status [--not-taken | --order N | --order owner/name#N]\n']);
+});
+
+// ---- #7026: engine status --order ----
+
+const ORDER_USAGE = 'usage: engine status [--order N | --order owner/name#N]\n';
+const STATUS_USAGE = 'usage: engine status [--not-taken | --order N | --order owner/name#N]\n';
+
+test('AC8.1: engine status --order abc and a bare --order print the usage line and exit 2', async (t) => {
+  for (const args of [['status', '--order', 'abc'], ['status', '--order'], ['status', '--order', '0'], ['status', '--order', '99999999999'], ['status', '--order', 'a/b#0']]) {
+    const c = cli(world(t));
+    assert.strictEqual(await engine.run(args, c.deps), 2, args.join(' '));
+    assert.deepStrictEqual(c.out, [ORDER_USAGE], args.join(' '));
+  }
+});
+
+test('engine status with an unknown flag, --order beside --not-taken, or extra arguments prints the whole usage line with --not-taken', async (t) => {
+  for (const args of [['status', '--other'], ['status', '--order', '7', '--not-taken'], ['status', '--not-taken', '--order', '7'], ['status', '--order', '7', 'x'], ['status', '--order=7']]) {
+    const c = cli(world(t));
+    assert.strictEqual(await engine.run(args, c.deps), 2, args.join(' '));
+    assert.deepStrictEqual(c.out, [STATUS_USAGE], args.join(' '));
+  }
+});
+
+test('a bare N with two repositories on the list asks for the long form and exits 2; with none it says so too', async (t) => {
+  const w = world(t);
+  const paths = require(path.join(LIB, 'engine', 'paths'));
+  const none = cli(w);
+  assert.strictEqual(await engine.run(['status', '--order', '7000'], none.deps), 2);
+  assert.deepStrictEqual(none.out, ["engine status --order: the engine's list holds 0 repositories; name one as --order owner/name#N\n"]);
+  paths.addRepository(w.dir, SLUG);
+  paths.addRepository(w.dir, 'thn-inc/dispatch');
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['status', '--order', '#7000'], c.deps), 2);
+  assert.deepStrictEqual(c.out, ["engine status --order: the engine's list holds 2 repositories; name one as --order owner/name#N\n"]);
+});
+
+test('engine status --order owner/name#N reads that repository and says its long form', async (t) => {
+  const w = world(t);
+  const paths = require(path.join(LIB, 'engine', 'paths'));
+  paths.addRepository(w.dir, SLUG);
+  paths.addRepository(w.dir, 'thn-inc/dispatch');
+  const c = cli(w);
+  assert.strictEqual(await engine.run(['status', '--order', `${SLUG}#7`], c.deps), 1);
+  assert.deepStrictEqual(c.out, ['acme/widgets #7 is not an order: it has no parts\n']);
 });

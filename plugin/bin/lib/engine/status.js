@@ -23,15 +23,23 @@ const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText } = require('./accept');
+const { cardMarker } = require('./end');
+const pulls = require('./pulls');
+const { waitsOn, listParts, mergedState } = require('./order');
+const { guardedGlobs } = require('./facts');
+const { matchesAny } = require('./paths');
+const baseState = require('./base-state');
 
 const { itemOf, phaseOf } = checkpoint;
-const USAGE_STATUS = 'usage: engine status [--not-taken]';
+const USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]';
+const USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]';
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
 const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
 const SECTIONS = Object.freeze({
   working: 'working',
+  waits: 'waits for a part before it (neither lane takes these)',
   tokens: 'waiting for tokens',
   you: 'waiting for you · answer in a comment on the issue, as its first line',
   claimed: 'claimed by the engine, with no checkpoint on this machine',
@@ -94,8 +102,8 @@ function cardLines(github, repos, proc) {
 }
 
 // The items the engine claimed on this machine and holds no checkpoint for -> { rows, failed, detail }
-function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
-  const id = lock.readMachineId(dir); // the id this machine's claims carry, if the engine has ever run here; never created
+function claimedRows({ github, dir, repos, held, damaged, now, machine, id = lock.readMachineId(dir) }) {
+  // `id`: the id this machine's claims carry, if the engine has ever run here; never created
   if (id === null || repos.length === 0) return { rows: [] };
   const rows = [];
   let failed = false;
@@ -116,30 +124,109 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine }) {
   return { rows, failed };
 }
 
-// The door's session-lane items per repository -> [{ repo, items: [{ number, reason }] } | { repo, error }]. A read that fails
+// The door's session-lane items per repository -> [{ repo, items: [{ number, reason }], waits: [{ number, on }] } | { repo, error }].
+// `waits`: the items the door holds for a blocking part not merged (behind the setting line), `on` order.waitsOn's entries. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
-function doorRows({ github: client, dir, repos, now, machine, proc }) {
-  const id = lock.readMachineId(dir);
-  // one read of a file on main per repository and path in this run: the card and the convention documents are the same for every item
-  const files = new Map();
-  const github = { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } }; // a failed read throws and is not kept
+function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.readMachineId(dir) }) {
+  const github = door.cachedFiles(client); // one read of the card and each convention document in this run
   return repos.map((repo) => {
     try {
       const permissions = new Map();
       const items = [];
+      const waits = [];
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
       // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
-        const v = door.verdict(door.readDoorFacts({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc }), { process: proc });
+        const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc });
+        const v = door.verdict(got.facts, { process: proc });
         if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason });
+        else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
       }
-      return { repo, items, more: listed.more };
+      return { repo, items, waits, more: listed.more };
     } catch (err) {
       if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };
       throw err;
     }
   });
+}
+
+// The refs of a waits row: owner/name#N shown as owner/name #N, joined "A", "A and B", "A, B and C".
+const shownRef = (text) => text.replace(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#/, '$1 #');
+function refsText(texts) {
+  const shown = texts.map(shownRef);
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+const UNKNOWN = { kind: 'unknown', text: 'state unknown' };
+const NOT_FILED = { kind: 'not-filed', text: 'not filed yet' }; // a symbolic blocker line: a part not filed, no read failed
+const NOT_READY = "not `ready`";
+
+// Where one blocking ref is, one hop only (its own blockers are asked whether they hold it, never placed in turn): the first
+// that applies of this machine's checkpoint, a live claim, a blocker of its own, closed, not ready, ready. -> { kind, text }
+function placeOf({ github, slug, cps, log, now, machine, id }, ref) {
+  if (ref.symbolic) return NOT_FILED;
+  if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
+  const cp = cps.find((c) => c.item === `${ref.repo}#${ref.number}`);
+  if (cp) {
+    const last = log.filter((e) => e.repo === ref.repo && e.item === ref.number).pop();
+    const station = String(cp.last.station);
+    return { kind: 'engine', text: `with the engine, at ${station.charAt(0).toUpperCase()}${station.slice(1)} since ${hhmm(last ? last.at : cp.at)}` };
+  }
+  const ms = files.msOf(now);
+  const client = ref.repo === slug || typeof github.for !== 'function' ? github : github.for(ref.repo); // another repository's read carries its own token
+  try {
+    const seen = claim.readClaim({ github: client, slug: ref.repo, number: ref.number, host: machine, machine: id, now });
+    if (seen.state === 'unreadable') return UNKNOWN;
+    if (seen.state === 'own' || seen.state === 'foreign') {
+      const at = Date.parse(seen.at);
+      if (Number.isNaN(at)) return UNKNOWN;
+      let lane = 'with the session lane';
+      if (seen.state === 'own') lane = 'with the engine on this machine'; // its claim, its checkpoint not here
+      else if (seen.engine) lane = 'with the engine on another machine';
+      return { kind: 'claimed', text: `${lane}, claimed ${ageText(ms - at)} ago` };
+    }
+    const issue = client.issue(ref.repo, ref.number);
+    // fail-closed: a blocking ref of its own that cannot be read holds it too (waitsOn lists it), so it still waits itself
+    if (waitsOn({ github, slug: ref.repo, issue }).length) return { kind: 'waits', text: `${shownRef(ref.text)} waits itself` };
+    if (issue.state === 'CLOSED') return { kind: 'closed', text: 'closed without a merged pull request' };
+    if (issue.labels.includes(LABELS.READY)) return { kind: 'ready', text: 'with no lane yet: `ready`, not claimed' };
+    // the engine's own stop card: its marker the last line, the newest by id
+    const marker = cardMarker(ref.repo.slice(ref.repo.indexOf('/') + 1), ref.number);
+    const isMine = pulls.engineMatcher(client, ref.repo);
+    const card = pulls.comments(client, ref.repo, ref.number)
+      .filter((c) => String(c.body).trimEnd().split(/\r?\n/).pop() === marker && isMine(c.login))
+      .reduce((a, c) => (a === null || c.id > a.id ? c : a), null);
+    const at = card === null ? null : card.updatedAt || card.createdAt; // end.js edits the card in place on a later stop: its last edit is the stop
+    const stopped = at === null ? NaN : Date.parse(at);
+    if (Number.isNaN(stopped)) return { kind: 'not-ready', text: `with no lane: ${NOT_READY}` };
+    const days = Math.floor((ms - stopped) / DAY_MS);
+    const since = days < 1 ? 'since today' : `for ${days} ${days === 1 ? 'day' : 'days'}`;
+    return { kind: 'not-ready', text: `with no lane ${since}: ${NOT_READY} since a stop on ${at.slice(0, 10)}` };
+  } catch (err) {
+    if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return UNKNOWN;
+    throw err;
+  }
+}
+
+// One waits row's text after the item's label -> { text, unknown }: the first ref that waits itself is placed, else the first;
+// it is named when the place does not name it and the item waits for more than one ref.
+// An unreadable ref other than the placed one is said after it, so none is hidden. `ctx.memo` keeps each ref's place for one
+// status call (a ref several items wait for is read once).
+function waitText(ctx, on) {
+  const placeOnce = (ref) => {
+    if (ref.symbolic) return NOT_FILED;
+    if (ref.unreadable || ref.repo === null || ref.number === null) return UNKNOWN;
+    const key = `${ref.repo}#${ref.number}`;
+    if (!ctx.memo.has(key)) ctx.memo.set(key, placeOf(ctx, ref));
+    return ctx.memo.get(key);
+  };
+  const places = on.map(placeOnce);
+  const i = Math.max(0, places.findIndex((p) => p.kind === 'waits'));
+  const named = on.length > 1 && places[i].kind !== 'waits' ? `${shownRef(on[i].text)} ` : '';
+  const hidden = on.filter((r, j) => j !== i && places[j] === UNKNOWN).map((r) => ` · ${shownRef(r.text)} ${UNKNOWN.text}`).join('');
+  return { text: `waits for ${refsText(on.map((r) => r.text))} · ${named}${places[i].text}${hidden}`, unknown: places.some((p) => p === UNKNOWN) };
 }
 
 const COUNT_LEAD = "  the session lane's, by the door's reason   ";
@@ -289,9 +376,12 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const bad = damagedLines(dir, damaged);
   if (bad.length) code = 1;
   const floor = [...(ident ? ident.setup : []), ...bad];
+  // a failing repository's wait (scope base:{repo}) is printed as its block from bases.json, in the wait's place; the block counts as a floor line
+  const failingBases = Object.entries(baseState.readBases(dir).repos).filter(([, e]) => e && typeof e === 'object' && e.failing && typeof e.failing === 'object').sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [repo, entry] of failingBases) floor.push(...baseState.failingBlock(repo, entry.failing, baseState.itemsHeld(dir, repo)));
   const cut = (l) => (l.startsWith('setup: ') ? `setup: ${collapse(l.slice('setup: '.length), 300)}` : l); // a waiting line is cut at 300: compare on that form
   for (const key of Object.keys(waits).sort()) {
-    if (!waits[key].event || waits[key].event.reason !== 'setup') continue;
+    if (!waits[key].event || waits[key].event.reason !== 'setup' || key.startsWith('base:')) continue;
     const prefix = Object.keys(SETUP_REMEDIES).find((p) => key.startsWith(p));
     const line = `setup: ${collapse(waits[key].event.text, 300)}${prefix ? `. ${SETUP_REMEDIES[prefix]}` : ''}`;
     if (!floor.some((l) => cut(l) === line)) floor.push(line);
@@ -322,12 +412,18 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const tokenItems = new Set(tokenKeys.map((k) => k.slice('item:'.length)));
   const working = [];
   const you = [];
+  // a part of an order, by its admit plan, ends its working row with the order's number
+  const orderCell = (it) => {
+    let plan = null;
+    try { plan = checkpoint.readAdmit(checkpoint.itemDir(dir, it.repo.slice(it.repo.indexOf('/') + 1), it.number)); } catch { return []; } // a damaged admit.json: no cell
+    return plan && plan.order && Number.isInteger(plan.order.number) ? [`a part of order #${plan.order.number}`] : [];
+  };
   for (const cp of cps) {
     const it = itemOf(cp.item);
     const name = label(it);
     if (cp.verdict === 'accept' && cp.afterAccept) continue; // accepted, its window open: nothing for the maintainer, nothing running
     if (checkpoint.takingOut(cp) && !cp.verdict) { // a take-out under way: the engine's own work, not a question
-      working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`));
+      working.push(row(name, `taking out at Accept: ${collapse(cp.takeOut.step, 20)}${Number.isInteger(cp.takeOut.pr) ? ` · revert pull request #${cp.takeOut.pr}` : ''}`, ...orderCell(it)));
       continue;
     }
     if (cp.held) {
@@ -343,26 +439,121 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       // the deputy's call writes no `started` event: its own start is on the worker record, and it has no due time
       const own = cp.worker.step === 'deputy.call';
       const started = own ? { at: cp.worker.started } : lastOf(log, 'started', it);
-      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`));
+      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`, ...orderCell(it)));
     } else if (ours) {
-      working.push(row(name, 'test · affected', 'running'));
+      working.push(row(name, 'test · affected', 'running', ...orderCell(it)));
     } else {
       const phase = phaseOf(cp);
-      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint'));
+      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint', ...orderCell(it)));
     }
   }
   for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));
   const tokens = tokenKeys.map((k) => { const it = itemOf(k.slice('item:'.length)); return it ? row(label(it), `since ${hhmm(waits[k].since)}`) : null; }).filter(Boolean);
-  const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine });
+  const id = lock.readMachineId(dir); // read once for this call: the claims, the door and the waits rows
+  const claimed = claimedRows({ github, dir, repos: readable, held: new Set(cps.map((cp) => cp.item)), damaged, now, machine, id });
   if (claimed.failed) code = 1;
   const claimedLines = claimed.rows;
-  const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
+  const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc, id });
   if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
+  const placing = { github, cps, log, now, machine, id, memo: new Map() }; // the memo lives for this call only
+  const waitRows = [];
+  for (const b of doorBlocks) {
+    for (const it of b.waits || []) {
+      const said = waitText({ ...placing, slug: b.repo }, it.on);
+      if (said.unknown) code = 1;
+      waitRows.push(row(label({ repo: b.repo, number: it.number }), said.text));
+    }
+  }
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
-  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...(waitRows.length ? section(SECTIONS.waits, waitRows) : []), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
   for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
   return { lines, code };
 }
 
-module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, USAGE_STATUS };
+// `engine status --order N` (#7026): the door's verdict today for every part of an order, read only -> { lines, code }.
+// Each part is read with the line's marks taken as met (open, `ready`, granted, no claim, nothing blocking) to give the lane it would
+// get; what holds it today (a claim, not `ready`, no grant, a blocking part) is said after it. Nothing is written.
+const SIZE_WORDS = Object.freeze({ 'size:low': 'small', 'size:medium': 'medium', 'size:high': 'large' });
+const HEADINGS = Object.freeze({ engine: "the engine's", session: "the session lane's", merge: 'will stop at Merge' });
+const sizeWord = (labels) => { const k = Object.keys(SIZE_WORDS).find((l) => labels.includes(l)); return k ? SIZE_WORDS[k] : null; };
+
+function orderLines({ dir, github, now, machine, proc, slug, number, longForm = false, id = lock.readMachineId(dir) }) {
+  const shown = (repo, n) => (repo === slug && !longForm ? `#${n}` : `${repo} #${n}`);
+  const name = shown(slug, number);
+  let listed;
+  try { listed = listParts({ github, slug, number }); } catch (err) {
+    if (err && READ_FAULTS.has(err.name)) return { lines: [`order ${name} could not be read (${collapse(err.message, 200)})`], code: 1 };
+    throw err;
+  }
+  if (listed.missing) return { lines: [`${name}: no such issue`], code: 1 };
+  if (listed.none) return { lines: [`${name} is not an order: it has no parts`], code: 1 };
+  const clients = new Map(); // one client, with its own file cache, per repository
+  const clientOf = (repo) => {
+    if (!clients.has(repo)) clients.set(repo, door.cachedFiles(repo === slug || typeof github.for !== 'function' ? github : github.for(repo)));
+    return clients.get(repo);
+  };
+  const settings = new Map();
+  const permissions = new Map(); // repo -> (login -> permission): a right in one repository says nothing of another
+  const permissionsOf = (repo) => {
+    if (!permissions.has(repo)) permissions.set(repo, new Map());
+    return permissions.get(repo);
+  };
+  const release = { process: proc };
+  const lanes = { engine: [], session: [], merge: [] };
+  const guarded = [];
+  let code = 0;
+  for (const part of listed.parts) {
+    const partLabel = shown(part.repo, part.number);
+    try {
+      const client = clientOf(part.repo);
+      if (!settings.has(part.repo)) settings.set(part.repo, door.readSetting(client, part.repo));
+      const setting = settings.get(part.repo);
+      if (setting.settingUnread) { // an unreadable policy file is not "the line is absent": no verdict is guessed
+        code = 1;
+        lanes.session.push(`${partLabel} could not be read`);
+        continue;
+      }
+      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions: permissionsOf(part.repo), host: machine, machine: id, now, process: proc, policy: setting.flat, everything: true });
+      const { facts } = got;
+      const met = { ...facts, claim: 'none', granted: true, blockedBy: [], issue: { ...facts.issue, state: 'OPEN', labels: [...new Set([...facts.issue.labels, LABELS.READY])] } };
+      const v = door.verdict(met, release);
+      const labels = facts.issue.labels;
+      let text;
+      if (v.verdict === 'engine') text = [sizeWord(labels) || 'small', ...(facts.keyFiles.length === 0 ? ['names no key files'] : [])].join(', ');
+      else text = v.reason === 'not-small' ? sizeWord(labels) || door.REASON_WORDS[v.reason] : door.REASON_WORDS[v.reason];
+      const holds = [];
+      if (part.state === 'CLOSED') {
+        const merged = mergedState({ github: client, ref: { repo: part.repo, number: part.number } });
+        if (merged === 'unreadable') code = 1;
+        if (merged === 'merged') holds.push('merged');
+        else if (merged === 'unreadable') holds.push('merged state could not be read');
+        else holds.push('closed');
+      } else {
+        if (facts.claim !== 'none') holds.push('claimed'); // this machine's own claim holds it here as well
+        if (!labels.includes(LABELS.READY)) holds.push('not ready');
+        else if (!facts.granted) holds.push('no grant');
+        // not in line, the door reads no blocker: the one it will meet once it is ready is read here
+        let held = [];
+        if (facts.blockedBy.length) held = got.waits;
+        else if (facts.setting.wider && !labels.includes(LABELS.READY)) held = waitsOn({ github: client, slug: part.repo, issue: got.issue });
+        if (held.some((h) => h.unreadable && !h.symbolic)) code = 1; // a blocker whose state cannot be read is a state unknown, as the waits rows count it; a part not filed yet is not
+        const blocking = facts.blockedBy.length ? facts.blockedBy : held.map((h) => h.text);
+        if (blocking.length) holds.push(`waits for ${refsText(blocking)}`);
+        if (facts.keyFiles.some((f) => matchesAny(f, guardedGlobs(got.card)))) guarded.push(partLabel);
+      }
+      lanes[v.verdict === 'engine' ? 'engine' : 'session'].push(`${partLabel} ${[text, ...holds].join(', ')}`);
+    } catch (err) {
+      if (!err || !READ_FAULTS.has(err.name)) throw err;
+      code = 1;
+      lanes.session.push(`${partLabel} could not be read`);
+    }
+  }
+  if (guarded.length) lanes.merge.push(`${refsText(guarded)} ${guarded.length === 1 ? 'names a guarded path in its key files' : 'name a guarded path in their key files'}: yours to read`);
+  const count = listed.parts.length;
+  const lines = [`order ${name} · ${count} ${count === 1 ? 'part' : 'parts'} · the door's verdict today`];
+  for (const k of ['engine', 'session', 'merge']) lines.push(`  ${HEADINGS[k].padEnd(26)}${lanes[k].length ? lanes[k].join(' · ') : 'none'}`);
+  return { lines, code };
+}
+
+module.exports = { statusLines, identityLines, doorRows, doorCountLines, notTakenLines, orderLines, refsText, USAGE_STATUS, USAGE_ORDER };

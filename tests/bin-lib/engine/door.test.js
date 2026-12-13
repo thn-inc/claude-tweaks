@@ -26,16 +26,17 @@ const SCREEN = { card: { screens: ['src/**'], conventions: [] } };
 const OVER = { conventionChars: MATERIAL.convention + 1 };
 const said = (v) => (v.verdict === null ? ['outside', v.outside] : [v.verdict, v.reason || v.route]);
 
+// [id, facts, the verdict with the setting line absent, the verdict with engine-takes-small and engine-takes-wider on]
 const FIXTURES = [
-  ['AC1.1', issue({ labels: MEDIUM }), ['session', 'not-small']],
-  ['AC1.2', base({ setAside: true }), ['session', 'set-aside']],
-  ['AC1.3', issue({ parent: 3 }), ['session', 'part-of-an-order']],
-  ['AC1.3', issue({ subIssues: 2 }), ['session', 'part-of-an-order']],
-  ['AC1.4', base(SCREEN), ['session', 'screen-path']],
-  ['AC1.5', issue({ body: LONG }), ['session', 'body-too-long']],
-  ['AC1.6', base(OVER), ['session', 'conventions-too-long']],
-  ['AC1.7', base({ blockedBy: ['#5'] }), ['waits', 'blocked']],
-  ['AC1.8', base(), ['engine', 'small']],
+  ['AC1.1', issue({ labels: MEDIUM }), ['session', 'not-small'], ['session', 'not-small']],
+  ['AC1.2', base({ setAside: true }), ['session', 'set-aside'], ['session', 'set-aside']],
+  ['AC1.3', issue({ parent: 3 }), ['session', 'part-of-an-order'], ['engine', 'small']],
+  ['AC1.3', issue({ subIssues: 2 }), ['session', 'part-of-an-order'], ['session', 'part-of-an-order']],
+  ['AC1.4', base(SCREEN), ['session', 'screen-path'], ['session', 'screen-path']],
+  ['AC1.5', issue({ body: LONG }), ['session', 'body-too-long'], ['session', 'body-too-long']],
+  ['AC1.6', base(OVER), ['session', 'conventions-too-long'], ['session', 'conventions-too-long']],
+  ['AC1.7', base({ blockedBy: ['#5'] }), ['waits', 'blocked'], ['waits', 'part-not-merged']],
+  ['AC1.8', base(), ['engine', 'small'], ['engine', 'small']],
 ];
 
 test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line absent each fixture gets the lane admit gives today', () => {
@@ -44,8 +45,64 @@ test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6 AC1.7 AC1.8: with the setting line abs
   assert.strictEqual(verdict(issue({ body: 'x'.repeat(MATERIAL.issue) }), RELEASE).verdict, 'engine', 'exactly the limit is the engine\'s');
 });
 
-test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict', () => {
-  for (const [id, facts, want] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), want, id);
+test('AC3.1: with engine-takes-wider and engine-takes-small on, every fixture keeps its verdict but a part (it goes on) and a wait (it waits for a part)', () => {
+  for (const [id, facts, , wider] of FIXTURES) assert.deepStrictEqual(said(verdict({ ...facts, setting: { small: true, wider: true } }, RELEASE)), wider, id);
+});
+
+const WIDER = { setting: { small: true, wider: true } };
+test('AC2.1: with the setting line on, a part with no blocking lines and size:low is the engine verdict on the small route', () => {
+  assert.deepStrictEqual(verdict(issue({ parent: 3 }, WIDER), RELEASE), { verdict: 'engine', route: 'small' });
+});
+
+test('AC2.2: an item that waits is taken by neither lane even when it also carries set-aside (row 4 before row 7)', () => {
+  const v = verdict(base({ ...WIDER, setAside: true, blockedBy: ['#5'] }), RELEASE);
+  assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5']]);
+  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5: a blocking issue is not merged');
+});
+
+test('several marks at once: the first in the table order decides, and without the setting line main\'s order is kept', () => {
+  const all = (o = {}) => issue({ labels: MEDIUM, body: `A body.\n${MARKER}\n` }, { ...WIDER, ...SCREEN, setAside: true, blockedBy: ['#5'], ...o });
+  assert.deepStrictEqual(said(verdict(all(), RELEASE)), ['waits', 'part-not-merged']);
+  assert.deepStrictEqual(said(verdict(all({ blockedBy: [] }), RELEASE)), ['session', 'failing-base']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN, setAside: true }), RELEASE)), ['session', 'set-aside']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN }), RELEASE)), ['session', 'screen-path']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, WIDER), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
+  const plain = { setting: { small: false, wider: false } };
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...plain, ...SCREEN }), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, { ...plain, setAside: true }), RELEASE)), ['session', 'not-small']);
+});
+
+test('with the setting line on, a parent of an order keeps part-of-an-order, also when it has a parent', () => {
+  for (const o of [{ subIssues: 2 }, { subIssues: 2, parent: 3 }]) {
+    const v = verdict(issue(o, WIDER), RELEASE);
+    assert.deepStrictEqual([v.reason, v.text], ['part-of-an-order', 'acme/widgets#7 is the parent of 2 part(s)']);
+  }
+});
+
+test('with the setting line on, a medium part goes on to the size row', () => {
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, WIDER), RELEASE)), ['session', 'not-small']);
+});
+
+test('gatherDoor: behind the setting line a blocker waits until merged, and waits carries the entries; without it blockedBy is the closed-state read and waits is []', () => {
+  const blockedWorld = () => { const w = withIssue(world(), { body: 'Blocked by #5\n' }); w.issues.set(5, goodIssue({ number: 5, state: 'OPEN' })); return w; };
+  const on = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const open = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN' }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  assert.deepStrictEqual([open.facts.blockedBy, open.waits], [['#5'], [{ repo: SLUG, number: 5, text: '#5', unreadable: false }]]);
+  const done = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN', prs: [{ number: 9, merged: true, baseRefName: 'main' }] }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  assert.deepStrictEqual([done.facts.blockedBy, done.waits], [[], []]);
+  const off = door.gatherDoor({ github: blockedWorld().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} });
+  assert.deepStrictEqual([off.facts.blockedBy, off.waits], [['#5'], []]);
+});
+
+test('with the setting line on, a part whose blocking reference cannot be read waits part-not-merged, its state unreadable', () => {
+  const w = withIssue(world(), { parent: 3, body: 'Blocked by #5\n\n### Key Files\n\n- `src/a.js`\n' }); // the world answers no state for #5: the read fails
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' } });
+  assert.deepStrictEqual(g.waits, [{ repo: SLUG, number: 5, text: '#5 (state unreadable)', unreadable: true }]);
+  const v = verdict(g.facts, RELEASE);
+  assert.deepStrictEqual([v.verdict, v.reason, v.on], ['waits', 'part-not-merged', ['#5 (state unreadable)']]);
+  assert.strictEqual(v.text, 'acme/widgets#7 waits for #5 (state unreadable): a blocking issue is not merged');
 });
 
 test('AC5.4 AC5.5: settingUnread is only reported: it changes no verdict', () => {
@@ -126,7 +183,7 @@ test('the texts are admit\'s today, and every reason given is in REASONS with wo
 });
 
 const { spawnSync } = require('node:child_process');
-const { world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD } = require('./door-world');
+const { world, goodIssue, liveClaim, serveMergedState, NOW, SLUG, HOST, CARD } = require('./door-world');
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const POLICY = '.claude-tweaks/policy.yml';
 const read = (w, extra = {}) => door.readDoorFacts({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, ...extra });
@@ -326,4 +383,15 @@ test('with no process the reader reads the card for an oversized body (check 8 i
   assert.deepStrictEqual([g.card, g.keyFiles, g.conventionChars], [null, null, null]);
   assert.ok(!withProc.reads.includes('file .claude-tweaks/project-card.yml'), withProc.reads.join(', '));
   assert.deepStrictEqual(said(verdict(g, RELEASE)), ['session', 'body-too-long']);
+});
+
+test('gatherDoor everything: true reads the card for a not-small item, which the early mark otherwise stops before', () => {
+  const medium = () => withIssue(world(), { labels: MEDIUM });
+  const without = door.gatherDoor({ github: medium().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc });
+  assert.deepStrictEqual([without.card, without.facts.keyFiles], [null, null]);
+  const all = door.gatherDoor({ github: medium().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc, everything: true });
+  assert.notStrictEqual(all.card, null);
+  assert.deepStrictEqual(all.facts.keyFiles, ['src/a.js']);
+  const closed = withIssue(world(), { state: 'CLOSED' });
+  assert.deepStrictEqual(door.gatherDoor({ github: closed.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc, everything: true }).facts.keyFiles, ['src/a.js'], 'a closed item too');
 });

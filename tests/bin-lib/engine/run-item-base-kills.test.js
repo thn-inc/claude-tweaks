@@ -8,7 +8,8 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const files = require(path.join(LIB, 'engine', 'files'));
 const events = require(path.join(LIB, 'engine', 'events'));
-const { world } = require('./engine-world');
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
+const { world, SLUG } = require('./engine-world');
 const { go, edit, seq, kinds, secondEngine, failedOut, waitingEvents, trunkCommit, goTest, redBaseWait } = require('./run-item-harness');
 
 // What the working copy was on when a test command started in it: the commit, the branch ('DETACHED' when none) and the tree.
@@ -135,7 +136,8 @@ test('AC10: a kill at each write and process start of the comparison resumes int
       return { w };
     },
     run: (w, deps) => go(w, { deps }),
-    resume: (w) => goTest(w),
+    // a kill after the repository's failing state was written: the state holds the item back (#7000) until the engine's retry ends it
+    resume: (w) => { baseState.clearFailing(w.dir, SLUG); return goTest(w); },
   };
   const names = await enumerateKills(t, scenario, assertRepeatedTest);
   assert.ok(names.some((n) => n.includes('test command (base run)')), names.join(' | '));

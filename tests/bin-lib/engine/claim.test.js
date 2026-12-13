@@ -220,6 +220,23 @@ test('readClaim names the state and writes nothing', () => {
   assert.strictEqual(w.writes.length, 0);
 });
 
+test('readClaim: a live claim carries its run id, whether that is an engine run id, and the claim\'s time (#7026)', () => {
+  const w = world();
+  const g = gh(w);
+  const read = () => claim.readClaim({ github: g, slug: SLUG, number: 7, host: HOST, now: T0 });
+  const at = new Date(T0 - HOUR).toISOString();
+  w.seed(7, liveClaim('2026-11-30T100000-spec-1'));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: 'claimed by run 2026-11-30T100000-spec-1', runId: '2026-11-30T100000-spec-1', engine: false, at });
+  w.seed(7, liveClaim(engineId(7), 'machine-b'));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: `claimed by run ${engineId(7)}`, runId: engineId(7), engine: true, at });
+  w.seed(7, liveClaim(engineId(8)));
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: `claimed by run ${engineId(8)}`, runId: engineId(8), engine: true, at }, 'an engine run id of another issue is still an engine run id');
+  w.seed(7, liveClaim(engineId(7)));
+  assert.deepStrictEqual(read(), { state: 'own', detail: `an engine claim of this machine (${engineId(7)})`, runId: engineId(7), at });
+  w.seed(7, { runId: 5, claimedAt: at, ttlHours: 8760, host: 'machine-b' });
+  assert.deepStrictEqual(read(), { state: 'foreign', detail: 'claimed by run 5', runId: null, engine: false, at }, 'a run id that is no string');
+});
+
 test('a failed claim read is transport, an unparseable blob is claimed; a failed write is transport', () => {
   let w = world();
   w.hook = (a) => (a[0].includes('/contents/claims/') ? bad('HTTP 502 Bad Gateway') : null);
@@ -565,16 +582,16 @@ test('a failed read is a named GithubError carrying status and failure', () => {
 test('issue() returns author: the login, or null when GitHub has none; issue returns title, body, labels, state, parent, sub-issue count and blockedBy', () => {
   const w = world();
   w.issues.set(`${SLUG}#7`, {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', author: { login: 'octo' }, labels: { nodes: [{ name: 'ready' }, { name: 'size:low' }] }, parent: { number: 3 },
+    number: 7, title: 'T', body: 'B', state: 'OPEN', author: { login: 'octo' }, labels: { nodes: [{ name: 'ready' }, { name: 'size:low' }] }, parent: { number: 3, title: 'Order', body: 'OB' },
     subIssues: { totalCount: 2 }, blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   assert.deepStrictEqual(gh(w).issue(SLUG, 7), {
-    number: 7, title: 'T', body: 'B', state: 'OPEN', author: 'octo', labels: ['ready', 'size:low'], parent: 3, subIssues: 2,
+    number: 7, title: 'T', body: 'B', state: 'OPEN', author: 'octo', labels: ['ready', 'size:low'], parent: 3, order: { number: 3, title: 'Order', body: 'OB' }, subIssues: 2,
     blockedBy: { totalCount: 1, nodes: [{ number: 9, state: 'OPEN', repository: { nameWithOwner: SLUG } }] },
   });
   w.issues.set(`${SLUG}#8`, { number: 8, title: 'T', body: null, state: 'CLOSED', labels: { nodes: [] }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } });
   const i = gh(w).issue(SLUG, 8);
-  assert.deepStrictEqual([i.parent, i.subIssues, i.body, i.state, i.author], [null, 0, '', 'CLOSED', null]); // no author (a deleted account) reads null
+  assert.deepStrictEqual([i.parent, i.order, i.subIssues, i.body, i.state, i.author], [null, null, 0, '', 'CLOSED', null]); // no author (a deleted account) reads null
 });
 
 test('fileAtMain returns the short blob id (7 characters) and the decoded text from the contents API, using the repository\'s default branch', () => {

@@ -102,6 +102,10 @@ function world(over = {}, fixture = {}) {
 const check = (deps, opts = {}) => S.runSandboxCheck({ lastGreen: null, command: null, log: null, ...opts }, deps);
 // The first temp root `world` made, by the real path of its parent: the form git and the scrubber print.
 const tempRoot = (calls) => fs.realpathSync(path.dirname(calls.roots[0])) + path.sep + path.basename(calls.roots[0]);
+// A test that drives the verb with platform 'darwin' injected and asserts a printed working-copy path. The verb exits 2
+// before any clone on every other platform (AC18.1), so a working copy with win32 separators is never printed; on a win32
+// host it would read <root>\..., which the edge scrubber's whole-prefix rule (ROOT_END: `/`, not `\`) leaves alone.
+const MACOS_PRINTED_PATHS = { skip: process.platform === 'win32' && 'the verb exits 2 before any clone on win32 (AC18.1), so a win32-separated working copy is never printed' };
 
 const PASSED = `engine sandbox (macOS) · engine ${RELEASE} - passed`;
 const FAILED = `engine sandbox (macOS) · engine ${RELEASE} - failed`;
@@ -363,7 +367,8 @@ test('the clone, the HEAD read and the checkout pass their operands after --end-
   const { w, deps } = world({ exec: recording });
   assert.equal(await check(deps), 0);
   const wc = deps.runTestCommand.calls[0].workingCopy;
-  // git names the checkout's root by its real path
+  // git names the checkout's root by its real path, with forward slashes on win32 (D:/a/...): each path git printed is
+  // compared through path.resolve, the identity on POSIX
   const top = fs.realpathSync(w.dir);
   const first = (sub, flag) => {
     const c = seen.find((s) => s.args[0] === sub && s.args.includes(flag));
@@ -376,12 +381,13 @@ test('the clone, the HEAD read and the checkout pass their operands after --end-
     return c.args.slice(at + 1);
   };
   const clone = first('clone', '--no-hardlinks');
-  assert.deepEqual(operandsAfterSeparator(clone), [top, wc]);
+  const [cloneSource, cloneTarget] = operandsAfterSeparator(clone);
+  assert.deepEqual([path.resolve(cloneSource), cloneTarget], [top, wc]);
   assert.equal(clone.timeoutMs, S.CLONE_TIMEOUT_MS);
   assert.equal(S.CLONE_TIMEOUT_MS, 600000);
   const head = first('rev-parse', '--verify');
   assert.equal(head.args.at(-1), 'HEAD');
-  assert.equal(head.cwd, top);
+  assert.equal(path.resolve(head.cwd), top);
   const detach = first('checkout', '--detach');
   assert.deepEqual(operandsAfterSeparator(detach), [w.head]);
   assert.equal(detach.cwd, wc);
@@ -427,7 +433,8 @@ test('run from a subdirectory of the checkout, the verb clones the checkout root
   assert.equal(await S.runSandboxVerb([], verbDeps), 0);
   assert.deepEqual(lines(), [PASSED, NO_EARLIER]);
   const clone = seen.find((a) => a[0] === 'clone');
-  assert.equal(clone[clone.indexOf('--end-of-options') + 1], fs.realpathSync(w.dir));
+  // git prints the root with forward slashes on win32 (D:/a/...); path.resolve is the identity on POSIX
+  assert.equal(path.resolve(clone[clone.indexOf('--end-of-options') + 1]), fs.realpathSync(w.dir));
 });
 
 test('a folder in no git repository exits 2 as a setup fault and makes no temp tree', async () => {
@@ -545,8 +552,9 @@ test('the edge scrubber prints the clone root as <clone> and home as ~ (given an
   assert.equal(scrub(`${cloneLink}/w and ${clone}/w`), '<clone>/w and <clone>/w');
   assert.equal(scrub(`${homeLink}/a, ${home}/b.`), '~/a, ~/b.');
   assert.equal(scrub(`at ${checkout}/x and ${home}x`), `at <checkout>/x and ${home}x`);
+});
 
-  // through a run: a detail naming the working copy prints it under <clone>
+test('through a run, a detail naming the working copy prints it under <clone> and home as ~', MACOS_PRINTED_PATHS, async () => {
   const named = runner({ act: (opts) => ({ outcome: 'failed', reason: 'launch-error', detail: `cannot start in ${opts.workingCopy} with ${deps.env.HOME}/cache` }) });
   const { deps, calls, lines } = world({ runTestCommand: named });
   assert.equal(await check(deps), 2);
@@ -862,7 +870,7 @@ test('a rerun that times out (interrupted silence) is could not be run again', a
   }
 });
 
-test('a rerun that throws shows the first line of its error, collapsed and scrubbed, in the refusal column', async () => {
+test('a rerun that throws shows the first line of its error, collapsed and scrubbed, in the refusal column', MACOS_PRINTED_PATHS, async () => {
   const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
   const rerun = recorder((opts) => { throw new Error(`cannot   start in ${opts.workingCopy}\n    at worker.js:1:1`); });
   const { deps, calls, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
@@ -909,7 +917,7 @@ test('an interrupted Test step prints no guard-miss line after the interrupted o
   assert.deepEqual(lines(), ['engine sandbox: the run was interrupted: pause']);
 });
 
-test('a listed name naming the clone path prints <clone>', async () => {
+test('a listed name naming the clone path prints <clone>', MACOS_PRINTED_PATHS, async () => {
   const named = runner({ act: (opts) => ({ outcome: 'failed', code: 1, output: specOut([{ file: 'tests/x.test.js', name: `reads ${opts.workingCopy}/fixture.json`, line: 'boom' }]) }) });
   const { deps, calls, lines } = world({ runTestCommand: named, runPlainTestCommand: passedRerun() });
   assert.equal(await check(deps), 1);

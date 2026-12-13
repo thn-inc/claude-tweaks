@@ -44,6 +44,7 @@ const path = require('node:path');
 const { run: execRun, childEnv } = require('./lib/engine-exec/exec');
 const accountPick = require('./lib/engine/account-pick');
 const lock = require('./lib/engine/lock');
+const baseState = require('./lib/engine/base-state');
 const files = require('./lib/engine/files');
 const { collapse, faultText } = files;
 const paths = require('./lib/engine/paths');
@@ -66,7 +67,7 @@ const periodModule = require('./lib/engine/period');
 const answerRead = require('./lib/engine/answer-read');
 const word = require('./lib/engine/word');
 const sandboxCheck = require('./lib/engine/sandbox-check');
-const { GRAPHQL_INT_MAX } = require('./lib/issues/cross-repo-refs');
+const { GRAPHQL_INT_MAX, parseCrossRepoRef } = require('./lib/issues/cross-repo-refs');
 const { gateOriginRepo } = require('./lib/repo-resolve');
 
 const HUB = 'github.com';
@@ -169,6 +170,9 @@ async function once(args, deps) {
   if (!gate.spec) { out(gate.refusal ? `engine once: ${collapse(gate.refusal, 400)}` : 'engine once: the origin remote is not a GitHub repository'); return 2; }
   const slug = `${gate.spec.owner}/${gate.spec.repo}`;
   const host = gate.spec.host;
+  // a failing base (#7000): no visit starts there, so a named item is neither claimed nor handed over
+  const failing = numbers.length ? baseState.failingOf(dir, slug) : null;
+  if (failing) { out(`engine once: the base of ${collapse(slug, 100)} fails on this machine (main at ${String(failing.base).slice(0, 7)}); the engine starts no visit there until a base passes · see engine status`); return 0; }
 
   const bootNow = typeof deps.bootId === 'function' ? deps.bootId() : deps.bootId;
   const boot = bootNow === undefined ? null : bootNow;
@@ -570,7 +574,14 @@ const resumeVerb = pauseVerbOf(pause.resumeCommand);
 async function statusVerb(args, deps) {
   const out = (line) => deps.stdout(`${line}\n`);
   const notTaken = args.length === 1 && args[0] === '--not-taken';
-  if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }
+  let order = null; // --order N (this repository) | --order owner/name#N
+  if (args[0] === '--order' && args.length <= 2 && !args.includes('--not-taken')) {
+    const ref = args.length === 2 ? parseCrossRepoRef(args[1]) : null;
+    const bare = args.length === 2 ? /^#?([1-9]\d*)$/.exec(args[1]) : null;
+    if (bare && Number(bare[1]) <= GRAPHQL_INT_MAX) order = { number: Number(bare[1]), slug: null };
+    else if (ref && ref.number >= 1 && ref.number <= GRAPHQL_INT_MAX) order = { number: ref.number, slug: ref.repository };
+    else { out(statusModule.USAGE_ORDER); return 2; }
+  } else if (args.length && !notTaken) { out(statusModule.USAGE_STATUS); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { out(collapse(err.message, 300)); return 2; }
   const github = claim.routeGithub({ host: HUB, make: (slug) => deps.createGithub({ host: HUB, slug, dir }) });
@@ -584,6 +595,13 @@ async function statusVerb(args, deps) {
       }
       throw err;
     }
+  }
+  if (order !== null) {
+    const listed = paths.readRepositories(dir);
+    if (order.slug === null && listed.length !== 1) { out(`engine status --order: the engine's list holds ${listed.length} repositories; name one as --order owner/name#N`); return 2; }
+    const r = statusModule.orderLines({ dir, github, now: deps.now, machine: deps.machine || os.hostname(), proc: shapes.loadProcess(), slug: order.slug || listed[0], number: order.number, longForm: order.slug !== null });
+    for (const line of r.lines) out(line);
+    return r.code;
   }
   const idLines = statusModule.identityLines({
     dir, now: deps.now, repos: paths.readRepositories(dir), host: HUB, source, login: () => github.login(),
@@ -653,7 +671,7 @@ async function checkVerb(args, deps) {
   });
   const block = checkModule.blockLines(head, entries);
   for (const line of block.lines) out(line);
-  const result = checkModule.checkRepository({ github, slug, dir });
+  const result = checkModule.checkRepository({ github, slug, dir, machine: deps.machine || os.hostname(), machineId: lock.readMachineId(dir), now: deps.now });
   for (const line of result.lines) out(line);
   return Math.max(block.code, result.code);
 }
