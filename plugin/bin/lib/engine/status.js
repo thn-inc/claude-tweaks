@@ -502,7 +502,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       }
     }
     lines.push('', `not with the engine · ${b.repo}`, ...doorCountLines(b.items), ...givenBackLines(b.items), pullWait.summaryLine({ items: b.items, last, now }), ...(b.more ? [MORE_LINE] : []));
-    lines.push('', ...pullWait.blockLines({ repo: b.repo, items: b.items, last, engineRelease: version(), now }));
+    lines.push('', ...pullWait.blockLines({ repo: b.repo, items: b.items, last, engineRelease: version(), now }), ...(b.more ? [MORE_LINE] : []));
   }
   return { lines, code };
 }
