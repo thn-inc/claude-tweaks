@@ -6,7 +6,7 @@
 //
 // Offenders, over every lib/engine/*.js with comments stripped (the shared stripper):
 //   - an .includes( call whose arguments name AUTO_BUILD, AUTO_MERGE, LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, 'auto:build',
-//     'auto:merge' (and, #6816, SET_ASIDE, 'set-aside' and 'priority:high|medium|low'), in a file but admin-labels.js and facts.js
+//     'auto:merge' (and, #6816, SET_ASIDE, 'set-aside' and 'priority:high|medium|low'; and, #7019, EDIT_LEFT and 'edit-left'), in a file but admin-labels.js and facts.js
 //   - a .guarded member read in a file but facts.js, and in check.js but on the one line that lists the card's globs
 //     against merge-sensitive-paths
 //   - a hasLabel( call whose arguments name one of those tokens, in the same files (admit.js's hasLabel wraps .includes( over
@@ -28,7 +28,7 @@ const GUARDED_ALLOWED = ['facts.js', 'check.js'];
 const CHECK_GUARDED_LINE = /listOf\(card\.guarded\)/;
 const FILES_FLOOR = 40;
 
-const GRANT_TOKEN = /\b(?:LABELS\s*\.\s*)?(?:AUTO_(?:BUILD|MERGE)|SET_ASIDE)\b|(['"`])auto:(?:build|merge)\1|(['"`])set-aside\2|(['"`])priority:(?:high|medium|low)\3/;
+const GRANT_TOKEN = /\b(?:LABELS\s*\.\s*)?(?:AUTO_(?:BUILD|MERGE)|SET_ASIDE|EDIT_LEFT)\b|(['"`])auto:(?:build|merge)\1|(['"`])set-aside\2|(['"`])priority:(?:high|medium|low)\3|(['"`])edit-left\4/;
 const lineOf = (text, offset) => text.slice(0, offset).split('\n').length;
 
 // The text between the parens opened at text[open], balanced; keep-mode text and blank-mode text have the same offsets.
@@ -108,6 +108,12 @@ test('the scan goes red for a planted grant read and a planted .guarded read (go
   }
   assert.equal(offendersOf('x.js', "hasLabel(issue, 'priority:high')").length, 1);
   assert.deepEqual(offendersOf('admin-labels.js', 'labels.includes(LABELS.SET_ASIDE)'), []);
+  // the engine's own edit-left counts as its last change (#7019): a presence read of it is an offender too
+  for (const arg of ['LABELS.EDIT_LEFT', 'EDIT_LEFT', "'edit-left'", '"edit-left"', '`edit-left`']) {
+    assert.equal(offendersOf('x.js', `const a = labels.includes(${arg});`).length, 1, arg);
+  }
+  assert.equal(offendersOf('status.js', "hasLabel(issue, 'edit-left')").length, 1);
+  assert.deepEqual(offendersOf('admin-labels.js', 'labels.includes(LABELS.EDIT_LEFT)'), []);
   // a call split across lines, and a nested call inside the argument
   assert.equal(offendersOf('x.js', 'labels\n  .includes(\n    LABELS.AUTO_BUILD,\n  );').length, 1);
   assert.equal(offendersOf('x.js', 'a.includes(names(labels, LABELS.AUTO_MERGE));').length, 1);

@@ -911,3 +911,9 @@ test('#6956 AC13.1 AC15.3: a drafted run-again sent back on a no-ci-run hold is 
   assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.station, e.draftUse, e.answer]), [['run-again', 'merge', 'as-written', id]]);
   assert.deepStrictEqual([w.cp().held, w.cp().pr, w.cp().draftSent], [null, null, true]);
 });
+
+test('AC7.1 AC3.1: REPLY.editsLeft says how many edits are left for the maintainer and that the issue stays open', () => {
+  assert.strictEqual(answers.REPLY.editsLeft(1), 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.');
+  assert.strictEqual(answers.REPLY.editsLeft(2), 'Carried out: /answer accept. 2 edits are left for you; this issue stays open until you close it.');
+  assert.ok(answers.REPLY.editsLeft(3).startsWith(`${answers.REPLY.carried('accept')} `));
+});
