@@ -1417,16 +1417,14 @@ test('AC1.1 #4294: an expansion the prefix cannot see open, or a misread ANSI-C 
   assert.deepStrictEqual(fileWriteTargets('echo ${M:-`d}`\\ >x}', '/r'), [{ action: 'write', file: path.resolve('/r', 'x}') }]);
 });
 
-// A chained glued redirect resolves one joined name, as the plain word does at base (`echo foo>x>y` gives
-// `x>y`): bash 3.2, bash 5 and zsh write both files, so a later protected target is missed. `echo $M\ >ok>/main/leak`
-// writes `ok` in the cwd and `/main/leak`, and the scanner names the one cwd file `ok>/main/leak`. This is a
-// fail-open gap, tracked in #4328, that the escaped-blank rule inherits and does not widen.
-test('AC1.1 #4294: a chained glued redirect resolves one joined name, a tracked gap (#4328)', () => {
-  for (const [command, name] of [
-    ['echo $M\\ >x>y', 'x>y'], ['echo foo>x>y', 'x>y'],
-    ['echo $M\\ >ok>/main/leak', 'ok>/main/leak'], ['echo foo>ok>/main/leak', 'ok>/main/leak'],
+// A chained glued redirect resolves every target since #4211: bash 3.2, bash 5 and zsh write both files, so
+// `echo $M\ >ok>/main/leak` names `ok` in the cwd and `/main/leak`. (Was a tracked gap, #4328, pinned as one joined name.)
+test('AC1.1 #4294: a chained glued redirect resolves every target (#4211)', () => {
+  for (const [command, names] of [
+    ['echo $M\\ >x>y', ['x', 'y']], ['echo foo>x>y', ['x', 'y']],
+    ['echo $M\\ >ok>/main/leak', ['ok', '/main/leak']], ['echo foo>ok>/main/leak', ['ok', '/main/leak']],
   ]) {
-    assert.deepStrictEqual(fileWriteTargets(command, '/r'), [{ action: 'write', file: path.resolve('/r', name) }], command);
+    assert.deepStrictEqual(fileWriteTargets(command, '/r'), names.map((n) => ({ action: 'write', file: path.resolve('/r', n) })), command);
   }
 });
 
