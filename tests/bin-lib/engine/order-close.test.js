@@ -245,6 +245,20 @@ test('AC5.2: the marker in a comment by another login does not count: the engine
   assert.equal(w.issues[7000].state, 'CLOSED');
 });
 
+test('an engine comment without the marker line is not the marker: the engine posts its marker comment, then closes', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [markerComment(ENGINE, 'Bot', 'Every part is in review.')] });
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });
+  assert.deepEqual(w.writes.map((x) => x.call), ['comment on an issue', 'close an issue']);
+  assert.deepEqual(onParent(w).filter((c) => c.user.login === ENGINE).map((c) => c.body), ['Every part is in review.', `${FRAME}\n${MARKER}`]);
+});
+
+test('a marker comment with no login is never put to the matcher, even one that would take a missing login as the engine', (t) => {
+  const w = fakeWorld({ issues: fiveMerged(), comments: [{ ...markerComment(ENGINE, 'Bot'), user: null }] });
+  w.github.engineMatcher = () => (actor) => actor === null || claim.isEngineLogin(ENGINE, actor, 'fixed');
+  assert.deepEqual(look(w, tmpDir(t)), { outcome: 'closed' });
+  assert.deepEqual(w.writes.map((x) => x.call), ['comment on an issue', 'close an issue']);
+});
+
 test('AC6.1: a close that failed after the comment is completed at the next look with no second comment', (t) => {
   const w = fakeWorld({ issues: fiveMerged() }); const dir = tmpDir(t);
   w.down['close an issue'] = true;
