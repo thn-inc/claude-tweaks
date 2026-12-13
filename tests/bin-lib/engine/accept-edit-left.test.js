@@ -7,8 +7,11 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const accept = require(path.join(LIB, 'engine', 'accept'));
-const { cardText } = require('./engine-world');
-const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp } = require('./accept-fixture');
+const claim = require(path.join(LIB, 'engine', 'claim'));
+const fs = require('node:fs');
+const { readText } = require('../../helpers/read-skill');
+const { cardText, SLUG, MACHINE, MACHINE_ID } = require('./engine-world');
+const { toAccept, toAcceptWithEdit, needsCard, EDIT_WORDS, run, questions, helds, writeCp, answer, replies, decideds, isReopen, killedAfter, isReplyPost, ACCEPTED_END, runOn, sentBacks, isClaimWrite } = require('./accept-fixture');
 
 const EXPLAIN = '  No done-when line depends on it. After accept this issue stays open, labelled `edit-left`, until you close it.';
 
@@ -107,4 +110,230 @@ test('a resume that finds its question posted records the edits that question sh
   await run(w);
   assert.strictEqual(questions(w).length, 1, 'the posted question is found, not posted again');
   assert.deepStrictEqual(w.cp().askedEdits, [EDIT_WORDS]);
+});
+
+const ONE = 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.';
+const MARK = '<!-- engine-reply widgets#7 q1-accept-edit-left -->';
+const isEditLeftPost = (x) => x.method === 'POST' && /\/issues\/7\/labels$/.test(x.path) && x.fields['labels[]'] === 'edit-left';
+const claimState = (w) => claim.readClaim({ github: w.github, slug: SLUG, number: 7, host: MACHINE, machine: MACHINE_ID, now: () => new Date(w.now) }).state;
+// The world's GitHub with only the edit-left label refused: a 403, as GitHub answers a token without the permission.
+const refuseEditLeft = (w) => ({ ...w.github, api: (args, call) => (args.includes('labels[]=edit-left') ? { stdout: '', failure: 'http', status: 403, error: 'HTTP 403' } : w.github.api(args, call)) });
+// A kill right after the checkpoint write that records `step`: the write lands, then the run dies.
+function killAfterStep(t, step) {
+  const real = checkpoint.writeCheckpoint;
+  const state = { kills: 0 };
+  const m = t.mock.method(checkpoint, 'writeCheckpoint', (item, value, now) => {
+    const out = real(item, value, now);
+    if (state.kills === 0 && value && value.editLeft && value.editLeft.step === step) { state.kills += 1; throw new Error('killed here'); }
+    return out;
+  });
+  state.restore = () => m.mock.restore();
+  return state;
+}
+async function askedWithEdit(t) {
+  const got = await toAcceptWithEdit(t);
+  await run(got.w);
+  answer(got.w, '/answer accept');
+  return got;
+}
+
+test('AC7.1 AC6.1: after /answer accept the engine posts its one reply; the issue is open, keeps ready, carries edit-left, and no live claim stands on it', async (t) => {
+  const { w } = await askedWithEdit(t);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(replies(w).map((c) => c.body), [`${ONE}\n${MARK}`]);
+  assert.ok(!w.comments.some((c) => c.body.startsWith('Accepted. #7 is done.')), 'no "done" reply beside it');
+  const issue = w.issues.get(7);
+  assert.strictEqual(issue.state, 'OPEN');
+  assert.ok(issue.labels.includes('edit-left') && issue.labels.includes('ready'), issue.labels.join(', '));
+  assert.strictEqual(claimState(w), 'absent');
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  assert.strictEqual(w.cp().verdict, 'accept');
+  const d = decideds(w).filter((e) => e.decision === 'accept');
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].editsLeft, 1);
+  assert.ok(!JSON.stringify(d[0]).includes(EDIT_WORDS), 'the words are not on the event');
+  await run(w); // a pass in the window posts and writes nothing more
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(w.writes.filter(isEditLeftPost).length, 1);
+});
+
+test('AC3.1: an accept whose recorded edits are two replies that 2 edits are left', async (t) => {
+  const { w } = await askedWithEdit(t);
+  writeCp(w, { askedEdits: ['add the label docs to #12', 'close #13 as done'] });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Carried out: /answer accept. 2 edits are left for you; this issue stays open until you close it.']);
+  assert.deepStrictEqual(w.cp().editLeft.edits, ['add the label docs to #12', 'close #13 as done']);
+});
+
+test('Planning Decision 4: the accept carries out the edits the question showed, not the card as it is at the accept', async (t) => {
+  const { w } = await askedWithEdit(t);
+  fs.writeFileSync(path.join(w.itemDir, 'handoff-card.txt'), needsCard('close #99 as done'));
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual(w.cp().editLeft.edits, [EDIT_WORDS]);
+});
+
+test('Planning Decision 4: a failed read of the edits at ask time carries out no edit-left step: the issue stays closed and the reply is today\'s', async (t) => {
+  const { w } = await toAcceptWithEdit(t);
+  const m = t.mock.method(checkpoint, 'readAdmit', () => { throw new Error('unreadable'); });
+  await run(w);
+  m.mock.restore();
+  assert.deepStrictEqual(w.cp().askedEdits, []);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.deepStrictEqual([w.writes.filter(isEditLeftPost).length, w.writes.filter(isReopen).length], [0, 0]);
+  assert.deepStrictEqual(replies(w).map((c) => c.body.split('\n')[0]), ['Accepted. #7 is done.']);
+  assert.ok(!w.cp().editLeft);
+  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 0);
+});
+
+test('Planning Decision 3: a plain accept\'s decided event carries editsLeft 0', async (t) => {
+  const { w } = await toAccept(t);
+  await run(w);
+  assert.deepStrictEqual(w.cp().askedEdits, []);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(decideds(w).find((e) => e.decision === 'accept').editsLeft, 0);
+  assert.ok(!w.cp().editLeft);
+});
+
+test('AC4.3: a failed label add leaves the issue closed, records no step and replies nothing; the next pass labels, reopens, releases and replies once', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await assert.rejects(run(w, { ctx: { github: refuseEditLeft(w) } }), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask' && /edit-left could not be put on/.test(err.message));
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.ok(!w.issues.get(7).labels.includes('edit-left'));
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: null });
+  assert.deepStrictEqual([replies(w).length, w.writes.filter(isReopen).length], [0, 0]);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.issues.get(7).state, w.cp().editLeft.step, replies(w).length], ['OPEN', 'replied', 1]);
+  assert.strictEqual(decideds(w).filter((e) => e.decision === 'accept').length, 1, 'the accept is carried out once');
+});
+
+test('AC4.1: a kill after the label step: the rerun reopens the issue, releases the claim and replies once', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const kill = killAfterStep(t, 'labelled');
+  await run(w).catch(() => null);
+  kill.restore();
+  assert.strictEqual(kill.kills, 1, 'the kill happened');
+  assert.deepStrictEqual([w.cp().editLeft.step, w.issues.get(7).state], ['labelled', 'CLOSED']);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.writes.filter(isEditLeftPost).length, w.writes.filter(isReopen).length, replies(w).length], [1, 1, 1]);
+  assert.deepStrictEqual([w.cp().editLeft.step, w.issues.get(7).state, claimState(w)], ['replied', 'OPEN', 'absent']);
+});
+
+test('AC4.2: a kill after the reopen step: the rerun releases and replies once', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const kill = killAfterStep(t, 'reopened');
+  await run(w).catch(() => null);
+  kill.restore();
+  assert.strictEqual(kill.kills, 1, 'the kill happened');
+  assert.deepStrictEqual([w.cp().editLeft.step, w.issues.get(7).state, replies(w).length], ['reopened', 'OPEN', 0]);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.writes.filter(isReopen).length, replies(w).length, claimState(w), w.cp().editLeft.step], [1, 1, 'absent', 'replied']);
+});
+
+test('a kill right after the label write, before its record: the rerun puts it on again harmlessly and reopens and replies once', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const k = killedAfter(w, isEditLeftPost);
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1, 'the kill happened');
+  assert.strictEqual(w.cp().editLeft.step, null);
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.writes.filter(isReopen).length, replies(w).length], [1, 1]);
+});
+
+test('a kill after the reply was posted and before its record: the rerun finds it by its marker and posts no second one', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const k = killedAfter(w, isReplyPost(ONE));
+  await run(w, { ctx: { github: k.github } }).catch(() => null);
+  assert.strictEqual(k.state.kills, 1, 'the kill happened');
+  assert.strictEqual(w.cp().editLeft.step, 'released');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([replies(w).length, w.cp().editLeft.step], [1, 'replied']);
+});
+
+test('a claim another run wrote on the reopened issue stops the release step: a fault at accept · ask, nothing replied, the step kept at reopened', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const kill = killAfterStep(t, 'reopened');
+  await run(w).catch(() => null);
+  kill.restore();
+  const other = claim.claimIssue({ github: w.github, slug: SLUG, number: 7, runId: '2026-12-13T090000-session-7', now: () => new Date(w.now), host: 'other-host', machine: 'other-machine' });
+  assert.ok(other.ok, JSON.stringify(other));
+  await assert.rejects(run(w), (err) => err.where && err.where.station === 'accept' && err.where.step === 'ask' && /claim could not be released/.test(err.message));
+  assert.deepStrictEqual([w.cp().editLeft.step, replies(w).length], ['reopened', 0]);
+});
+
+test('Planning Decision 6: an issue the maintainer closed by hand after the label step is not opened again; the release and the reply still run', async (t) => {
+  const { w } = await askedWithEdit(t);
+  const kill = killAfterStep(t, 'labelled');
+  await run(w).catch(() => null);
+  kill.restore();
+  assert.strictEqual(kill.kills, 1, 'the kill happened');
+  // the merge's close, then the maintainer reopened it and closed it again by hand: the latest closed event is his, with no commit
+  w.events_.push({ id: ++w.eventIds, event: 'reopened', actor: { login: 'boss', type: 'User' }, created_at: new Date(w.now).toISOString(), number: 7 });
+  w.events_.push({ id: ++w.eventIds, event: 'closed', actor: { login: 'boss', type: 'User' }, created_at: new Date(w.now).toISOString(), number: 7 });
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.strictEqual(w.writes.filter(isReopen).length, 0, 'no reopen');
+  assert.strictEqual(w.issues.get(7).state, 'CLOSED');
+  assert.deepStrictEqual(replies(w).map((c) => c.body), [`${ONE}\n${MARK}`], 'the reply text is unchanged');
+  assert.deepStrictEqual([claimState(w), w.cp().editLeft.step], ['absent', 'replied']);
+});
+
+test('Planning Decision 6: a pull request merged by hand closed the issue under the person\'s login with the merge commit: the issue is opened again', async (t) => {
+  const got = await toAcceptWithEdit(t);
+  const { w } = got;
+  const merge = w.events_.filter((e) => e.event === 'closed' && e.number === 7).pop();
+  merge.actor = { login: 'boss', type: 'User' };
+  await run(w);
+  answer(w, '/answer accept');
+  assert.deepStrictEqual(await run(w), ACCEPTED_END);
+  assert.deepStrictEqual([w.writes.filter(isReopen).length, w.issues.get(7).state], [1, 'OPEN']);
+});
+
+test('Planning Decision 2: a window change after an edit-left accept takes edit-left off and clears editLeft once its claim and reopen stand', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  answer(w, '/answer change handle the empty list too');
+  assert.strictEqual((await runOn(w)).end, 'at-build');
+  const claimAt = w.writes.findIndex(isClaimWrite);
+  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
+  assert.ok(claimAt >= 0 && offAt >= 0, `claim ${claimAt}, label off ${offAt}`);
+  assert.ok(!w.issues.get(7).labels.includes('edit-left'));
+  assert.deepStrictEqual([w.cp().editLeft ?? null, w.cp().askedEdits ?? null], [null, null]);
+  assert.strictEqual(sentBacks(w).length, 1);
+});
+
+test('Planning Decision 2: a refused window change (no auto:build grant) leaves edit-left and editLeft as they were', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  w.issues.get(7).labels = w.issues.get(7).labels.filter((l) => l !== 'auto:build');
+  answer(w, '/answer change handle the empty list too');
+  await runOn(w);
+  assert.ok(w.issues.get(7).labels.includes('edit-left'));
+  assert.deepStrictEqual(w.cp().editLeft, { edits: [EDIT_WORDS], step: 'replied' });
+  assert.ok(!w.labels.some((l) => l.method === 'DELETE' && l.label === 'edit-left'));
+});
+
+test('Planning Decision 2: a window take-out after an edit-left accept takes ready off before edit-left, clears editLeft, then cuts the revert', async (t) => {
+  const { w } = await askedWithEdit(t);
+  await run(w);
+  answer(w, '/answer take-out it broke the empty list');
+  await run(w).catch(() => null); // the revert's own steps may wait on CI here; this test reads only what came before them
+  const readyAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'ready');
+  const offAt = w.labels.findIndex((l) => l.method === 'DELETE' && l.label === 'edit-left');
+  assert.ok(readyAt >= 0 && offAt > readyAt, `ready off (${readyAt}) before edit-left off (${offAt})`);
+  const labels = w.issues.get(7).labels;
+  assert.ok(!labels.includes('edit-left') && !labels.includes('ready'), labels.join(', '));
+  assert.strictEqual(w.cp().editLeft ?? null, null);
+  assert.ok(w.cp().takeOut, 'the take-out is cut');
+});
+
+test('AC6.1 AC6.2: merge.js still opens its pull request with Closes #{n}.; the reopen in accept.js names "Parts of an order" beside it', () => {
+  assert.ok(readText(path.join(LIB, 'engine', 'merge.js')).includes('Closes #${s.number}.\\n\\nOpened by the engine at Merge'), 'the closing line is kept');
+  const src = readText(path.join(LIB, 'engine', 'accept.js')).split('\n');
+  const start = src.findIndex((l) => /^(async )?function editLeftSteps\(/.test(l));
+  assert.ok(start > 0, 'editLeftSteps is defined');
+  const at = src.findIndex((l, i) => i > start && l.includes('pulls.reopenIssue('));
+  assert.ok(at > start, 'editLeftSteps reopens the issue');
+  assert.ok(src.slice(Math.max(start, at - 4), at).some((l) => l.trim().startsWith('//') && l.includes('Parts of an order')), src.slice(at - 4, at + 1).join('\n'));
 });

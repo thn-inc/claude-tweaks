@@ -15,6 +15,8 @@
 //                                  `accept:pending` taken off by hand is put back once. No clock, nothing accepts by silence.
 //   a verdict         -> finish    a kill after a changes-requested move: the folder removed, no second event or reply; an accept
 //                                  keeps its checkpoint for the window (afterAccept) and removes only the working copy (#6810)
+//   an accept, edit   -> edit-left an accept that left an edit for the maintainer (#7019) first finishes its `editLeft` steps,
+//                                  one recorded per write: `edit-left` on, the issue opened again, the claim released, the reply
 //   an accept, open   -> window    before `afterAccept.until`: an admin's `/answer change` (once after the merge) or
 //                                  `/answer take-out` is carried out as at the question; any other /answer gets one reply
 //   an accept, closed -> closing   at or after `until`: answers created before it are read as the window reads them, every
@@ -49,7 +51,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { AGAIN_OFFERS, USAGE_WIDTH, WAITING, markerLine, sha7, sayColumns, againText, askAgain, closeRevert, cutRevert, takeOutStep, redRevertMerged } = require('./take-out');
 
 const { ASK } = shapes.STEPS;
-const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD } = LABELS;
+const { ACCEPT_PENDING, ACCEPT_APPROVED, ACCEPT_CHANGES_REQUESTED, AUTO_BUILD, READY, EDIT_LEFT } = LABELS;
 const ACCEPT_OFFERS = Object.freeze(['accept', 'change', 'take-out']);
 // After one change a further change is a new item (#6810): the question no longer offers it.
 const CHANGED_ONCE_LINE = 'Changed once after its merge. A further change is a new item.';
@@ -386,6 +388,13 @@ function standInComment(s, facts, n, markText) {
 // accept is carried out, with the stand-in's own event. A pass on a decision already recorded never decides again.
 function answerForMaintainer(s, cp, standIn) {
   const n = (cp.asked || 0) + 1;
+  // the stand-in asks no question, so it records the edits it carries out itself, before its comment (#7019): a kill after the
+  // put finds the record on the next pass and keeps it. A read that throws here (gather's own read worked) records none.
+  let askedEdits = cp.askedEdits;
+  if (!Array.isArray(askedEdits)) {
+    try { askedEdits = editsLeftOf(s); } catch { askedEdits = []; }
+    put(s, { askedEdits });
+  }
   const marker = standInModule.markerLine(s.slug.split('/')[1], s.number, n);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -402,7 +411,7 @@ function answerForMaintainer(s, cp, standIn) {
     id = posted.id;
   }
   // `newest: id`: the window the acceptance opens reads only the comments after the stand-in's own
-  return carryVerdict(s, cp, {
+  return carryVerdict(s, { ...cp, askedEdits }, {
     verdict: 'accept', byLabel: false, replied: () => {}, newest: id,
     patch: { asked: n, standIn: { ...standIn, comment: id } },
     event: standInModule.standInEvent(ASK, { rule: standIn.rule, count: standIn.count, comment: id, text }),
@@ -517,7 +526,12 @@ function finish(s, verdict) {
 // window pass reads nothing from before the acceptance. `newest` is the newest comment id of the read.
 // `patch` is a caller's own checkpoint keys, laid under the move's (it never overrides them); `event` replaces the usual decided
 // event as the base the window's `openUntil`/`openTo` are added to (the stand-in's, which has no question to read an answer from).
+// An accept carries out the edits the question showed (`askedEdits`, #7019), never a fresh read, so nothing new can fail here; an
+// item asked by an older engine has none. With an edit left, `replied(true)` is quiet (no "done" reply: the edit-left reply is
+// the steps' own), the move records `editLeft` with no step, and after it the four steps run (editLeftSteps). Every accept's
+// event carries `editsLeft`, 0 included.
 function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pick = {}, patch = {}, event = null }) {
+  const edits = verdict === 'accept' && Array.isArray(cp.askedEdits) ? cp.askedEdits : [];
   // either verdict leaves no pull request of its own open: the folder holds its only record
   closeRevert(s, cp);
   if (verdict === 'accept') {
@@ -528,16 +542,17 @@ function carryVerdict(s, cp, { verdict, byLabel, replied, lastAnswer, newest, pi
     const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
     if (!off.ok) throw new SetupFault(`the label ${ACCEPT_PENDING} could not be taken off: ${off.detail}`, ASK);
   }
-  replied();
+  replied(edits.length > 0);
   if (verdict === 'accept') {
     const offers = hasChangedOnce(cp) ? ['take-out'] : ['change', 'take-out'];
     const until = new Date(s.now() + OPEN_MS).toISOString();
     // `cp.question` is null when the stand-in answers (it asks no question); `past || null` stores null for 0, no answer read yet
     const past = Math.max(cp.lastAnswer || 0, cp.question && Number.isInteger(cp.question.id) ? cp.question.id : 0, lastAnswer || 0, newest || 0);
-    mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null }, { ...(event || decidedEvent(ASK, verdict, pick)), openUntil: until, openTo: offers });
+    const editLeft = edits.length > 0 ? { editLeft: { edits: [...edits], step: null } } : {};
+    mv(s, { ...patch, question: null, verdict, afterAccept: { until, offers }, takeOut: null, lastAnswer: past || null, ...editLeft }, { ...(event || decidedEvent(ASK, verdict, pick)), editsLeft: edits.length, openUntil: until, openTo: offers });
     workspace.removeCopy(s.itemDir);
     sayColumns(s, `${'accept'.padEnd(21)}${ENDED.accept}`);
-    return acceptedEnd();
+    return edits.length > 0 ? editLeftSteps(s) : acceptedEnd();
   }
   const { lastAnswer: _own, ...patchKept } = patch; // this branch's `lastAnswer` is its own: a caller's never moves it
   mv(s, { ...patchKept, question: null, verdict, ...(lastAnswer ? { lastAnswer } : {}), takeOut: null }, event || decidedEvent(ASK, verdict, pick));
@@ -588,6 +603,8 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
   if (inWindow) {
     const approved = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
     if (!approved.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be taken off: ${approved.detail}`, ASK);
+    // the claim and the reopen stand, so the issue is the engine's while its edit-left goes (#7019)
+    if (cp.editLeft) dropEditLeft(s);
   }
   closeRevert(s, cp);
   if (await stopped(s.signal)) return interruptedEnd(s);
@@ -605,12 +622,63 @@ async function carryChange(s, cp, { id, self, note, tripBack, materialOf, replie
       lastAnswer: id, takeOut: null, pickup: pick, changedAfterMerge: (cp.changedAfterMerge || 0) + 1,
       // the stand-in's decision was for the item as merged; a rebuilt item reads its mark again (#6813)
       standIn: null,
+      // the rebuilt item's question records its own edits (#7019)
+      askedEdits: null,
       // in the window `question` is null: a stand-in is the marker drive reads to write the lost `decided` after a kill (answers.finishDecided)
-      ...(inWindow ? { verdict: null, afterAccept: null, question: { id: self, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } } } : {}),
+      ...(inWindow ? { verdict: null, afterAccept: null, editLeft: null, question: { id: self, kind: 'accept', offers, where: { station: ASK.station, step: ASK.step } } } : {}),
     },
   });
   mv(s, { question: null, pickup: null }, decidedEvent(ASK, 'change', { ...pick, ...behindOf(s) }));
   return out;
+}
+
+// ---- the edit left for the maintainer, after the accept (#7019) ----
+
+// The engine's own `edit-left` off and `editLeft` cleared: a window change or take-out after an edit-left accept. A 404 is off.
+function dropEditLeft(s) {
+  const off = pulls.removeLabel(s.github, s.slug, s.number, EDIT_LEFT);
+  if (!off.ok) throw new SetupFault(`the label ${EDIT_LEFT} could not be taken off: ${off.detail}`, ASK);
+  put(s, { editLeft: null });
+}
+
+// After an accept that left an edit, from the step after the one recorded: `edit-left` on, the issue opened again, the claim
+// released, the reply. Each step is recorded before the next starts, so a restart goes on from the step it reached; a failed
+// write is a fault of the setup at `accept · ask` before its record, and nothing after it runs.
+async function editLeftSteps(s) {
+  if (await stopped(s.signal)) return interruptedEnd(s);
+  let cp = checkpoint.readCheckpoint(s.itemDir);
+  const done = (step) => cp.editLeft.step !== null && checkpoint.EDIT_LEFT_STEPS.indexOf(cp.editLeft.step) >= checkpoint.EDIT_LEFT_STEPS.indexOf(step);
+  const record = (step) => { put(s, { editLeft: { ...cp.editLeft, step } }); cp = checkpoint.readCheckpoint(s.itemDir); };
+  if (!done('labelled')) {
+    const on = pulls.addLabel(s.github, s.slug, s.number, EDIT_LEFT);
+    if (!on.ok) throw new SetupFault(`the label ${EDIT_LEFT} could not be put on: ${on.detail}`, ASK);
+    record('labelled');
+  }
+  if (!done('reopened')) {
+    // opened again only when the merge closed it: the latest closed event is the engine's own, or carries the merge commit (a hand
+    // merge); an issue the maintainer closed by hand between passes stays closed, and the release and the reply still run
+    const isMine = pulls.engineMatcher(s.github, s.slug);
+    const last = pulls.lastClosed(pulls.issueEvents(s.github, s.slug, s.number));
+    const byMerge = last !== null && ((last.actor !== null && isMine(last.actor.login)) || (Boolean(cp.mergeCommit) && last.commitId === cp.mergeCommit));
+    // The engine's pull request closed the issue at its merge (merge.js, "Closes #N."). That line stays: "Parts of an order" reads
+    // "merged" from a pull request GitHub lists as closing the issue, and the hub and v6 read the close; so the issue is opened again here.
+    const opened = byMerge ? pulls.reopenIssue(s.github, s.slug, s.number) : { ok: true };
+    if (!opened.ok) throw new SetupFault(`the issue could not be opened again: ${opened.detail}`, ASK);
+    if (!byMerge) s.say('the issue was closed by hand after the merge, so it is not opened again');
+    record('reopened');
+  }
+  if (!done('released')) {
+    const released = claim.releaseClaim({ github: s.github, slug: s.slug, number: s.number, runId: s.ctx.runId, reason: 'edit-left', now: s.ctx.now, host: s.machine, machine: s.machineId });
+    if (!released.ok) throw new SetupFault(`the claim could not be released: ${released.detail}`, ASK);
+    if (released.labelFailed) s.say(s.scrub(`the claim is released; ${released.labelFailed}`));
+    record('released');
+  }
+  if (!done('replied')) {
+    replier(s, pulls.comments(s.github, s.slug, s.number), engineOf(s.github, s.slug), ASK)(`q${cp.asked || 0}-accept-edit-left`, REPLY.editsLeft(cp.editLeft.edits.length));
+    record('replied');
+  }
+  sayColumns(s, `${'accept'.padEnd(21)}${counted(cp.editLeft.edits.length, 'edit')} left for you: the issue is open again, labelled ${EDIT_LEFT}`);
+  return acceptedEnd();
 }
 
 // ---- wait ----
@@ -655,11 +723,20 @@ async function carryAnswer(s, cp, { found, all, mine, reply, batch, newest, offe
     if (inWindow) {
       const off = pulls.removeLabel(s.github, s.slug, s.number, ACCEPT_APPROVED);
       if (!off.ok) throw new SetupFault(`the label ${ACCEPT_APPROVED} could not be taken off: ${off.detail}`, ASK);
+      if (cp.editLeft) {
+        // after an edit-left accept the issue is open and unclaimed already, so take-out.js's order (`ready` off while the issue
+        // is closed) cannot hold: `ready` comes off before `edit-left`, so the issue is never open with `ready` and neither a
+        // claim nor `edit-left` (the door's wait). The take-out's own steps then find both gone and the issue open.
+        const unready = pulls.removeLabel(s.github, s.slug, s.number, READY);
+        if (!unready.ok) throw new SetupFault(`the label ${READY} could not be taken off: ${unready.detail}`, ASK);
+        dropEditLeft(s);
+        return cutRevert(s, checkpoint.readCheckpoint(s.itemDir), { answer: c.id, answeredAt: pickupOf(c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
+      }
     }
     return cutRevert(s, cp, { answer: c.id, answeredAt: pickupOf(c).answeredAt, note: parsed.note, others: () => { superseded(); already(); } });
   }
-  const replied = () => {
-    reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
+  const replied = (quiet = false) => {
+    if (!quiet) reply(`c${c.id}`, parsed.word === 'accept' ? REPLY_ACCEPT.accepted(s.number) : REPLY.carried(parsed.word));
     superseded();
     already();
   };
@@ -697,7 +774,7 @@ async function waitingPass(s, cp, { tripBack, materialOf } = {}) {
   if (verdict !== null) {
     if (await stopped(s.signal)) return interruptedEnd(s);
     const [key, text] = verdict === 'accept' ? ['approved', REPLY_ACCEPT.approvedLabel(s.number)] : ['changes-requested', REPLY_ACCEPT.changesLabel];
-    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: () => reply(`q${cp.question.id === null ? 0 : cp.question.id}-${key}`, text) });
+    return carryVerdict(s, cp, { verdict, byLabel: true, newest, replied: (quiet = false) => { if (!quiet) reply(`q${cp.question.id === null ? 0 : cp.question.id}-${key}`, text); } });
   }
   if (!labels.includes(ACCEPT_PENDING)) {
     const labelled = pulls.addLabel(s.github, s.slug, s.number, ACCEPT_PENDING);
@@ -760,6 +837,8 @@ async function runAccept(s, cp, opts = {}) {
   // takeOut and question come before verdict: a window take-out, or its red revert's question, runs while an accept's
   // verdict may still be on the checkpoint, and reading the verdict first would finish the item under it
   if (cp.question) return waitingPass(s, cp, opts);
+  // an accept that left an edit finishes its steps before the window is read (#7019)
+  if (cp.verdict === 'accept' && cp.editLeft && cp.editLeft.step !== 'replied') return editLeftSteps(s);
   if (cp.verdict === 'accept' && cp.afterAccept) {
     return s.now() < Date.parse(cp.afterAccept.until) ? windowPass(s, cp, opts) : closingPass(s, cp, opts);
   }
