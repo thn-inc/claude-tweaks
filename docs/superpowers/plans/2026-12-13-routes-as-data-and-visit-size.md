@@ -27,7 +27,7 @@
   - "When a scan uses blank mode, it computes the blank-mode text once and hands that same text to both `stripperVerdict(raw, stripped)` and its matcher, so the mis-parse check judges what the matcher reads."
   - "A new suite that imports the stripper is itself a caller, and two hand-written lists must name it by test-file stem: the header comment of `tests/helpers/strip-comments.js` and `parse-signal-discipline` item 15. [...] Add the stem to both lists in the commit that adds the suite."
   - Anti-patterns: "Counting tokens in stripped text with no verdict check"; "A scan with no floor on matched sites"; "Self-tests that cover only the happy path"; "Walking `plugin/bin` with `fs.readdirSync(dir, { recursive: true })` [...] use the manual `withFileTypes` walk".
-- Governing skill for `tools/engine-replay-score/score-item.js` (`engine-replay-harness`): Task 4's edit there only changes how `build.implement` is looked up, not the order of tries, visits or trips, so its PARITY rule does not apply; no other rule of that skill applies to this plan beyond the stamp rule above.
+- Governing skill for `tools/engine-replay-score/score-item.js` (`engine-replay-harness`): Task 2's edit there (Step 3a) only changes how `build.implement` is looked up, not the order of tries, visits or trips, so its PARITY rule does not apply; no other rule of that skill applies to this plan beyond the stamp rule above.
 - Other skills naming files here (`engine-label-reads`, `single-source-constant-guard`, `driver-step-addition`) cover label reads, constants and driver steps, none of which this plan touches.
 
 ## Review Focus
@@ -120,6 +120,9 @@ Expected: FAIL (`routeSteps is not a function`, missing error strings).
 **Files:**
 - Modify: `plugin/engine/process.json`
 - Modify: `plugin/bin/lib/engine/shapes.js` (`STEPS` only)
+- Modify (before the data edit, Step 3a): `plugin/bin/lib/engine/admit.js:98-105` (`modelsFor` → `routeWorkerSteps(proc, ROUTE)`; `ROUTE` is already `'small'`), `plugin/bin/lib/engine/door.js:76-81` (`limits` → `routeWorkerSteps(proc, 'small')`; this function moved here from `admit.js` after the record was written — the record's "`admit.js` `limits()`" means it), `plugin/bin/lib/engine/conventions.js:20-27` (`conventionLimit`), `plugin/bin/lib/engine/report.js:363` (`guardFigures`: `shapes.routeWorkerSteps(proc, 'small')`), `tools/engine-replay-score/score-item.js` (lines 29 and 218: `routeWorkerSteps(proc, 'small').get('build.implement')`)
+- Test: `tests/bin-lib/engine/admit.test.js` (add AC10.1, edit no expected value); run unchanged: `run-item.test.js`, `report.test.js`, `conventions.test.js`, `door.test.js`, `tests/engine-replay-score/score-item.test.js`, `tests/engine-replay-score/cli.test.js`
+- `tools/engine-replay-score.js` — no edit: its only route-dependent read is `modelsFor` (line 160), fixed through `admit.js`.
 - Test: `tests/bin-lib/engine/process-fit.test.js` (the pinned `checkFit` step list; the "briefs are written by a later part" allowance must also cover `plan` and `task`)
 - Test: `tests/bin-lib/engine/shapes.test.js:962` (the pinned `STEPS` key list)
 
@@ -145,15 +148,17 @@ test('AC11.1: checkFit lists every worker step, all ok', () => {
 test('AC13.1 (shipped half): limits.medium holds no charsPerToken; fit.charsPerToken is 3', () => { /* both asserts */ });
 test('limits.medium values', () => assert.deepStrictEqual(loadProcess().limits.medium,
   { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 }));
+// admit.test.js — new test (AC10.1): Object.keys(modelsFor(loadProcess(), {})).sort() deep-equals ['implement', 'read']
 // shapes.test.js:962 — the pinned key list becomes:
 // ['ADMIT','CLAIM','WORKSPACE','PLAN_WRITE','PLAN_CHECK','PLAN_SPLIT','IMPLEMENT','TASK','COMMIT','AFFECTED','READ','OPEN','CI','FACTS','LAND','CLEAN_UP','ASK']
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `node --test tests/bin-lib/engine/process-fit.test.js tests/bin-lib/engine/shapes.test.js`
-Expected: FAIL after Step 1.
+Run: `node --test tests/bin-lib/engine/process-fit.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/admit.test.js`
+Expected: FAIL after Step 1 (AC10.1 passes today and must keep passing after Step 3).
 
+- [ ] **Step 3a: Convert the five small-route consumers first** (listed in Files) to `routeWorkerSteps(proc, 'small')` / `routeWorkerSteps(proc, ROUTE)`; import `routeWorkerSteps` and drop an unused `workerSteps` import. Done before the data edit so no commit of this task changes a small item's `planned.models` or `guardFigures` (plan review: otherwise `run-item.test.js` and `report.test.js` would go red in this task's commit). `score-item.js:218` is already a `.get(` read; it is converted anyway because the record names it.
 - [ ] **Step 3: Edit `process.json`** (keep its compact style):
   - `"routes": { "small": [...unchanged], "medium": ["schedule", "plan", "build", "test", "review", "merge", "accept"] }`.
   - `fit.briefs` gains `"plan": 900, "task": 900` (keep `implement`, `review`, `needs`).
@@ -162,14 +167,15 @@ Expected: FAIL after Step 1.
   - `build.implement` gains `"routes": ["small"]`. A new `build.task` between `implement` and `commit`: worker, brief `task`, `"routes": ["medium"]`, tier/tools/turns/context/tries/due copied from `implement` (`standard`, `["Read","Write","Edit","Bash"]`, 60, 120000, 2, 1200), material `{ "issue": 12000, "convention": 16000, "failing-output": 20000, "finding": 4000, "note": 2000, "limit-note": 400, "earlier-try": 2000, "plan": 16000, "task": 4000, "key-file": 60000 }` (every `implement` kind copied — `limit-note` landed with #7016 after the record was written — plus the three new kinds). No `back-to` on the new steps. Every other step stays untagged.
   - Expected `checkFit` sums (fixedLoad 10063 + brief 900 + card 1334 + materials, each rounded up): `plan.write` 51,631, `plan.split` 47,631, `build.task` 57,768 — all under 60,000.
 - [ ] **Step 4: Add the four `STEPS` entries** in `shapes.js` in route order (`PLAN_WRITE`, `PLAN_CHECK`, `PLAN_SPLIT` after `WORKSPACE`; `TASK` after `IMPLEMENT`).
-- [ ] **Step 5: Run** `node --test tests/bin-lib/engine/process-fit.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/read-phases.test.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/admit.test.js` — Expected: PASS except `admit.test.js` may fail until Task 4 if it reads `modelsFor` keys — if it does, note it; it must pass after Task 4 with no expected-value edit. `tests/bin-lib/engine/scored-stamp.test.js` is expected to FAIL from here until the controller's rescore (the committed stamp is v1 and hashes the whole file); do not touch it.
-- [ ] **Step 6: Commit** — `Add the medium route to the process data — plan station, build.task, route tags, limits.medium`.
+- [ ] **Step 5: Run** `node --test tests/bin-lib/engine/process-fit.test.js tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/read-phases.test.js tests/bin-lib/engine/release-compat.test.js tests/bin-lib/engine/admit.test.js tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/report.test.js tests/bin-lib/engine/conventions.test.js tests/bin-lib/engine/door.test.js tests/engine-replay-score/score-item.test.js tests/engine-replay-score/cli.test.js` — Expected: PASS with no expected-value edit to any existing test (AC15.1: `git diff --stat` on `admit.test.js` shows only the added test; `run-item.test.js` and `report.test.js` unchanged). `tests/bin-lib/engine/scored-stamp.test.js` is expected to FAIL from here until the controller's rescore (the committed stamp hashes the small route's data, which this task changes); do not touch it. Then `npm test`.
+- [ ] **Step 6: Commit** — `Add the medium route to the process data — plan station, build.task, route tags, limits.medium; small-route consumers read the small route`.
 
 ---
 
 ### Task 3: Size a visit (`visit-size.js`)
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Create: `plugin/bin/lib/engine/visit-size.js`
@@ -221,48 +227,31 @@ Expected: FAIL (module not found).
 
 ---
 
-### Task 4: Small-route consumers read the small route's steps; the `workerSteps(` scan
+### Task 4: The `workerSteps(` scan
 
 **Role:** integration
 **Review risk:** high
 
 **Files:**
-- Modify: `plugin/bin/lib/engine/admit.js:98-105` (`modelsFor` → `routeWorkerSteps(proc, ROUTE)`; `ROUTE` is already `'small'`)
-- Modify: `plugin/bin/lib/engine/door.js:76-81` (`limits` → `routeWorkerSteps(proc, 'small')`; this function moved here from `admit.js` after the record was written — the record's "`admit.js` `limits()`" means it)
-- Modify: `plugin/bin/lib/engine/conventions.js:20-27` (`conventionLimit`)
-- Modify: `plugin/bin/lib/engine/report.js:363` (`guardFigures`: `shapes.routeWorkerSteps(proc, 'small')`)
-- Modify: `tools/engine-replay-score/score-item.js` (lines 29 and 218: `routeWorkerSteps(proc, 'small').get('build.implement')`)
-- Test: `tests/bin-lib/engine/conventions.test.js` (run unchanged)
-- Test: `tests/bin-lib/engine/report.test.js` (run unchanged)
-- Test: `tests/engine-replay-score/score-item.test.js` (run unchanged)
-- Test: `tests/engine-replay-score/cli.test.js` (run unchanged)
-- `tools/engine-replay-score.js` — no edit: its only route-dependent read is `modelsFor` (line 160), fixed through `admit.js`.
 - Create: `tests/bin-lib/engine/route-steps-scan.test.js`
 - Modify: `tests/helpers/strip-comments.js` (header caller list: add `route-steps-scan`), `.claude/skills/parse-signal-discipline/SKILL.md` (item 15 caller list: add `route-steps-scan`)
-- Test: `tests/bin-lib/engine/admit.test.js` (add one test, edit no expected value)
 
 **Interfaces:**
-- Consumes: Task 1's `routeWorkerSteps`; Task 2's shipped data.
-- Produces: `checkWorkerStepsCalls(rel, raw) -> { offenders: [{ rel, line, text }], allowed: number, verdict }` exported only within the test file (used by the tree walk and by the go-red cases).
+- Consumes: Task 2's converted consumers (Step 3a).
+- Produces: `checkWorkerStepsCalls(rel, raw) -> { offenders: [{ rel, line, text }], allowed: number, verdict }` defined only within the test file (used by the tree walk and by the go-red cases).
 
-The scan rule: outside `plugin/bin/lib/engine/shapes.js`, every `workerSteps(` call (identifier boundary on the left, so `routeWorkerSteps(` does not match; `shapes.workerSteps(` does) in `plugin/bin/**/*.js` and `tools/**/*.js` must be immediately followed, after its balanced argument list, by `.get(` (reading one named step). Today's allowed sites after this task: `plugin/bin/lib/engine/build.js:56`, `plugin/bin/lib/engine/item-state.js:93`, `plugin/bin/lib/engine/review.js:20` — proven by `git grep -n "workerSteps(" -- plugin/bin tools` at plan time (10 hits: the 3 `.get(` sites, 2 in `shapes.js`, and the 5 this task converts: `admit.js:100`, `conventions.js:22`, `door.js:78`, `report.js:363`, `score-item.js:218`).
+The scan rule: outside `plugin/bin/lib/engine/shapes.js`, every `workerSteps(` call (identifier boundary on the left, so `routeWorkerSteps(` does not match; `shapes.workerSteps(` does) in `plugin/bin/**/*.js` and `tools/**/*.js` must be immediately followed, after its balanced argument list, by `.get(` (reading one named step). Allowed sites after Task 2: `plugin/bin/lib/engine/build.js:56`, `plugin/bin/lib/engine/item-state.js:93`, `plugin/bin/lib/engine/review.js:20` — proven by `git grep -n "workerSteps(" -- plugin/bin tools` at plan time (10 hits: 4 `.get(` sites — the three above and `score-item.js:218`, which Task 2 converts anyway because the record names it — 2 in `shapes.js`, and 4 offenders Task 2 converts: `admit.js:100`, `conventions.js:22`, `door.js:78`, `report.js:363`).
 
-- [ ] **Step 1: Write the failing tests.**
+- [ ] **Step 1: Write the failing tests** in `route-steps-scan.test.js`:
 
 ```js
-// admit.test.js — new test
-test('AC10.1: modelsFor of the shipped data has exactly implement and read', () => {
-  assert.deepStrictEqual(Object.keys(modelsFor(loadProcess(), {})).sort(), ['implement', 'read']);
-});
-// route-steps-scan.test.js
 test('AC7.1: no workerSteps( call outside shapes.js but a .get( read', () => {
   // walk plugin/bin and tools with a manual withFileTypes walk (skip node_modules); floor: >= 400 files walked
   // run stripComments(raw, { literals: 'blank' }) once per file, stripperVerdict(raw, stripped) — a non-ok verdict is an offender
   // assert offenders === [] and allowed >= 3 (the floor on matched .get( sites)
 });
 test('AC7.1 go-red: a planted workerSteps(proc).values() is an offender', () => {
-  // text: a copy of plugin/bin/lib/engine/conventions.js as it is BEFORE this task's edit, inlined as a fixture string
-  // (or the converted file with "routeWorkerSteps(proc, 'small')" replaced by "workerSteps(proc)") -> 1 offender, its line named
+  // text: the converted plugin/bin/lib/engine/conventions.js with "routeWorkerSteps(proc, 'small')" replaced by "workerSteps(proc)" -> 1 offender, its line named
 });
 test('go-red: shapes.workerSteps(ctx.process).values(), a call split over lines, and a call after a template literal holding "//" are offenders', () => {});
 test('a .get( read is allowed; routeWorkerSteps( is not matched; a workerSteps( inside a string or comment is not a call', () => {});
@@ -271,12 +260,12 @@ test('a stripper mis-parse is an offender (planted: a regex right after ")" that
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `node --test tests/bin-lib/engine/route-steps-scan.test.js tests/bin-lib/engine/admit.test.js`
-Expected: the tree-walk case FAILS naming the 5 unconverted sites (and AC10.1 fails if Task 2 already made `modelsFor` return `write`/`split`/`task`).
-- [ ] **Step 3: Convert the five sites** listed in Files; import `routeWorkerSteps` (and drop an unused `workerSteps` import).
+Run: `node --test tests/bin-lib/engine/route-steps-scan.test.js`
+Expected: FAIL (`checkWorkerStepsCalls` not yet written). Once the matcher exists, prove the tree walk discriminates: edit `conventions.js` back to `workerSteps(proc)` in the working tree, see the walk name it, then restore the file with `git checkout -- plugin/bin/lib/engine/conventions.js`.
+- [ ] **Step 3: Write `checkWorkerStepsCalls`** and the walk in the test file.
 - [ ] **Step 4: Add `route-steps-scan`** to the caller lists in `tests/helpers/strip-comments.js`'s header and `parse-signal-discipline` item 15.
-- [ ] **Step 5: Run** `node --test tests/bin-lib/engine/route-steps-scan.test.js tests/bin-lib/engine/admit.test.js tests/bin-lib/engine/conventions.test.js tests/bin-lib/engine/report.test.js tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/door.test.js tests/engine-replay-score/score-item.test.js tests/engine-replay-score/cli.test.js tests/strip-comments-callers-twin.test.js` — Expected: PASS, with no expected-value edit to any existing test (AC15.1: `git diff --stat` on `admit.test.js` shows only the added test; `run-item.test.js` and `report.test.js` unchanged). Then `npm test`.
-- [ ] **Step 6: Commit** — `Read the small route's worker steps in small-route consumers — scan workerSteps( call sites`.
+- [ ] **Step 5: Run** `node --test tests/bin-lib/engine/route-steps-scan.test.js tests/strip-comments-callers-twin.test.js` — Expected: PASS. Then `npm test`.
+- [ ] **Step 6: Commit** — `Scan workerSteps( call sites — route-dependent reads go through routeWorkerSteps`.
 
 ---
 
@@ -321,9 +310,16 @@ Expected: FAIL after Step 1.
 
 ## After the tasks (controller, not a task)
 
-AC14.1: `tests/bin-lib/engine/scored-stamp.test.js` is red from Task 2 on, because the committed `plugin/engine/scored.json` is still the v1 form (one hash over the whole of `process.json`), and because even a v2 small stamp hashes `fit` (shared) and `build.implement` (now tagged). No worker can clear it. The controller rescores the small route once on the finished branch with `node tools/engine-replay-score.js <replay set>` (replay set rebuilt per the maintainer's notes if empty), compares its lines with the previous run, and commits the tool-written `scored.json` (v2) — the slice-4 order's standing practice for a part that turns the stamp red. The medium route has no stamp yet and needs none (its row in `stamp.js` stays empty until its briefs land).
+AC14.1 (as decided at plan review — Reading B): `tests/bin-lib/engine/scored-stamp.test.js` is red from Task 2 on, because the committed `plugin/engine/scored.json` hashes the small route's data, and even a v2 small stamp hashes `fit` (shared) and `build.implement` (now tagged). No worker can clear it. The controller, last of all:
+
+1. Merges `origin/main` into the branch (keeping both parts' additions per the record's Shared-files gotcha) and re-runs the affected suites.
+2. Rescores the small route once with `node tools/engine-replay-score.js <replay set>` against the 17-item replay set the slice-4 orchestrator named, and commits only the tool-written `plugin/engine/scored.json`.
+3. Posts the before/after comparison (previous scored lines vs this run's) on the PR.
+4. If #7026 (PR #7060, re-scoring the same route) merges before this PR does, merges main again and rescores on top of it.
+
+The medium route has no stamp yet and needs none (its row in `stamp.js` stays empty until its briefs land).
 
 Waived AC14.1: proven by the existing scored-stamp test passing after the controller's rescore of the small route; no new test.
-Waived AC15.1: proven by the unchanged existing suites run in Task 4 Step 5; no new test.
-Waived tools/engine-replay-score.js: read only; its modelsFor call is covered by the admit.js change (Task 4) and AC10.1.
+Waived AC15.1: proven by the unchanged existing suites run in Task 2 Step 5; no new test.
+Waived tools/engine-replay-score.js: read only; its modelsFor call is covered by the admit.js change (Task 2 Step 3a) and AC10.1.
 Waived plugin/engine/scored.json: written only by the tool in the controller's rescore after the tasks.
