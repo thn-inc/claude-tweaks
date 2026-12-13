@@ -4508,12 +4508,11 @@ test('engine-small: a DoorSetupError waits as unread and counts in the unread Wa
   assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
 });
 
-test('engine-small: a TypeError inside the door is a step error, not unread', () => {
+test('engine-small: a TypeError inside the door leaves that record unread with a Warning naming it; the others are decided', () => {
   const r = engineSmallPull({ reader: (n) => { if (n === 9102) throw new TypeError('cannot read properties of undefined'); return { verdict: 'engine', route: 'small' }; } });
   assert.equal(r.thrown, null);
-  assert.deepEqual(entriesOf(r, 'engine-small'), []);
-  assert.deepEqual(r.errs.filter((l) => l.startsWith('queue-pull: engine-small: ')), ['queue-pull: engine-small: cannot read properties of undefined\n']);
-  assert.ok(!r.stderr.includes('could not read'), r.stderr);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101), waitsEntry(9102, 'unread'), engineEntry(9103), engineEntry(9104), engineEntry(9105)]);
+  assert.deepEqual(r.errs, ['Warning: the door failed on #9102: TypeError: cannot read properties of undefined\n', 'left for the engine: 4 items (4 small, 0 medium)\n', UNREAD_WARNING(1)]);
 });
 
 test('engine-small: a NoCredentialError waits as unread and counts in the unread Warning', () => {

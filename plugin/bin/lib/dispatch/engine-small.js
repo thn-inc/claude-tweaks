@@ -5,7 +5,7 @@
 // (engine/door.js, the one code the engine's loop also reads) decides each in-line singleton record's lane: an engine verdict
 // is left to the engine (`detail: { route }`), a waiting one waits (`detail: { waits }`), a session verdict or an
 // outside one gets no entry. An item the door cannot read (the files transport, a failed GitHub read, no repository slug, a
-// setup fault on main, a door that cannot be set up) waits as `unread` and neither lane takes it; after two GitHub read failures in a
+// setup fault on main, a door that throws) waits as `unread` and neither lane takes it; after two GitHub read failures in a
 // row the rest wait unread unasked. queue-pull.js wires it as a PASSES row and the retained
 // fence (queue-pull-script.md) mirrors it through runFence.
 // Fails open: an absent policy file is the defaults (nothing excluded, nothing printed); an unreadable policy file or card
@@ -23,7 +23,7 @@ const CARD_PATH = '.claude-tweaks/project-card.yml';
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const KEY = 'engine-takes-small';
 const STOP_EXIT = 4;
-// The door's read failures: the item waits as unread. Any other throw is a defect and propagates.
+// The door's read failures: the item waits as unread. Any other throw is a defect: the item waits too, with a Warning naming it.
 // Names matched as strings: the classes live in lazily loaded modules; keep in sync with the door's error classes.
 const UNREAD_ERRORS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
 // GitHub's own read failures: BREAKER_AFTER in a row and the pull's remaining in-line records wait unread, the door not asked.
@@ -123,7 +123,7 @@ function engineSmallExclusions({ groups, gate, transport, openDoor, stderr = pro
       try { v = readVerdict(number); failedInRow = 0; } catch (err) {
         const name = err && err.name;
         failedInRow = GITHUB_ERRORS.has(name) ? failedInRow + 1 : 0;
-        if (!UNREAD_ERRORS.has(name)) throw err;
+        if (!UNREAD_ERRORS.has(name)) stderr.write(`Warning: the door failed on #${number}: ${name}: ${errText(err)}\n`);
       }
     }
     const entry = (detail) => entries.push({ reason: 'engine-small', records: [number], detail });
