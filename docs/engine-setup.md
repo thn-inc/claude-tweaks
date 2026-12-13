@@ -255,7 +255,7 @@ The name is pinned. Renaming the workflow, the job id or the job's display name 
 
 ### The first run
 
-Recorded after the first run of the changed workflow: date, runner image, failing set.
+The changed workflow first ran on 2026-12-13, on pull request #7088's head `27fb934` (run 49071181789, https://github.com/thn-inc/claude-tweaks/actions/runs/49071181789), on the runner image `macos-26-arm64` version 20261207.0551.1. It passed: `engine sandbox (macOS) · engine 6.196.0 - passed`, with no failing test, so nothing was rewritten or listed. The tests #6469 and #6933 named ran in it and passed on CI's machine; #6933's real-`ps` case is already listed as `tests/bin-lib/lane/watcher-real-ps.test.js`. The run took 61 min 24 s, so `timeout-minutes` is 125, twice that rounded up to the next 5 minutes.
 
 ## A repository's dependencies
 

@@ -104,7 +104,7 @@ test('kept facts: checkout fetch-depth 0 and persist-credentials false, Node 22,
   assert.ok(text.includes('fetch-depth: 0'));
   assert.ok(text.includes('persist-credentials: false'));
   assert.ok(text.includes('node-version: 22'));
-  assert.ok(text.includes('timeout-minutes: 120'));
+  assert.ok(text.includes('timeout-minutes: 125'));
   assert.match(text, /if: always\(\)\n {8}with:\n {10}name: engine-test-step-log/);
 });
 
