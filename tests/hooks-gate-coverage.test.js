@@ -4536,3 +4536,12 @@ test('#4211: every target of a chained redirect resolves; a quoted > stays in th
   assert.deepStrictEqual(fileWriteTargets('echo a>"b>c"', '/r'), w('b>c'));
   assert.deepStrictEqual(fileWriteTargets("echo a>'b>c'>d", '/r'), w('b>c', 'd'));
 });
+
+// #4211 review finding: a `$VAR` substituted into a later piece must not hide the split, and a
+// whitespace-valued reference makes only its own piece an ambiguous redirect.
+test('#4211: a $VAR in a chained redirect still splits; ambiguity is per piece', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>$WT/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>$WT/a>ok', '/r'), w('/main/a', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets("V='x y'; echo a>b>$V", '/r'), w('b'));
+});

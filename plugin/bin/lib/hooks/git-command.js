@@ -3670,36 +3670,56 @@ function redirectRawTargets(t, quoting) {
         else if (t[i].startsWith(head)) rawTarget = t[i].slice(head.length);
         else if (t[i].endsWith(tail)) rawTarget = tail;
         if (rawTarget === tail) targetKinds = kinds.slice(opEnd);
+        let split = false;
         // #4211: a chained redirect (`a>b>c`, `2>/dev/null>x`) is one token; bash writes every
         // target. Only a bare `>` splits (a quoted one is file text), and only before a bare `)`,
         // which ends the word. The first piece stays the target below; each later one is its own.
-        if (rawTarget === tail && targetKinds) {
+        // The cuts are found in the source (`kinds`), so a `$VAR` substituted into the target side
+        // (rawTarget differs from tail) maps back through the common prefix and suffix of the two.
+        if (rawTarget !== null) {
+          const rk = kinds.slice(opEnd);
+          const sub = rawTarget;
+          const delta = sub.length - tail.length;
+          let pre = 0;
+          while (pre < tail.length && pre < sub.length && tail[pre] === sub[pre]) pre += 1;
+          let suf = 0;
+          while (suf < tail.length - pre && suf < sub.length - pre && tail[tail.length - 1 - suf] === sub[sub.length - 1 - suf]) suf += 1;
+          const map = (x) => (x >= tail.length - suf ? x + delta : x);
+          const same = (a, b) => delta === 0 && sub === tail ? true : (b <= pre || a >= tail.length - suf);
+          const refInfo = amb ? amb.get(i) : null;
           const cut = [];
           for (let j = 0; j < tail.length; j += 1) {
-            if (targetKinds[j] !== 'b') continue;
+            if (rk[j] !== 'b') continue;
             if (tail[j] === ')') break;
             if (tail[j] !== '>') continue;
             if (j > 0) cut.push(j);
             // `>>` and `>|` are one operator: its second character is no further cut.
-            if ((tail[j + 1] === '>' || tail[j + 1] === '|') && targetKinds[j + 1] === 'b') j += 1;
+            if ((tail[j + 1] === '>' || tail[j + 1] === '|') && rk[j + 1] === 'b') j += 1;
           }
           if (cut.length) {
-            let from = cut[0];
-            const pieces = [];
+            const firstEnd = cut[0];
+            // #4248: a whitespace-valued reference makes only the piece it sits in ambiguous.
+            const ambigIn = (a, b) => (refInfo && refInfo.at >= opEnd + a && refInfo.at < opEnd + b
+              ? ambiguousTargetWord(refInfo, raw.slice(0, opEnd + b), opEnd + a) : null);
+            let from = firstEnd;
             cut.slice(1).concat([tail.length]).forEach((end) => {
               let s = from + 1;
-              if (s < end && (tail[s] === '>' || tail[s] === '|') && targetKinds[s] === 'b') s += 1;
-              if (s <= end && end > s) pieces.push([tail.slice(s, end), targetKinds.slice(s, end)]);
+              if (s < end && (tail[s] === '>' || tail[s] === '|') && rk[s] === 'b') s += 1;
+              if (end > s) {
+                const wkinds = same(s, end) ? rk.slice(s, end) : null;
+                let w = wordBeforeCloser(sub.slice(map(s), map(end)), wkinds);
+                const pa = ambigIn(s, end);
+                if (pa !== null && pa !== 1) w = '';
+                else if (pa === 1) w = w.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+                const bareFirst = rk[s] === 'b';
+                if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
+              }
               from = end;
             });
-            const firstEnd = cut[0];
-            rawTarget = tail.slice(0, firstEnd);
-            targetKinds = targetKinds.slice(0, firstEnd);
-            pieces.forEach(([word, wkinds]) => {
-              const w = wordBeforeCloser(word, wkinds);
-              if (w === '' || (w[0] === '(' && wkinds[0] === 'b') || (w[0] === '&' && wkinds[0] === 'b')) return;
-              later.push(w);
-            });
+            rawTarget = sub.slice(0, map(firstEnd));
+            targetKinds = same(0, firstEnd) ? rk.slice(0, firstEnd) : null;
+            ambig = ambigIn(0, firstEnd);
+            split = true;
           }
         }
         // A plain `>` is not the second character of `>>` or `&>`. Its fd prefix is the
@@ -3713,7 +3733,7 @@ function redirectRawTargets(t, quoting) {
         ampOp = raw[opEnd] === '&' && kinds[opEnd] === 'b';
         bareParen = raw[opEnd] === '(' && kinds[opEnd] === 'b';
         // #4248: a bare reference inside the glued target is an ambiguous redirect.
-        ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
+        if (!split) ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
       }
     }
     if (rawTarget === null) continue;
