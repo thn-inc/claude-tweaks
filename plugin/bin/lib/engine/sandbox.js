@@ -480,5 +480,5 @@ function toolchainRoots(command, { lookup, realpath, firstLine, isExecutable, ho
 module.exports = {
   PROBED_PLATFORMS, SANDBOX_EXEC, TEST_ENV, pick, workerSettings, workerArgs, workerEnv, testEnv,
   seatbeltProfile, assertPath, assertNotHome, assertCommand, toolchainRoots,
-  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv,
+  PNPM_TMP_FOLDERS, pnpmTmpFolders, installProfile, installEnv, PROTECTED_NAMES,
 };

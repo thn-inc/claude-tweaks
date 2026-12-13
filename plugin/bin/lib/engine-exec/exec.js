@@ -19,6 +19,11 @@ const MAX_BUFFER = 16 * 1024 * 1024;
 // The shared command-to-bound map, by the tool's name: the caller may hand a full path.
 const defaultTimeout = (file) => execTimeoutMsFor(path.basename(String(file)).replace(/\.(exe|cmd)$/i, ''));
 
+const pick = (env, keys) => Object.fromEntries(keys.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]));
+// The environment a non-worker child gets from its caller's: PATH and the home only, so no token or other ambient variable
+// rides along (moved from engine.js, #7003; engine.js and sandbox-check.js both use it).
+const childEnv = (env) => pick(env, ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot']);
+
 const text = (v) => (v === undefined || v === null ? '' : String(v));
 
 function run(file, args, { cwd, env, input, timeoutMs, maxBuffer } = {}) {
@@ -50,4 +55,4 @@ function run(file, args, { cwd, env, input, timeoutMs, maxBuffer } = {}) {
   }
 }
 
-module.exports = { run };
+module.exports = { run, childEnv };

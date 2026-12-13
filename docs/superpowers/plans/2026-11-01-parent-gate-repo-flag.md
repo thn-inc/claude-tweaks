@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, `node --test`, Markdown skill prose.
 
-**Spec:** `.claude-tweaks/pipelines/2026-11-03T082955-record-4824/work/4824-spec.md` (record #4824, with its four `## Plan Review Clarifications` paragraphs)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-11-03T082955-record-4824/work/4824-spec.md` (record #4824, with its four `## Plan Review Clarifications` paragraphs)
 
 ## Global Constraints
 
