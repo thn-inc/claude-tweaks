@@ -19,6 +19,13 @@ function claimFilePath(issueNumber) {
   return `claims/issue-${issueNumber}.json`;
 }
 
+// The commit message a claim write carries on `CLAIMS_BRANCH`, one home for the writers and the history reader (#7028):
+// the session writers (claim-targets, the MCP path in `_shared/issue-claims.md`) and the engine's own (engine/claim.js).
+// CLAIM_COMMIT_MESSAGE is the reader's pattern for both; it yields the issue number. A release's message does not match it.
+const claimCommitMessage = (issueNumber) => `Claim issue #${issueNumber}`;
+const engineClaimCommitMessage = (number, runId) => `Claim #${number} for ${runId}`;
+const CLAIM_COMMIT_MESSAGE = /^Claim (?:issue )?#(\d+)\b/;
+
 // opts: { issueNumber, runId, sessionId, ttlHours?, host?, machine?, release?, owner?, repo?, note?, now }
 // `machine` (the engine's own id of its machine, #6384) is written only when given; every reader here ignores it.
 // `release` (the plugin release of the code writing the claim, #7010) is written only when it is X.Y.Z (`isReleaseVersion`); no lock decision reads it.
@@ -188,6 +195,6 @@ function isOlderRelease(claimedRelease, ownRelease) {
 }
 
 module.exports = {
-  DEFAULT_TTL_HOURS, CLAIMS_BRANCH, claimFilePath, claimPayload, releasePayload,
+  DEFAULT_TTL_HOURS, CLAIMS_BRANCH, claimFilePath, claimCommitMessage, engineClaimCommitMessage, CLAIM_COMMIT_MESSAGE, claimPayload, releasePayload,
   isStale, classifyClaimBlob, releaseTimeFromClaim, claimRelease, isOlderRelease,
 };

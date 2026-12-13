@@ -44,7 +44,7 @@ const { run } = require('../engine-exec/exec');
 const { oneLine, msOf, isoOf, hhmm, readText, engineVersion } = require('./files');
 const identity = require('./identity');
 const paths = require('./paths');
-const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
+const { claimPayload, releasePayload, classifyClaimBlob, engineClaimCommitMessage } = require('../issues/claims');
 const {
   readClaimBlob, writeClaimBlob, ensureClaimsBranch, classifyGhApiError, ghErrorText,
 } = require('../issues/claim-store');
@@ -768,7 +768,7 @@ function claimIssue({ github, slug, number, runId, now, host, machine }) {
     sha: seen.kind === 'absent' ? undefined : seen.sha,
     createOnly: seen.kind === 'absent',
     expectedContent: seen.content,
-    message: `Claim #${number} for ${runId}`,
+    message: engineClaimCommitMessage(number, runId),
   });
   let w = write();
   if (w.branchMissing) {

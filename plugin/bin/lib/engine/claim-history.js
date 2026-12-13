@@ -4,13 +4,14 @@
 //  - 'read the claims branch': one list of the branch's commits since `since` (sha, message, date), paginated.
 //  - 'read the claim': one read of the claim file as it stood at each claim commit in the window.
 // Cost: one list, plus one read per claim commit in the window. A release or any other commit is not read.
-// A GitHub failure on either read throws GithubError (pulls.must); the caller says what it could not read.
+// A GitHub failure on either read throws GithubError (pulls.must); the caller says what it could not read. The one exception is a
+// 404 on the list: a repository whose claims-registry branch was never made has had no claim, so it answers [].
 const { ENGINE_RUN_ID, GithubError, checkSlug } = require('./claim');
-const { CLAIMS_BRANCH, claimFilePath, claimRelease } = require('../issues/claims');
+const { CLAIMS_BRANCH, CLAIM_COMMIT_MESSAGE, claimFilePath, claimRelease } = require('../issues/claims');
 const pulls = require('./pulls');
 
-// The commit message a claim write carries; "Release claim on issue #N" and the like do not match.
-const CLAIM_MESSAGE = /^Claim (?:issue )?#(\d+)\b/;
+// The commit message a claim write carries, from the one home the writers build it in (issues/claims.js); "Release claim on issue #N" and the like do not match.
+const CLAIM_MESSAGE = CLAIM_COMMIT_MESSAGE;
 
 // A claim blob's JSON -> an object, or null when it does not parse or is not an object.
 function parseBlob(text) {
@@ -25,7 +26,13 @@ function parseBlob(text) {
 function sessionClaims(github, slug, { since }) {
   checkSlug(slug);
   const what = `the claims branch of ${slug}`;
-  const list = pulls.must(github, what, [`repos/${slug}/commits?sha=${CLAIMS_BRANCH}&since=${encodeURIComponent(since)}&per_page=100`, '--paginate', '-q', '.[] | {sha: .sha, message: .commit.message, date: .commit.committer.date}'], 'read the claims branch');
+  let list;
+  try {
+    list = pulls.must(github, what, [`repos/${slug}/commits?sha=${CLAIMS_BRANCH}&since=${encodeURIComponent(since)}&per_page=100`, '--paginate', '-q', '.[] | {sha: .sha, message: .commit.message, date: .commit.committer.date}'], 'read the claims branch');
+  } catch (e) {
+    if (e instanceof GithubError && e.status === 404) return [];
+    throw e;
+  }
   const out = [];
   for (const c of String(list).split('\n').filter((l) => l.trim() !== '').map((l) => pulls.json(what, l))) {
     if (!c || typeof c !== 'object' || Array.isArray(c) || typeof c.sha !== 'string') throw new GithubError(what, 'GitHub answered with a commit that is not an object with a sha');

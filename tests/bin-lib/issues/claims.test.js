@@ -7,6 +7,9 @@ const {
   DEFAULT_TTL_HOURS,
   CLAIMS_BRANCH,
   claimFilePath,
+  claimCommitMessage,
+  engineClaimCommitMessage,
+  CLAIM_COMMIT_MESSAGE,
   claimPayload,
   releasePayload,
   isStale,
@@ -305,4 +308,13 @@ test('AC5.1: no lock decision reads release', () => {
   };
   for (const text of [classifyClaimBlob.toString(), isStale.toString(), isMineText]) check(text);
   assert.throws(() => check(isMineText.replace('isOwnRunId(', 'blob.release && isOwnRunId(')));
+});
+
+test('every claim commit message a writer builds matches CLAIM_COMMIT_MESSAGE and yields the issue number; a release message does not', () => {
+  assert.strictEqual(claimCommitMessage(42), 'Claim issue #42');
+  assert.strictEqual(engineClaimCommitMessage(42, '2026-12-13T100000-engine-42'), 'Claim #42 for 2026-12-13T100000-engine-42');
+  for (const msg of [claimCommitMessage(42), engineClaimCommitMessage(42, 'run-1')]) {
+    assert.strictEqual(Number(CLAIM_COMMIT_MESSAGE.exec(msg)[1]), 42, msg);
+  }
+  for (const msg of ['Release claim on issue #42', 'Release #42 for run-1', 'Release claim issue-42.json — x']) assert.strictEqual(CLAIM_COMMIT_MESSAGE.exec(msg), null, msg);
 });
