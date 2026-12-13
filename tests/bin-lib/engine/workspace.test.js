@@ -1695,7 +1695,7 @@ test('baseCopyAt clones once and reuses the copy, detached at the asked commit w
   const r2 = baseAt(w, moved);
   assert.strictEqual(clones(), before);
   assert.strictEqual(w.sh(r2.workDir, 'rev-parse', 'HEAD'), moved);
-  assert.strictEqual(fs.readFileSync(path.join(r2.workDir, 'b.txt'), 'utf8'), 'moved\n');
+  assert.strictEqual(readText(path.join(r2.workDir, 'b.txt')), 'moved\n');
   assert.strictEqual(w.sh(r2.workDir, 'status', '--porcelain'), '');
   const r3 = baseAt(w, first);
   assert.strictEqual(w.sh(r3.workDir, 'rev-parse', 'HEAD'), first);

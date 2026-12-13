@@ -218,6 +218,7 @@
     "tests/bin-lib/engine/merge.test.js": 87248,
     "tests/bin-lib/engine/run-item.test.js": 70355,
     "tests/bin-lib/engine/worker.test.js": 6033,
+    "tests/bin-lib/engine/workspace.test.js": 35355,
     "tests/bin-lib/exit-code-conformance.test.js": 538,
     "tests/bin-lib/express/cli.test.js": 362,
     "tests/bin-lib/express/eligibility.test.js": 86,

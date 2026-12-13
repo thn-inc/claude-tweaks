@@ -8,6 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const bs = require(path.join(LIB, 'base-state'));
 const checkpoint = require(path.join(LIB, 'checkpoint'));
+const { readText } = require('../../helpers/read-skill');
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -151,7 +152,7 @@ test('Review Focus 5: a v 2 file reads as empty, is not written over, and is sai
   assert.strictEqual(bs.recordPass(dir, REPO, PASS, { say }), false);
   assert.strictEqual(bs.recordFailing(dir, REPO, failing(), { say }), false);
   assert.strictEqual(bs.clearFailing(dir, REPO, { say }), false);
-  assert.strictEqual(fs.readFileSync(path.join(dir, bs.BASES_FILE), 'utf8'), text);
+  assert.strictEqual(readText(path.join(dir, bs.BASES_FILE)), text);
   assert.strictEqual(said.length, 1);
 });
 
@@ -164,7 +165,7 @@ test('an unparseable file reads as empty and is said once', () => {
   assert.strictEqual(said.length, 1);
   assert.ok(!said[0].includes(dir));
   assert.strictEqual(bs.recordPass(dir, REPO, PASS), false);
-  assert.strictEqual(fs.readFileSync(path.join(dir, bs.BASES_FILE), 'utf8'), '{not json');
+  assert.strictEqual(readText(path.join(dir, bs.BASES_FILE)), '{not json');
   assert.deepStrictEqual(bs.readBases(tmp()), { v: 1, repos: {} });
 });
 
@@ -577,11 +578,11 @@ test('an interrupted main run writes nothing', async (t) => {
   const c2 = w.commit(failStatus(ls));
   w.head.value = c2;
   await w.enter(c2, 'tests', ls);
-  const before = fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8');
+  const before = readText(path.join(w.dir, bs.BASES_FILE));
   w.interrupt.on = true;
   w.clock.now += 61 * MIN;
   assert.strictEqual(await w.retry(), 'interrupted');
-  assert.strictEqual(fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8'), before);
+  assert.strictEqual(readText(path.join(w.dir, bs.BASES_FILE)), before);
 });
 
 test('Review Focus 1: a kill after bases.json and before the event: syncWaits writes it once; a kill after clearFailing and before the cleared event: once', async (t) => {
@@ -749,11 +750,11 @@ test('a stop that kills the install gives interrupted, not a failed install', as
   const f = w.failing();
   assert.deepStrictEqual([f.changed, f.rejudge, f.lastPassed], ['cannot-tell', true, c1]);
   // and a retry's main run writes nothing
-  const before = fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8');
+  const before = readText(path.join(w.dir, bs.BASES_FILE));
   sig.aborted = false;
   w.clock.now += 61 * MIN;
   assert.strictEqual(await w.retry(), 'interrupted');
-  assert.strictEqual(fs.readFileSync(path.join(w.dir, bs.BASES_FILE), 'utf8'), before);
+  assert.strictEqual(readText(path.join(w.dir, bs.BASES_FILE)), before);
 });
 
 test('entering with another verdict keeps the original since', async (t) => {
