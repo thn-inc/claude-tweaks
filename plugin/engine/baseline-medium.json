@@ -1,0 +1,5718 @@
+{
+  "v": 1,
+  "size": "size:medium",
+  "median": 3.350132083167857,
+  "count": 30,
+  "date": "2026-12-12",
+  "rule": "The thirty most recently merged size:medium records that v6's session lane built one record to a run, ordered by their pull request's merge time; tokens by kind and model from the session transcript and its subagent transcripts, the largest value per message, weighted per million tokens with weights.json; tokens of a model weights.json has no entry for are listed but add no points; the median of the records' points. A session that ran several record runs is split by working folder: each entry goes to the record run whose worktree holds its folder, and the entries under no record run's worktree are shared equally among the session's record runs; a run of such a session with no worktree is left out as no-worktree, one with no entry of its own as nothing-attributed, and all of its runs as shared-session when one of them was run from another session's transcript. A session's runs are also left out as shared-session when an ad-hoc standalone run opened in the session committed outside every record run's worktree or its events cannot be read, and a run is left out as shared-session when its second session id is named by another directory.",
+  "weights": "2026-11-28",
+  "thin": false,
+  "records": [
+    {
+      "record": 6390,
+      "pr": 6444,
+      "mergedAt": "2026-12-03T08:32:37Z",
+      "points": 6.028627180065
+    },
+    {
+      "record": 6500,
+      "pr": 6502,
+      "mergedAt": "2026-12-03T06:28:44Z",
+      "points": 3.2786182326699995
+    },
+    {
+      "record": 6393,
+      "pr": 6451,
+      "mergedAt": "2026-12-02T06:29:06Z",
+      "points": 4.835846355139999
+    },
+    {
+      "record": 6387,
+      "pr": 6450,
+      "mergedAt": "2026-12-02T06:13:41Z",
+      "points": 6.6996582475299995
+    },
+    {
+      "record": 6394,
+      "pr": 6434,
+      "mergedAt": "2026-12-01T08:41:49Z",
+      "points": 3.0895979523699997
+    },
+    {
+      "record": 6404,
+      "pr": 6428,
+      "mergedAt": "2026-11-30T20:35:38Z",
+      "points": 2.17803197721
+    },
+    {
+      "record": 6382,
+      "pr": 6398,
+      "mergedAt": "2026-11-30T05:01:35Z",
+      "points": 3.7083372007
+    },
+    {
+      "record": 6351,
+      "pr": 6357,
+      "mergedAt": "2026-11-27T18:00:05Z",
+      "points": 2.8739816447400006
+    },
+    {
+      "record": 6119,
+      "pr": 6322,
+      "mergedAt": "2026-11-26T12:31:12Z",
+      "points": 2.81331370996
+    },
+    {
+      "record": 5234,
+      "pr": 6300,
+      "mergedAt": "2026-11-25T11:13:22Z",
+      "points": 1.61526756977
+    },
+    {
+      "record": 3381,
+      "pr": 6303,
+      "mergedAt": "2026-11-25T11:08:13Z",
+      "points": 4.0956350395275
+    },
+    {
+      "record": 5449,
+      "pr": 6298,
+      "mergedAt": "2026-11-25T10:57:42Z",
+      "points": 1.5443188222000002
+    },
+    {
+      "record": 5148,
+      "pr": 6291,
+      "mergedAt": "2026-11-25T10:00:52Z",
+      "points": 1.5243744253074998
+    },
+    {
+      "record": 5800,
+      "pr": 6288,
+      "mergedAt": "2026-11-25T09:43:51Z",
+      "points": 1.8551337433899997
+    },
+    {
+      "record": 5668,
+      "pr": 6285,
+      "mergedAt": "2026-11-25T09:30:58Z",
+      "points": 2.34334401084
+    },
+    {
+      "record": 6113,
+      "pr": 6206,
+      "mergedAt": "2026-11-24T14:25:45Z",
+      "points": 3.43594419152
+    },
+    {
+      "record": 6011,
+      "pr": 6045,
+      "mergedAt": "2026-11-22T10:56:04Z",
+      "points": 2.8762743049
+    },
+    {
+      "record": 6012,
+      "pr": 6028,
+      "mergedAt": "2026-11-21T20:46:25Z",
+      "points": 1.9034292244299997
+    },
+    {
+      "record": 5790,
+      "pr": 5843,
+      "mergedAt": "2026-11-17T17:09:13Z",
+      "points": 2.6736633422600002
+    },
+    {
+      "record": 5324,
+      "pr": 5809,
+      "mergedAt": "2026-11-17T07:37:44Z",
+      "points": 3.4216459336657143
+    },
+    {
+      "record": 5773,
+      "pr": 5826,
+      "mergedAt": "2026-11-17T07:19:56Z",
+      "points": 7.414885060795715
+    },
+    {
+      "record": 5756,
+      "pr": 5763,
+      "mergedAt": "2026-11-17T06:09:54Z",
+      "points": 3.55307269187
+    },
+    {
+      "record": 5536,
+      "pr": 5764,
+      "mergedAt": "2026-11-17T05:54:36Z",
+      "points": 2.55837024859
+    },
+    {
+      "record": 5604,
+      "pr": 5776,
+      "mergedAt": "2026-11-16T23:10:43Z",
+      "points": 7.600790968054
+    },
+    {
+      "record": 5590,
+      "pr": 5693,
+      "mergedAt": "2026-11-16T23:01:21Z",
+      "points": 11.453323518869999
+    },
+    {
+      "record": 4492,
+      "pr": 5702,
+      "mergedAt": "2026-11-16T20:15:55Z",
+      "points": 4.048892919065834
+    },
+    {
+      "record": 4424,
+      "pr": 5680,
+      "mergedAt": "2026-11-16T18:43:59Z",
+      "points": 2.9405150039458334
+    },
+    {
+      "record": 3976,
+      "pr": 5725,
+      "mergedAt": "2026-11-16T15:28:14Z",
+      "points": 8.8871642952275
+    },
+    {
+      "record": 4626,
+      "pr": 5699,
+      "mergedAt": "2026-11-16T15:24:23Z",
+      "points": 4.128034090323333
+    },
+    {
+      "record": 4577,
+      "pr": 5627,
+      "mergedAt": "2026-11-16T06:48:40Z",
+      "points": 3.5729782842433337
+    }
+  ],
+  "skipped": [
+    {
+      "record": 13,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 14,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 15,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 17,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 18,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 19,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 21,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 22,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 36,
+      "reason": "no-session"
+    },
+    {
+      "record": 46,
+      "reason": "no-session"
+    },
+    {
+      "record": 81,
+      "reason": "no-session"
+    },
+    {
+      "record": 104,
+      "reason": "no-session"
+    },
+    {
+      "record": 110,
+      "reason": "no-session"
+    },
+    {
+      "record": 115,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 117,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 118,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 133,
+      "reason": "no-session"
+    },
+    {
+      "record": 134,
+      "reason": "no-session"
+    },
+    {
+      "record": 138,
+      "reason": "no-session"
+    },
+    {
+      "record": 143,
+      "reason": "no-session"
+    },
+    {
+      "record": 167,
+      "reason": "no-pr"
+    },
+    {
+      "record": 171,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 172,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 174,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 179,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 180,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 194,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 195,
+      "reason": "no-session"
+    },
+    {
+      "record": 196,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 203,
+      "reason": "no-session"
+    },
+    {
+      "record": 205,
+      "reason": "no-session"
+    },
+    {
+      "record": 208,
+      "reason": "no-session"
+    },
+    {
+      "record": 209,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 212,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 214,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 225,
+      "reason": "no-session"
+    },
+    {
+      "record": 227,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 229,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 230,
+      "reason": "no-session"
+    },
+    {
+      "record": 231,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 232,
+      "reason": "no-pr"
+    },
+    {
+      "record": 251,
+      "reason": "no-session"
+    },
+    {
+      "record": 255,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 257,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 266,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 280,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 309,
+      "reason": "no-session"
+    },
+    {
+      "record": 310,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 316,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 321,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 326,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 327,
+      "reason": "no-session"
+    },
+    {
+      "record": 333,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 344,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 345,
+      "reason": "no-session"
+    },
+    {
+      "record": 352,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 355,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 357,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 361,
+      "reason": "no-session"
+    },
+    {
+      "record": 362,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 368,
+      "reason": "no-session"
+    },
+    {
+      "record": 374,
+      "reason": "no-session"
+    },
+    {
+      "record": 375,
+      "reason": "no-session"
+    },
+    {
+      "record": 380,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 388,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 389,
+      "reason": "no-pr"
+    },
+    {
+      "record": 390,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 391,
+      "reason": "no-pr"
+    },
+    {
+      "record": 394,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 395,
+      "reason": "no-session"
+    },
+    {
+      "record": 396,
+      "reason": "no-session"
+    },
+    {
+      "record": 397,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 398,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 399,
+      "reason": "no-session"
+    },
+    {
+      "record": 418,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 419,
+      "reason": "no-session"
+    },
+    {
+      "record": 421,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 422,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 424,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 431,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 434,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 435,
+      "reason": "no-session"
+    },
+    {
+      "record": 438,
+      "reason": "no-session"
+    },
+    {
+      "record": 439,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 447,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 457,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 458,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 461,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 463,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 464,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 472,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 478,
+      "reason": "no-session"
+    },
+    {
+      "record": 486,
+      "reason": "no-session"
+    },
+    {
+      "record": 488,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 499,
+      "reason": "no-session"
+    },
+    {
+      "record": 500,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 509,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 522,
+      "reason": "no-session"
+    },
+    {
+      "record": 538,
+      "reason": "no-session"
+    },
+    {
+      "record": 539,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 545,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 546,
+      "reason": "no-session"
+    },
+    {
+      "record": 548,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 549,
+      "reason": "no-session"
+    },
+    {
+      "record": 550,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 551,
+      "reason": "no-session"
+    },
+    {
+      "record": 552,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 554,
+      "reason": "no-session"
+    },
+    {
+      "record": 561,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 573,
+      "reason": "no-session"
+    },
+    {
+      "record": 581,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 590,
+      "reason": "no-session"
+    },
+    {
+      "record": 596,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 600,
+      "reason": "no-session"
+    },
+    {
+      "record": 604,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 605,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 606,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 607,
+      "reason": "no-session"
+    },
+    {
+      "record": 611,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 612,
+      "reason": "no-session"
+    },
+    {
+      "record": 613,
+      "reason": "no-session"
+    },
+    {
+      "record": 614,
+      "reason": "no-session"
+    },
+    {
+      "record": 616,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 626,
+      "reason": "no-session"
+    },
+    {
+      "record": 627,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 628,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 629,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 630,
+      "reason": "no-session"
+    },
+    {
+      "record": 631,
+      "reason": "no-session"
+    },
+    {
+      "record": 633,
+      "reason": "no-session"
+    },
+    {
+      "record": 635,
+      "reason": "no-session"
+    },
+    {
+      "record": 636,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 637,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 638,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 639,
+      "reason": "no-session"
+    },
+    {
+      "record": 640,
+      "reason": "no-session"
+    },
+    {
+      "record": 641,
+      "reason": "no-session"
+    },
+    {
+      "record": 642,
+      "reason": "no-session"
+    },
+    {
+      "record": 643,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 645,
+      "reason": "no-session"
+    },
+    {
+      "record": 649,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 652,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 657,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 658,
+      "reason": "no-session"
+    },
+    {
+      "record": 659,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 660,
+      "reason": "no-session"
+    },
+    {
+      "record": 663,
+      "reason": "no-session"
+    },
+    {
+      "record": 666,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 667,
+      "reason": "no-session"
+    },
+    {
+      "record": 668,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 670,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 671,
+      "reason": "no-session"
+    },
+    {
+      "record": 672,
+      "reason": "no-session"
+    },
+    {
+      "record": 676,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 696,
+      "reason": "no-session"
+    },
+    {
+      "record": 697,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 701,
+      "reason": "no-session"
+    },
+    {
+      "record": 703,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 706,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 711,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 712,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 713,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 714,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 717,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 731,
+      "reason": "no-session"
+    },
+    {
+      "record": 733,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 734,
+      "reason": "no-session"
+    },
+    {
+      "record": 735,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 736,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 737,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 738,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 744,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 750,
+      "reason": "no-session"
+    },
+    {
+      "record": 751,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 753,
+      "reason": "no-session"
+    },
+    {
+      "record": 756,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 758,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 759,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 761,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 762,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 766,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 767,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 768,
+      "reason": "no-session"
+    },
+    {
+      "record": 769,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 771,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 772,
+      "reason": "no-session"
+    },
+    {
+      "record": 778,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 779,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 780,
+      "reason": "no-session"
+    },
+    {
+      "record": 787,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 789,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 797,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 800,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 801,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 803,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 806,
+      "reason": "no-session"
+    },
+    {
+      "record": 807,
+      "reason": "no-session"
+    },
+    {
+      "record": 808,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 809,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 810,
+      "reason": "no-session"
+    },
+    {
+      "record": 815,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 817,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 818,
+      "reason": "no-session"
+    },
+    {
+      "record": 819,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 821,
+      "reason": "no-session"
+    },
+    {
+      "record": 822,
+      "reason": "no-session"
+    },
+    {
+      "record": 826,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 827,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 829,
+      "reason": "no-session"
+    },
+    {
+      "record": 832,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 833,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 836,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 839,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 841,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 842,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 843,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 844,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 845,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 847,
+      "reason": "no-pr"
+    },
+    {
+      "record": 848,
+      "reason": "no-session"
+    },
+    {
+      "record": 849,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 859,
+      "reason": "no-session"
+    },
+    {
+      "record": 860,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 861,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 862,
+      "reason": "no-session"
+    },
+    {
+      "record": 872,
+      "reason": "no-session"
+    },
+    {
+      "record": 873,
+      "reason": "no-session"
+    },
+    {
+      "record": 879,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 881,
+      "reason": "no-session"
+    },
+    {
+      "record": 882,
+      "reason": "no-session"
+    },
+    {
+      "record": 893,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 897,
+      "reason": "no-session"
+    },
+    {
+      "record": 899,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 903,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 904,
+      "reason": "no-session"
+    },
+    {
+      "record": 911,
+      "reason": "no-session"
+    },
+    {
+      "record": 915,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 916,
+      "reason": "no-session"
+    },
+    {
+      "record": 917,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 919,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 921,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 923,
+      "reason": "no-session"
+    },
+    {
+      "record": 925,
+      "reason": "no-session"
+    },
+    {
+      "record": 926,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 927,
+      "reason": "no-session"
+    },
+    {
+      "record": 929,
+      "reason": "no-session"
+    },
+    {
+      "record": 933,
+      "reason": "no-session"
+    },
+    {
+      "record": 939,
+      "reason": "no-session"
+    },
+    {
+      "record": 951,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 953,
+      "reason": "no-session"
+    },
+    {
+      "record": 957,
+      "reason": "no-session"
+    },
+    {
+      "record": 958,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 959,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 963,
+      "reason": "no-session"
+    },
+    {
+      "record": 974,
+      "reason": "no-session"
+    },
+    {
+      "record": 975,
+      "reason": "no-session"
+    },
+    {
+      "record": 976,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 977,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 984,
+      "reason": "no-session"
+    },
+    {
+      "record": 989,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 990,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 991,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1007,
+      "reason": "no-session"
+    },
+    {
+      "record": 1009,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1011,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1012,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1017,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1033,
+      "reason": "no-session"
+    },
+    {
+      "record": 1038,
+      "reason": "no-pr"
+    },
+    {
+      "record": 1041,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1045,
+      "reason": "no-session"
+    },
+    {
+      "record": 1056,
+      "reason": "no-session"
+    },
+    {
+      "record": 1058,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1072,
+      "reason": "no-session"
+    },
+    {
+      "record": 1073,
+      "reason": "no-session"
+    },
+    {
+      "record": 1094,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1099,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1100,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1108,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1113,
+      "reason": "no-session"
+    },
+    {
+      "record": 1117,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1118,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1119,
+      "reason": "no-session"
+    },
+    {
+      "record": 1124,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1135,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1142,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1143,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1153,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1158,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1160,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1164,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1179,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1185,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1187,
+      "reason": "no-session"
+    },
+    {
+      "record": 1197,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1198,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1208,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1210,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1213,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1214,
+      "reason": "no-session"
+    },
+    {
+      "record": 1219,
+      "reason": "no-session"
+    },
+    {
+      "record": 1222,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1223,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1224,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1226,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1228,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1233,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1234,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1235,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1240,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1242,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1246,
+      "reason": "no-session"
+    },
+    {
+      "record": 1247,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1248,
+      "reason": "no-session"
+    },
+    {
+      "record": 1250,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1258,
+      "reason": "no-session"
+    },
+    {
+      "record": 1259,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1269,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1270,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1273,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1279,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1281,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1290,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1292,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1295,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1297,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1299,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1301,
+      "reason": "no-session"
+    },
+    {
+      "record": 1302,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1304,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1305,
+      "reason": "no-session"
+    },
+    {
+      "record": 1308,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1309,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1312,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1313,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1315,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1316,
+      "reason": "no-session"
+    },
+    {
+      "record": 1317,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1318,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1323,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1328,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1329,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1337,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1338,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1341,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1346,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1348,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1350,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1356,
+      "reason": "no-session"
+    },
+    {
+      "record": 1359,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1365,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1368,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1373,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1376,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1383,
+      "reason": "no-session"
+    },
+    {
+      "record": 1384,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1385,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1386,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1387,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1388,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1389,
+      "reason": "no-session"
+    },
+    {
+      "record": 1395,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1400,
+      "reason": "no-session"
+    },
+    {
+      "record": 1402,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1404,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1407,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1410,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1411,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1413,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1420,
+      "reason": "no-session"
+    },
+    {
+      "record": 1421,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1423,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1424,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1425,
+      "reason": "no-session"
+    },
+    {
+      "record": 1431,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1432,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1435,
+      "reason": "no-session"
+    },
+    {
+      "record": 1438,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1442,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1443,
+      "reason": "no-session"
+    },
+    {
+      "record": 1446,
+      "reason": "no-session"
+    },
+    {
+      "record": 1449,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1452,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1456,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1460,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1464,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1465,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1466,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1469,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1470,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1471,
+      "reason": "no-session"
+    },
+    {
+      "record": 1475,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1480,
+      "reason": "no-session"
+    },
+    {
+      "record": 1484,
+      "reason": "no-session"
+    },
+    {
+      "record": 1503,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1520,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1527,
+      "reason": "no-session"
+    },
+    {
+      "record": 1535,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1537,
+      "reason": "no-session"
+    },
+    {
+      "record": 1538,
+      "reason": "no-session"
+    },
+    {
+      "record": 1548,
+      "reason": "no-session"
+    },
+    {
+      "record": 1568,
+      "reason": "no-session"
+    },
+    {
+      "record": 1570,
+      "reason": "no-session"
+    },
+    {
+      "record": 1579,
+      "reason": "no-session"
+    },
+    {
+      "record": 1580,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1586,
+      "reason": "no-session"
+    },
+    {
+      "record": 1592,
+      "reason": "no-session"
+    },
+    {
+      "record": 1594,
+      "reason": "no-session"
+    },
+    {
+      "record": 1595,
+      "reason": "no-session"
+    },
+    {
+      "record": 1596,
+      "reason": "no-session"
+    },
+    {
+      "record": 1625,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1631,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1633,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1634,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1652,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1653,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1654,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1664,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1669,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1670,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1675,
+      "reason": "no-session"
+    },
+    {
+      "record": 1676,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1678,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1679,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1684,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1687,
+      "reason": "no-session"
+    },
+    {
+      "record": 1688,
+      "reason": "no-session"
+    },
+    {
+      "record": 1698,
+      "reason": "no-session"
+    },
+    {
+      "record": 1710,
+      "reason": "no-session"
+    },
+    {
+      "record": 1724,
+      "reason": "no-session"
+    },
+    {
+      "record": 1725,
+      "reason": "no-session"
+    },
+    {
+      "record": 1726,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 1728,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1752,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1765,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1766,
+      "reason": "no-session"
+    },
+    {
+      "record": 1769,
+      "reason": "no-session"
+    },
+    {
+      "record": 1774,
+      "reason": "no-session"
+    },
+    {
+      "record": 1775,
+      "reason": "no-session"
+    },
+    {
+      "record": 1778,
+      "reason": "no-session"
+    },
+    {
+      "record": 1779,
+      "reason": "no-session"
+    },
+    {
+      "record": 1785,
+      "reason": "no-session"
+    },
+    {
+      "record": 1786,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1787,
+      "reason": "no-session"
+    },
+    {
+      "record": 1796,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1798,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1800,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1804,
+      "reason": "no-session"
+    },
+    {
+      "record": 1806,
+      "reason": "no-session"
+    },
+    {
+      "record": 1821,
+      "reason": "no-session"
+    },
+    {
+      "record": 1822,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1837,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1841,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1863,
+      "reason": "no-session"
+    },
+    {
+      "record": 1864,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1865,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1875,
+      "reason": "no-session"
+    },
+    {
+      "record": 1876,
+      "reason": "no-session"
+    },
+    {
+      "record": 1882,
+      "reason": "no-session"
+    },
+    {
+      "record": 1883,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1886,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1890,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1892,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1893,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1900,
+      "reason": "no-session"
+    },
+    {
+      "record": 1903,
+      "reason": "no-session"
+    },
+    {
+      "record": 1906,
+      "reason": "no-session"
+    },
+    {
+      "record": 1909,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1910,
+      "reason": "no-session"
+    },
+    {
+      "record": 1919,
+      "reason": "no-session"
+    },
+    {
+      "record": 1936,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1937,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1944,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1957,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1962,
+      "reason": "no-session"
+    },
+    {
+      "record": 1963,
+      "reason": "no-session"
+    },
+    {
+      "record": 1964,
+      "reason": "no-session"
+    },
+    {
+      "record": 1965,
+      "reason": "no-session"
+    },
+    {
+      "record": 1966,
+      "reason": "no-session"
+    },
+    {
+      "record": 1967,
+      "reason": "no-session"
+    },
+    {
+      "record": 1970,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1971,
+      "reason": "no-session"
+    },
+    {
+      "record": 1973,
+      "reason": "no-session"
+    },
+    {
+      "record": 1981,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1982,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 1983,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 1999,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2002,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2005,
+      "reason": "no-session"
+    },
+    {
+      "record": 2006,
+      "reason": "no-session"
+    },
+    {
+      "record": 2007,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2009,
+      "reason": "no-session"
+    },
+    {
+      "record": 2014,
+      "reason": "no-session"
+    },
+    {
+      "record": 2015,
+      "reason": "no-session"
+    },
+    {
+      "record": 2016,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2017,
+      "reason": "no-session"
+    },
+    {
+      "record": 2018,
+      "reason": "no-session"
+    },
+    {
+      "record": 2019,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2020,
+      "reason": "no-session"
+    },
+    {
+      "record": 2022,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2023,
+      "reason": "no-session"
+    },
+    {
+      "record": 2026,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2027,
+      "reason": "no-session"
+    },
+    {
+      "record": 2028,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2030,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2031,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2036,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2041,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2043,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2050,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2051,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2053,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2056,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2058,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2059,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2063,
+      "reason": "no-session"
+    },
+    {
+      "record": 2066,
+      "reason": "no-session"
+    },
+    {
+      "record": 2067,
+      "reason": "no-session"
+    },
+    {
+      "record": 2068,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2073,
+      "reason": "no-session"
+    },
+    {
+      "record": 2081,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2217,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2218,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2221,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2231,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2240,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2241,
+      "reason": "no-session"
+    },
+    {
+      "record": 2245,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2259,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2266,
+      "reason": "no-session"
+    },
+    {
+      "record": 2267,
+      "reason": "no-session"
+    },
+    {
+      "record": 2269,
+      "reason": "no-session"
+    },
+    {
+      "record": 2270,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2271,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2277,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2278,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2299,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2306,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2314,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2319,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2320,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2321,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2322,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2323,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2325,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2326,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2327,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2328,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2329,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2331,
+      "reason": "no-session"
+    },
+    {
+      "record": 2347,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2348,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2356,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2362,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2363,
+      "reason": "no-session"
+    },
+    {
+      "record": 2364,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2366,
+      "reason": "no-session"
+    },
+    {
+      "record": 2383,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2401,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2402,
+      "reason": "no-session"
+    },
+    {
+      "record": 2405,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2407,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2413,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2428,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2433,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2436,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2458,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2462,
+      "reason": "no-session"
+    },
+    {
+      "record": 2466,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2472,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2473,
+      "reason": "no-session"
+    },
+    {
+      "record": 2477,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2480,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2485,
+      "reason": "no-session"
+    },
+    {
+      "record": 2486,
+      "reason": "no-session"
+    },
+    {
+      "record": 2491,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2492,
+      "reason": "no-session"
+    },
+    {
+      "record": 2504,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2505,
+      "reason": "no-session"
+    },
+    {
+      "record": 2506,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2512,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2516,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2523,
+      "reason": "no-session"
+    },
+    {
+      "record": 2527,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2532,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2539,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2540,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2541,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2545,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2552,
+      "reason": "no-session"
+    },
+    {
+      "record": 2553,
+      "reason": "no-session"
+    },
+    {
+      "record": 2556,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2563,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2564,
+      "reason": "no-session"
+    },
+    {
+      "record": 2567,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2571,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2573,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2582,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2585,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2587,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2590,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2593,
+      "reason": "no-session"
+    },
+    {
+      "record": 2595,
+      "reason": "no-session"
+    },
+    {
+      "record": 2598,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2601,
+      "reason": "no-session"
+    },
+    {
+      "record": 2605,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2612,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2621,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2622,
+      "reason": "shared-session"
+    },
+    {
+      "record": 2625,
+      "reason": "no-session"
+    },
+    {
+      "record": 2626,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2628,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2634,
+      "reason": "no-session"
+    },
+    {
+      "record": 2644,
+      "reason": "no-session"
+    },
+    {
+      "record": 2663,
+      "reason": "no-session"
+    },
+    {
+      "record": 2665,
+      "reason": "no-session"
+    },
+    {
+      "record": 2669,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2675,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2679,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2686,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2688,
+      "reason": "no-session"
+    },
+    {
+      "record": 2689,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2690,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2691,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2694,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2695,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2699,
+      "reason": "no-session"
+    },
+    {
+      "record": 2701,
+      "reason": "no-session"
+    },
+    {
+      "record": 2717,
+      "reason": "no-session"
+    },
+    {
+      "record": 2719,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2730,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2732,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2734,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2735,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2736,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2741,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2743,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2744,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2746,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2747,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2748,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2749,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2762,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2763,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2764,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2765,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2768,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2769,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2770,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2772,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2773,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2785,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2787,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2789,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2791,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2792,
+      "reason": "no-session"
+    },
+    {
+      "record": 2799,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2805,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2806,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2807,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2811,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2816,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2829,
+      "reason": "no-session"
+    },
+    {
+      "record": 2840,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2841,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2852,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2853,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2854,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2857,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2858,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2860,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2861,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2863,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2866,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 2868,
+      "reason": "no-session"
+    },
+    {
+      "record": 2869,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2870,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2876,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2877,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2887,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2902,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2908,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2912,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2916,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2920,
+      "reason": "no-session"
+    },
+    {
+      "record": 2933,
+      "reason": "shared-session"
+    },
+    {
+      "record": 2935,
+      "reason": "no-session"
+    },
+    {
+      "record": 2941,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2949,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2954,
+      "reason": "no-session"
+    },
+    {
+      "record": 2956,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2963,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2964,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2970,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2975,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2977,
+      "reason": "shared-session"
+    },
+    {
+      "record": 2979,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2980,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2982,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2983,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2985,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2986,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 2987,
+      "reason": "shared-session"
+    },
+    {
+      "record": 2988,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2989,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2997,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 2999,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3004,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3005,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3009,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3012,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3013,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3014,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3015,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3016,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3017,
+      "reason": "no-session"
+    },
+    {
+      "record": 3018,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3019,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3020,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3021,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3024,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3026,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3028,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3029,
+      "reason": "no-session"
+    },
+    {
+      "record": 3030,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3032,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3033,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3034,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3040,
+      "reason": "no-session"
+    },
+    {
+      "record": 3043,
+      "reason": "no-session"
+    },
+    {
+      "record": 3044,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3047,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3048,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3056,
+      "reason": "no-session"
+    },
+    {
+      "record": 3060,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3061,
+      "reason": "no-session"
+    },
+    {
+      "record": 3062,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3063,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3064,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3066,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3068,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3069,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3070,
+      "reason": "no-session"
+    },
+    {
+      "record": 3071,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3074,
+      "reason": "no-session"
+    },
+    {
+      "record": 3078,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3079,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3080,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3082,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3084,
+      "reason": "no-session"
+    },
+    {
+      "record": 3085,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3086,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3088,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3091,
+      "reason": "no-session"
+    },
+    {
+      "record": 3092,
+      "reason": "no-session"
+    },
+    {
+      "record": 3095,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3098,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3109,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3110,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3111,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3113,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3114,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3118,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3119,
+      "reason": "no-session"
+    },
+    {
+      "record": 3123,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3125,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3126,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3128,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3129,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3130,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3136,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3137,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3138,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3139,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3155,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3160,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3161,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3166,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3175,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3187,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3192,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3198,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3200,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3204,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3222,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3225,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3226,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3249,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3257,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3258,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3263,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3265,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3269,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3276,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3278,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3284,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3289,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3290,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3291,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3297,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3301,
+      "reason": "no-session"
+    },
+    {
+      "record": 3302,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3304,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3311,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3312,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3313,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3314,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3315,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3316,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3317,
+      "reason": "no-session"
+    },
+    {
+      "record": 3324,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3326,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3327,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3328,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3329,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3333,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3335,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3338,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3339,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3340,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3341,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3347,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3350,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3353,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3363,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3366,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3367,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3370,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3372,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3373,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3377,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3378,
+      "reason": "no-session"
+    },
+    {
+      "record": 3388,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3389,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3392,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3393,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3394,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3395,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3397,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3398,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3399,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3400,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3404,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3405,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3413,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3415,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3416,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3417,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3418,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3419,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3420,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3429,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3431,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3438,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3440,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3442,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3456,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3457,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3458,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3459,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3460,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3461,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3467,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3468,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3469,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3470,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3475,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3477,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3478,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3479,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3480,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3481,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3483,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3488,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3489,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3490,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3491,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3493,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3494,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3495,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3496,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3498,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3503,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3504,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3507,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3508,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3510,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3511,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3512,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3513,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3515,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3517,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3518,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3519,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3521,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3522,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3523,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3537,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3544,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3553,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3554,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3557,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3562,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3563,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3564,
+      "reason": "no-session"
+    },
+    {
+      "record": 3566,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3568,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3574,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3575,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3577,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3579,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3587,
+      "reason": "no-session"
+    },
+    {
+      "record": 3589,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3592,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3597,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3598,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3604,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3607,
+      "reason": "no-session"
+    },
+    {
+      "record": 3630,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3634,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3636,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3641,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3642,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3651,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3656,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3657,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3658,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3659,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3661,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3664,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3665,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3666,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3668,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3670,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3671,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3672,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3674,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3675,
+      "reason": "no-session"
+    },
+    {
+      "record": 3676,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3679,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3680,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3682,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3684,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3686,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3687,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3691,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3705,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3707,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3713,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3716,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3721,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3723,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3731,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3736,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3737,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3740,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3744,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3754,
+      "reason": "no-pr"
+    },
+    {
+      "record": 3757,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3758,
+      "reason": "not-merged"
+    },
+    {
+      "record": 3759,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3763,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3766,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3767,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3768,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3769,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3770,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3771,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3772,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3773,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3792,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3795,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3797,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3799,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3810,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3811,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3812,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3813,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3819,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3820,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3823,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3827,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3829,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3834,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3836,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3843,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3844,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3845,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3846,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3848,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3854,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3856,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3857,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3859,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3865,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3866,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3870,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3875,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3876,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3877,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3880,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3887,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 3890,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3892,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3896,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3897,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3900,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3902,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 3903,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3904,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3917,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3922,
+      "reason": "no-session"
+    },
+    {
+      "record": 3925,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3933,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3936,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3939,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3942,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3955,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3965,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3968,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3973,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3974,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3977,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 3980,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3982,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3987,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3988,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 3989,
+      "reason": "shared-session"
+    },
+    {
+      "record": 3995,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4008,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4010,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4014,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4015,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4021,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4022,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4024,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4025,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4026,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4027,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4028,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4029,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4030,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4032,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4038,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4058,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4059,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4060,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4061,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4063,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4065,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4067,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4069,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4072,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4117,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4118,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4125,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4131,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4132,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4133,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4134,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4135,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4136,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4137,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4138,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4139,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4140,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4141,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4142,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4150,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4151,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4152,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4153,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4154,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4155,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4156,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4157,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4158,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4159,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4161,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4163,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4168,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4169,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4170,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4171,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4172,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4173,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4178,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4179,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4180,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4181,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4182,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4183,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4184,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4185,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4186,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4187,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4188,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4189,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4190,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4199,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4202,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4209,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4210,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4212,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4219,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4220,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4221,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4246,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4251,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4252,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4265,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4273,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4283,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4284,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4286,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4287,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4289,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4292,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4294,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4312,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 4314,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4317,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4321,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4326,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4331,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4332,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4333,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4337,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 4343,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4344,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4347,
+      "reason": "no-session"
+    },
+    {
+      "record": 4350,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4353,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4355,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4358,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4359,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4360,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4364,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4366,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4367,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4368,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4369,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4385,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4387,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4388,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4391,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4395,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4432,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4433,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4435,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4439,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4442,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4446,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4448,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4449,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4459,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4461,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4462,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4463,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4464,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4466,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4467,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4469,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4482,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4486,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4495,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4502,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4505,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4521,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4523,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4524,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4548,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4551,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4553,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4555,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4557,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4559,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4560,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4561,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4565,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4566,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4568,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4578,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4579,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4580,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4587,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4589,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4590,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4591,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4593,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4594,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4595,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4596,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4597,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4598,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4599,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4600,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4602,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4603,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4611,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4612,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4613,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4615,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4617,
+      "reason": "no-pr"
+    },
+    {
+      "record": 4618,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4619,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4620,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4631,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4634,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4636,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4637,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4638,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4639,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4640,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4645,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4647,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4648,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4649,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4659,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4673,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4679,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4727,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4728,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4729,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4746,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4747,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 4756,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4764,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 4772,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4781,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4782,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4783,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4785,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4786,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4787,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4790,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4792,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4793,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4794,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4795,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4797,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4798,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4799,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4800,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4802,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4803,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4804,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4805,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4806,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4807,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4809,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4810,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4811,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4812,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4813,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4814,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4815,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4816,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4817,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4818,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4819,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4820,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4824,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4826,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4827,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4828,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 4833,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4845,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4847,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4848,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4849,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4851,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 4899,
+      "reason": "no-transcript"
+    },
+    {
+      "record": 4940,
+      "reason": "shared-session"
+    },
+    {
+      "record": 4960,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5049,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5053,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5075,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5173,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5208,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5255,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5257,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5262,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5269,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5270,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5368,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5437,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5463,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5512,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5540,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5541,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5556,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5557,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5562,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5563,
+      "reason": "nothing-attributed"
+    },
+    {
+      "record": 5580,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5584,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5585,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5587,
+      "reason": "nothing-attributed"
+    },
+    {
+      "record": 5588,
+      "reason": "over-cap"
+    },
+    {
+      "record": 5589,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5595,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5597,
+      "reason": "over-cap"
+    },
+    {
+      "record": 5598,
+      "reason": "shared-session"
+    },
+    {
+      "record": 5599,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5601,
+      "reason": "over-cap"
+    },
+    {
+      "record": 5602,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5605,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5643,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5666,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 5670,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5694,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5706,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 5757,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5767,
+      "reason": "no-worktree"
+    },
+    {
+      "record": 5768,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5769,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5770,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5771,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5772,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 5833,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5929,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 5996,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5997,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5998,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 5999,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6000,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6001,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6002,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6003,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6009,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6010,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6018,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6019,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6020,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6021,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6053,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6062,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6102,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6109,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6110,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6112,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6114,
+      "reason": "no-session"
+    },
+    {
+      "record": 6117,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6118,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6120,
+      "reason": "no-session"
+    },
+    {
+      "record": 6142,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6143,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6145,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6146,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6147,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6148,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6149,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6150,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6151,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6152,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6161,
+      "reason": "driver-lane"
+    },
+    {
+      "record": 6181,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6222,
+      "reason": "record-in-several-runs"
+    },
+    {
+      "record": 6283,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6284,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6321,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6344,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6350,
+      "reason": "no-session"
+    },
+    {
+      "record": 6352,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6383,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6389,
+      "reason": "no-session"
+    },
+    {
+      "record": 6403,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6421,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6455,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6483,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6488,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6564,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6614,
+      "reason": "not-size-medium"
+    },
+    {
+      "record": 6626,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6627,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6628,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6629,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6630,
+      "reason": "no-session"
+    },
+    {
+      "record": 6631,
+      "reason": "shared-session"
+    },
+    {
+      "record": 6659,
+      "reason": "not-size-medium"
+    }
+  ]
+}

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+ CommonJS, `node --test`.
 
-**Spec:** `.claude-tweaks/pipelines/2026-12-11T080715-spec-6954/work/6954-spec.md` (record #6954)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-12-11T080715-spec-6954/work/6954-spec.md` (record #6954)
 
 Scope keywords: questionText, cardFields, HELD_EVENT_MAX, questions-carry-card
 

@@ -11,6 +11,10 @@ description: Use when changing how the engine's Build or Review step runs a try,
 
 ## Key Patterns
 
+### The medium items come from a builder whose set is frozen once built
+
+`tools/engine-replay-set.js` (logic in `tools/engine-replay-score/build-set.js`, #7007) builds the medium item folders by the rule fixed on 2026-12-11. The set it writes is frozen once built: it selects every item before writing any folder, refuses (exit 1, nothing written) when a folder already in the set is no longer chosen, and records the rule in `rule.json`. Any change to its checks keeps selection ahead of every write.
+
 ### Shared decisions live in engine modules; the order is mirrored by hand
 
 The harness calls the engine's modules (`build.runBuild`, `build.afterBuild`, `build.tripConventions`, `testStep.runTest`, `baseTest.compareWithBase`, `review.runReview`, `findings.mergePass`, `tries.afterEnds`) and judges each try through `plugin/bin/lib/engine/judge-try.js` (`launchEnd`, `buildEnd`, `reviewEnd`, `continueEnd`), which `run-item.js`'s `judge` and `judgeReview` also call. The order of tries, visits and trips is mirrored by hand in `tools/engine-replay-score/score-item.js`: `buildTries` follows `implementPhase`, `buildVisits` follows `checksPhase` and `conventionTrip`, `reviewTries` follows `reviewPhase`, and `score()`'s trip loop follows `testPhase` (the base comparison, then the `tests-failed` trip on a green base), `routePhase` (the `finding` trip) and `tripBack` (all trips on one counter against `proc.roundTrips`). Each mirror's comment names the engine function it follows.
@@ -25,7 +29,7 @@ When you change one of those engine functions:
 
 `plugin/engine/scored.json` holds a hash of `plugin/engine/process.json`, `plugin/engine/briefs/` and `docs/workers/` (`tools/engine-replay-score/stamp.js`). `tests/bin-lib/engine/scored-stamp.test.js` turns red when one of them changes, or a new file appears under them, after the last scoring run. The stamp says the files were scored, not that they are good.
 
-- To clear it, run `node tools/engine-replay-score.js <replay set>` with a replay set kept outside every repository (one folder per item holding `issue.md`, `base` and `merged.diff`; `docs/engine-setup.md`), compare the lines with the previous run's, and commit the rewritten `scored.json` with the change it scored. The harness writes the stamp only when every item ran.
+- To clear it, run `node tools/engine-replay-score.js <replay set>` with a replay set kept outside every repository (one folder per item holding `issue.md`, `base` and `merged.diff`, and optionally a `size` file reading `medium` — no `size` file means a small item; `docs/engine-setup.md`), compare the lines with the previous run's, and commit the rewritten `scored.json` with the change it scored. The harness writes the stamp only when every item ran.
 - Only the default run (no `--route` or `--items`: the small route on the small items) writes the stamp. A run with `--route medium` or `--items medium` that scores every item still exits 0 and prints `no stamp written: one stamp for each route is not in this release`, so the stamp test stays red; clear it with a default run.
 - Never edit `scored.json` or its hash by hand, and never weaken `stamp.js` or the stamp test to get green: both are on the project card's guarded list and in `merge-sensitive-paths`.
 - A new brief (a later station's worker step) is unscored until the harness runs that step. The stamp test names it (`... is not in the stamp: score it`); extend `score` in `score-item.js` to run the step before writing a stamp over it.
