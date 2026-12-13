@@ -105,6 +105,16 @@ test('merge is offered only at the facts step, for the three facts that hold', (
   assert.throws(() => offersFor('accept', { atFacts: true }), /no row/);
 });
 
+test('a hold at the plan station says change runs the planner again with the note; a Build hold keeps its text', () => {
+  const plan = questionText(input('no-valid-card', { station: 'plan' })).split('\n');
+  assert.strictEqual(plan[0], 'Held at Plan · widgets #7 · two tries ended without a valid card');
+  assert.ok(plan.includes('  /answer change <note>    back to Plan: the planner runs again with your note, then Build, Test, Review and Merge'), plan.join('\n'));
+  assert.ok(!plan.join('\n').includes('back to Build'), plan.join('\n'));
+  const build = questionText(input('no-valid-card')).split('\n');
+  assert.ok(build.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), build.join('\n'));
+  assert.deepStrictEqual(build.filter((l, i) => l !== plan[i]).length, 2, 'only the heading and the change line differ');
+});
+
 test('a question without a pull request offers change and stop with their no-pull-request texts', () => {
   const text = questionText(input('third-trip-back', { station: 'test' }));
   const lines = text.split('\n');

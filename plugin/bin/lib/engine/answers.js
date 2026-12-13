@@ -26,6 +26,7 @@ const WORDS = freezeAll({
     usage: '/answer change <note>',
     withPr: 'close the pull request; back to Build with your note, then Test, Review and Merge again',
     withoutPr: 'back to Build with your note, then Test, Review and Merge again',
+    plan: 'back to Plan: the planner runs again with your note, then Build, Test, Review and Merge', // a hold at plan · write (#7021)
     accepting: 'the issue is opened again; back to Build with your note, on a fresh branch from main;\na second pull request follows',
     again: 'have a build undo it, with your note',
   },
