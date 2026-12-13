@@ -4,7 +4,6 @@ files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/worker.js
   - plugin/bin/lib/verify/extract.js
-  - tools/engine-test-step-ci.js
 ---
 
 # Check a Change Under the Engine Sandbox Before Merging
@@ -42,11 +41,11 @@ files:
 - **Red flags:** a hint that names no file (the card's test commands name no `--exclude-from` list, so the fix is in the test).
 
 ### 5. Read the exit code
-- **Action:** check `echo $?`, or read the CI step the wrapper `tools/engine-test-step-ci.js` runs, which prints `engine-test-step: running engine sandbox in {working copy}` and then the command's output unchanged.
+- **Action:** check `echo $?`, or read the CI job `engine sandbox (macOS)`, whose step runs the command itself.
 - **Should feel:** unambiguous. 0 means the tests passed and the guard check held; 1 means a test failed, a signal interrupted the run (`engine sandbox: the run was interrupted: {reason}`), or a guard check missed; 2 means nothing was verdict-worthy.
 - **Should understand:** exit 2 lines are `engine sandbox: the engine's test sandbox exists on macOS only`, `engine sandbox: the test sandbox could not start on this machine: …`, `engine sandbox: the tests could not be run: …`, and `the log file could not be written` or `the temporary tree could not be removed` after a pass; none says the change is bad or good.
 - **Red flags:** exit 2 on a Mac whose sandbox should start (the launch detail names why); an interrupted run read as a pass.
 
 ## Origin
 
-- Created during the build of #7003 (run `2026-12-12T194010-spec-7003`), which added the `engine sandbox` command, moving the check out of `tools/engine-test-step-ci.js` (#6946) into `plugin/bin/lib/engine/sandbox-check.js`.
+- Created during the build of #7003 (run `2026-12-12T194010-spec-7003`), which added the `engine sandbox` command, moving the check out of the CI wrapper tool under `tools/` (#6946) into `plugin/bin/lib/engine/sandbox-check.js`.

@@ -1,7 +1,7 @@
 'use strict';
 // engine sandbox (#7003): runs a checkout's whole test set through the engine's own Test step (test-step.js's runTest) under
 // its macOS test sandbox, in a standalone clone at the engine's path length, and reports. Moved here from
-// tools/engine-test-step-ci.js (#6946), which is now a thin wrapper over runSandboxCheck.
+// a maintainer-side CI tool (#6946) that #7004 retired: the engine sandbox workflow calls the command itself.
 //
 // The clone. The checkout is cloned standalone (--no-hardlinks, detached at its HEAD) into <item>/work, where item is the folder
 // checkpoint.js's itemDir gives an engine item under a temporary engine folder. A standalone clone, because a linked
