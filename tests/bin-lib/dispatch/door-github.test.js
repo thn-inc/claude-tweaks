@@ -231,6 +231,8 @@ test('door end to end: readDoorFacts over createDoorGithub gives the engine verd
     if (a === 'graphql') return graphql(node({ labels: { nodes: [{ name: 'ready' }, { name: 'auto:build' }, { name: 'size:low' }] }, body: 'Do it.\n\n### Key Files\n- src/a.js\n' }));
     if (a === 'repos/o/r') return 'main\n';
     if (a === 'repos/o/r/issues/7/events') return JSON.stringify(labeled) + '\n';
+    // the door's given-back read (#7017): no engine comment on this item
+    if (a === 'repos/o/r/issues/7/comments') return '';
     if (a === 'repos/o/r/collaborators/boss/permission') return JSON.stringify({ permission: 'admin', role_name: 'admin' });
     if (a.startsWith('repos/o/r/contents/.claude-tweaks/project-card.yml')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(card), sha: 'cafe0123456' });
     if (a.startsWith('repos/o/r/contents/')) throw fail('gh: Not Found (HTTP 404)'); // the claim and the policy file

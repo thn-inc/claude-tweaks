@@ -11,6 +11,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { endFor, endUnheldClaim, WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine } = require(path.join(LIB, 'engine', 'end'));
 const { WITHHELD_TEXT } = require(path.join(LIB, 'walkthrough', 'redact'));
+const { grantStep } = require(path.join(LIB, 'engine', 'run-item'));
 const { makeState, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const workspace = require(path.join(LIB, 'engine', 'workspace'));
@@ -48,6 +49,24 @@ function seedItem(w, { pr = 52, claimed = true, extra = {}, runId = w.ctx().runI
 const closing = (w) => w.comments.filter((c) => c.body.startsWith('The engine has stopped this item: '));
 const stoppedEvents = (w) => w.events().filter((e) => e.kind === 'stopped');
 const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
+
+test('a given-back ending is finished by the give-back act (run-item.js\'s grantStep), never by endFor', (t) => {
+  const { w, s } = seeded(t, { extra: { question: null, ending: { reason: 'given-back', commented: false, where: 'plan', need: 'tool', words: 'a linter', built: null, points: 0.5 } } });
+  checkpoint.writeAdmit(w.itemDir, { wider: true });
+  const r = grantStep(s, checkpoint.readCheckpoint(w.itemDir));
+  assert.deepStrictEqual([r.end, r.need, r.text], ['given-back', 'tool', 'given back at Plan: needs a tool that is not there']);
+  // not the stop path: no closing comment, one given-back comment, one given-back event, no stopped event
+  assert.deepStrictEqual(closing(w), []);
+  assert.strictEqual(w.comments.filter((c) => c.body.endsWith('<!-- engine-given-back widgets#7 tool -->')).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 0);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('endFor refuses a reason it has no end for, a given-back ending included, and changes nothing', (t) => {
+  const { w, s } = seeded(t, { extra: { question: null } });
+  assert.throws(() => endFor(s, 'given-back'), /endFor has no end for 'given-back'/);
+  assert.deepStrictEqual([closing(w), stoppedEvents(w).length, fs.existsSync(w.itemDir)], [[], 0, true]);
+});
 
 for (const reason of ['stop', 'grant-removed']) {
   test(`AC9: every end without a merge leaves the same things (${reason})`, (t) => {

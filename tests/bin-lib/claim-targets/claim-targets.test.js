@@ -1164,7 +1164,7 @@ test('(c) stale target: conditional write re-claims with the blob sha', () => {
 test('(d) second target live: first target released with the abort reason, exit 3, holder JSON', () => {
   const { ghApi, calls } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = post-write verification, 3rd = release's fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = post-write verification, 3rd = release's fresh read
       721: [readOk(liveMarker('otherRun'), 'sha721')],
     },
     writes: {
@@ -1217,7 +1217,7 @@ test('(e) --keep-going: contest recorded in skipped, no release, exit 0', () => 
 test('(f) transient read failure: first released, exit 4, error named', () => {
   const { ghApi, calls } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')],
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')],
       721: [readFail('network-failure')],
     },
     writes: { 720: [writeOk, writeOk] },
@@ -1422,7 +1422,7 @@ test('(m4) #2073/#2329: one target unverified, a second already confirmed-claime
     // read-back never confirms it — not even across the #2329 retry window —
     // triggering the default all-or-abort.
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = its own verification, 3rd = release's fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = its own verification, 3rd = release's fresh read
       721: [readAbsent], // every read-back (verify retries AND the release fresh read) repeats this same still-absent entry
     },
     writes: {
@@ -1444,7 +1444,7 @@ test('(m4) #2073/#2329: one target unverified, a second already confirmed-claime
   // fix). Its fresh read still finds the target absent, so it lands in
   // releaseFailed (visible on stdout) rather than silently riding out its
   // TTL unreleased with no bot:in-progress marker pointing at it.
-  assert.deepEqual(body.releaseFailed, [{ issue: 721, error: 'absent' }], "721's unverified write is named, not silently dropped, even though the release attempt itself can't confirm it landed");
+  assert.deepEqual(body.releaseFailed, [{ issue: 721, error: "not this run's live claim (absent)" }], "721's unverified write is named, not silently dropped, even though the release attempt itself can't confirm it landed");
   assert.equal(calls.filter((a) => isWrite(a, '721')).length, 1, '721 is never tombstoned — the release fresh read still sees it absent, so writeClaimBlob is never called for it (nothing there to safely overwrite)');
   assert.ok(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'edit' && a[2] === '720' && a.includes('--remove-label')));
 });
@@ -1471,6 +1471,42 @@ test('(m5) #2329: an unverified target that a later fresh read confirms DID land
   assert.deepEqual(body.releaseFailed, []);
   assert.equal(calls.filter((a) => isWrite(a, '775')).length, 2, 'the original claim write, plus exactly one release/tombstone write once the fresh read confirmed it landed');
   assert.ok(ghCalls.some((a) => a[0] === 'issue' && a[1] === 'edit' && a[2] === '775' && a.includes('--remove-label')));
+});
+
+test('(m5b) #4265: the release fresh read shows a competing run\'s live claim -> never tombstoned, named in releaseFailed, label kept', () => {
+  const { ghApi, calls } = makeGhApi({
+    reads: { 776: [readAbsent, readAbsent, readAbsent, readAbsent, readOk(liveMarker('other-run'), 'sha776-other')] },
+    writes: { 776: [writeOk, writeOk] },
+  });
+  const { gh, calls: ghCalls } = makeGh({});
+  const { deps, io } = baseDeps({ ghApi, gh });
+
+  const code = run(['--run-id', 'r1', '--targets', '776'], deps);
+
+  assert.equal(code, 5);
+  const body = JSON.parse(io.out[0]);
+  assert.deepEqual(body.released, []);
+  assert.deepEqual(body.releaseFailed, [{ issue: 776, error: "not this run's live claim (live)" }]);
+  assert.equal(calls.filter((a) => isWrite(a, '776')).length, 1, 'only the original claim write — no tombstone over the competitor');
+  assert.ok(!ghCalls.some((a) => a[2] === '776' && a.includes('--remove-label')), "the competitor's label is not stripped");
+});
+
+test('(m5c) #4265: the release fresh read is unreadable -> never tombstoned, named in releaseFailed', () => {
+  const { ghApi, calls } = makeGhApi({
+    reads: { 777: [readAbsent, readAbsent, readAbsent, readAbsent, readOk('not json', 'sha777-bad')] },
+    writes: { 777: [writeOk, writeOk] },
+  });
+  const { gh } = makeGh({});
+  const { deps, io } = baseDeps({ ghApi, gh });
+
+  const code = run(['--run-id', 'r1', '--targets', '777'], deps);
+
+  assert.equal(code, 5);
+  const body = JSON.parse(io.out[0]);
+  assert.deepEqual(body.released, []);
+  assert.equal(body.releaseFailed.length, 1);
+  assert.match(body.releaseFailed[0].error, /^not this run's live claim \(/);
+  assert.equal(calls.filter((a) => isWrite(a, '777')).length, 1);
 });
 
 test('(m6) #2329: read-back retry recovers from a transient stale read on the contents-API path -> claimed, exit 0', () => {
@@ -1544,7 +1580,7 @@ test('(m7) #2329: the git-CAS read-back path never retries — one check even wh
 test('write conflict (lost race): contested exit 3, all-or-abort release, holder from a best-effort re-read', () => {
   const { ghApi, calls } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = post-write verification, 3rd = abort-release fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = post-write verification, 3rd = abort-release fresh read
       721: [readAbsent, readOk(liveMarker('winnerRun'), 'sha721-after')], // 2nd = holder re-read after the lost race
     },
     writes: {
@@ -1576,7 +1612,7 @@ test('write conflict (lost race): contested exit 3, all-or-abort release, holder
 test('write conflict (409 sha-mismatch on the conditional write): contested exit 3, same handling as a 422 lost race (#723)', () => {
   const { ghApi, calls } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = post-write verification, 3rd = abort-release fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = post-write verification, 3rd = abort-release fresh read
       721: [readOk(liveMarker('otherRun', new Date(NOW - 100 * 3600 * 1000).toISOString()), 'sha721'), // stale -> reclaim attempt
         readOk(liveMarker('winnerRun'), 'sha721-after')], // holder re-read after the lost race
     },
@@ -1697,7 +1733,7 @@ test('write secondary-rate-limit under --keep-going: skipped as transient, exit 
 test('abort-release write failure: target lands in releaseFailed, not released, exit code unchanged (#723)', () => {
   const { ghApi, calls } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = post-write verification, 3rd = release's fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = post-write verification, 3rd = release's fresh read
       721: [readOk(liveMarker('otherRun'), 'sha721')],
     },
     writes: {
@@ -1752,7 +1788,7 @@ test('claim write threads expectedContent = the content this write decision read
 test('abort-release rollback write threads expectedContent = the fresh content releaseClaimedThisRun re-read (#787 residual finding)', (t) => {
   const { ghApi } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')], // 2nd = post-write verification, 3rd = rollback's fresh read
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')], // 2nd = post-write verification, 3rd = rollback's fresh read
       721: [readOk(liveMarker('otherRun'), 'sha721')],
     },
     writes: {
@@ -1768,7 +1804,7 @@ test('abort-release rollback write threads expectedContent = the fresh content r
   assert.equal(code, 3);
   assert.equal(writeSpy.mock.calls.length, 2, 'the initial claim write plus the rollback release write');
   const rollbackOpts = writeSpy.mock.calls[1].arguments[3];
-  assert.equal(rollbackOpts.expectedContent, 'irrelevant', "rollback write's expectedContent is the fresh read's content, not the original claim read's");
+  assert.equal(rollbackOpts.expectedContent, liveMarker('r1'), "rollback write's expectedContent is the fresh read's content, not the original claim read's");
 });
 
 // #3065: repo-slug resolution timeout classification. A fake `gh` whose
@@ -3415,7 +3451,7 @@ test('station: a recording stationEvent leaves exit code and stdout identical to
 test('station: a rolled-back partial claim closes its build visit with exited build stopped; --keep-going rolls back nothing', () => {
   const { ghApi } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')],
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')],
       721: [readOk(liveMarker('otherRun'), 'sha721')],
     },
     writes: { 720: [writeOk, writeOk] },
@@ -3452,7 +3488,7 @@ test('station: a rolled-back partial claim closes its build visit with exited bu
 test('station: a rollback whose release write fails (releaseFailed) emits no build exit', () => {
   const { ghApi } = makeGhApi({
     reads: {
-      720: [readAbsent, confirmRead(), readOk('irrelevant', 'sha720-release')],
+      720: [readAbsent, confirmRead(), confirmRead('r1', 'sha720-release')],
       721: [readOk(liveMarker('otherRun'), 'sha721')],
     },
     writes: { 720: [writeOk, writeFail('network-failure')] },

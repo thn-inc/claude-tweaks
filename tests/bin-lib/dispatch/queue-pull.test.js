@@ -4558,6 +4558,7 @@ function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n
       return JSON.stringify({ data: { repository: { issue: { number, title: `t${number}`, body: bodyOf(number), state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } });
     }
     if (/\/issues\/\d+\/events$/.test(what)) return `${JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' })}\n`;
+    if (/\/issues\/\d+\/comments$/.test(what)) return ''; // the door's given-back read (#7017): no engine comment
     if (/\/collaborators\/build-admin\/permission$/.test(what)) return JSON.stringify({ permission: 'admin' });
     if (/^repos\/[^/]+\/[^/]+$/.test(what)) return 'main\n';
     if (what.includes('/contents/.claude-tweaks/project-card.yml?')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(doorWorld.CARD), sha: 'abcdef0123456789' });

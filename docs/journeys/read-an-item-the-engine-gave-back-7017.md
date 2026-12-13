@@ -1,0 +1,66 @@
+---
+files:
+  - plugin/bin/lib/engine/give-back.js
+  - plugin/bin/lib/engine/given-back-marker.js
+  - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/shapes.js
+  - tests/bin-lib/engine/give-back.test.js
+---
+
+# Read an Item the Engine Gave Back
+
+**Persona:** the maintainer of a repository where the engine runs with both `engine-takes-small` and `engine-takes-wider` on. They find that the engine has handed one of their granted items back instead of building it.
+**Goal:** understand why the engine gave the item back and what it spent, see which lane holds the item now, and decide whether to let a session build it or to edit the issue so the engine can take it again.
+**Entry point:** a `ready` issue with an `auto:build` grant on which the engine has just posted its given-back comment. This happens at Plan, at Build on a builder's `Needs:` line, or after a build visit at the ceiling with no split left.
+**Success state:** the maintainer knows the need (or "proved large"), the station and the points spent. They see the item listed as given back in `engine status`, and they either start a session-lane pull (`/claude-tweaks:dispatch #N`) or delete the comment after editing the need away. Either way the next lane starts the item fresh from main.
+
+## Steps
+
+### 1. Read the given-back comment
+- **URL:** the issue's comments on GitHub (the engine's own comment, whose last line is `<!-- engine-given-back {repository name}#{n} {need} -->`)
+- **Action:** open the issue and read the engine's newest comment.
+- **Should feel:** told plainly and once. There is no question to answer, no card and no buttons. It reads as one report of what happened and what it cost.
+- **Should understand:**
+  - The first line names the station: `at Plan`, `at Build`, or the proved-large line. The second line gives the need in the worker's own words, marked "not checked".
+  - `Spent {points} points.` is the item's spend so far. At Plan the line also says `Nothing was built.`; at Build it says what the builder did.
+  - The engine has already released its claim, closed the pull request and deleted its branch. The issue keeps `ready` and its grant.
+  - The comment names the plugin release from which the session lane's queue reads it, and the `/claude-tweaks:dispatch #N` line that builds it at once.
+  - The worker's words never carry a secret, a mention that notifies anyone, or a second marker. They are scrubbed, redacted, neutralized and cut at 200 characters.
+- **Red flags:**
+  - Two given-back comments for one give-back (a kill and a rerun posted twice).
+  - A question or card posted with it.
+  - `ready` or `auto:build` removed from the issue.
+  - The engine's branch still on GitHub.
+
+### 2. See the item in `engine status`
+- **URL:** the terminal, `engine status`, in the "not with the engine · {repo}" block
+- **Action:** run `engine status` on the engine's machine.
+- **Should feel:** accounted for. The item is not lost between lanes: it shows in the count line as `given back 1` and on its own line underneath.
+- **Should understand:**
+  - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`.
+  - Each line comes from the comment itself, since the item's folder on the engine's machine is gone. A comment edited out of shape still shows, with `given back (its comment no longer reads as written)`.
+  - The engine reads nothing more of this item after the give-back's last step. It does not watch the issue.
+- **Red flags:**
+  - The item listed as the engine's, or missing from the block.
+  - A line naming a person's quoted marker (a comment with the marker by another login counts for nothing).
+
+### 3. Let the session lane take it, or hand it back to the engine
+- **URL:** the issue on GitHub, or a session running `/claude-tweaks:dispatch #N`
+- **Action:** either start a session-lane pull with `/claude-tweaks:dispatch #N`, or edit the issue so the need is gone and then delete the given-back comment.
+- **Should feel:** the maintainer's choice, cheap either way. The comment is the only switch, and it is visible on the issue.
+- **Should understand:**
+  - While the comment stands, the door gives the item to the session lane with reason `given-back`, whatever the setting line says. The door reads the comment only when a claim, the issue's state, a blocker or a failing base has not already decided.
+  - A blocker still waits first (mark 4 before mark 6), and given-back wins over `set-aside` (mark 6 before mark 7).
+  - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan.
+  - When the engine takes the item again, it starts from main with a new checkpoint. Nothing of the given-back visit is kept.
+- **Red flags:**
+  - The engine taking the item while the comment stands.
+  - A session lane on an older release leaving a given-back item to the engine with no lane taking it (the mixed-release case the comment's release line warns about).
+
+## Origin
+- Created during build of #7017 (factory v7 slice 4, the give-back act)
+- Steps 1-3 built in this session
+- Related specs: #6997 (the order), #7012 (Door as one function), #7020 (Event examples for the medium route)

@@ -91,12 +91,12 @@ test('several marks at once: the first in the table order decides, and without t
 });
 
 // What each mark gives when it is the first present; factsWith(set, line) is base() with every named mark put on
-// (claim 'foreign'; granted false; blockedBy ['#5']; a body ending in MARKER; size:medium for not-small and size;
+// (claim 'foreign'; granted false; blockedBy ['#5']; a body ending in MARKER; a given-back comment; size:medium for not-small and size;
 // setAside; subIssues 2; a body of LONG; the SCREEN card; OVER conventions), the setting line as given.
 const CARRY = {
   claim: ['outside', 'claimed'], 'not-in-line': ['outside', 'not-in-line'],
   blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
-  'failing-base': ['session', 'failing-base'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
+  'failing-base': ['session', 'failing-base'], 'given-back': ['session', 'given-back'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
   'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
   paths: ['session', 'screen-path'], 'conventions-too-long': ['session', 'conventions-too-long'],
   'too-long': ['session', 'body-too-long'], 'too-large': ['session', 'large'], size: { on: ['engine', 'medium'] },
@@ -115,15 +115,16 @@ const factsWith = (on, line) => {
     issue: { state: 'OPEN', labels, body, parent: null, subIssues: on.has('part-of-an-order') ? 2 : 0 },
     ...(on.has('claim') ? { claim: 'foreign', claimDetail: 'claimed by run r-1' } : {}),
     granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'),
+    givenBack: on.has('given-back') ? { id: 100, body: 'given back' } : null,
     setting: { small: line === 'on', wider: line === 'on' },
     ...(line === 'on' && labels === MEDIUM ? { keyFileSizes: [{ path: 'src/a.js', chars: on.has('too-large') ? 180003 : 300 }] } : {}),
   });
 };
 test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
   assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'on').map((m) => m.name),
-    ['claim', 'not-in-line', 'blocked', 'failing-base', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'too-large', 'size']);
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'given-back', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'too-large', 'size']);
   assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'off').map((m) => m.name),
-    ['claim', 'not-in-line', 'blocked', 'failing-base', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
+    ['claim', 'not-in-line', 'blocked', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
   // a size:low issue with a body of LONG and a screen-path key file: screen-path behind the line, body-too-long without it
   const longScreen = (line) => issue({ body: LONG }, { ...SCREEN, setting: { small: line === 'on', wider: line === 'on' } });
   assert.deepStrictEqual(said(verdict(longScreen('on'), RELEASE)), ['session', 'screen-path']);
@@ -480,6 +481,80 @@ test('with no process the reader reads the card for an oversized body (check 8 i
   assert.deepStrictEqual(said(verdict(g, RELEASE)), ['session', 'body-too-long']);
 });
 
+// Mark 6 (#7017): the engine's own give-back comment, read from the issue's comments only when marks 1 to 5 did not decide.
+const GB = (need = 'network', name = 'widgets', n = 7) => `<!-- engine-given-back ${name}#${n} ${need} -->`;
+const note = (w, body, o = {}) => { w.comments.push({ number: 7, id: 100 + w.comments.length, login: 'engine-bot', body: `The engine gives this item back.\n\n${body}`, ...o }); return w; };
+const seen = (w, text = null) => { if (text) policyFile(w, text); return said(verdict(read(w), RELEASE)); };
+
+test('AC6.1: a given-back comment of the engine is the session lane\'s, with the setting line on and with it absent', () => {
+  assert.deepStrictEqual(seen(note(world(), GB())), ['session', 'given-back']);
+  assert.deepStrictEqual(seen(note(world(), GB()), 'engine-takes-small: on\nengine-takes-wider: on\n'), ['session', 'given-back']);
+  const f = read(note(world(), GB()));
+  assert.deepStrictEqual([f.givenBack.id, verdict(f, RELEASE).text], [100, "acme/widgets#7 was given back by the engine: it is the session lane's while that comment stands"]);
+});
+
+test('AC6.2: the same marker by another login is no match', () => {
+  const w = note(world(), GB(), { login: 'a-person' });
+  assert.strictEqual(read(w).givenBack, null);
+  assert.deepStrictEqual(said(verdict(read(w), RELEASE)), ['engine', 'small']);
+});
+
+test('AC6.3: after the comment is deleted the verdict is what the other marks give', () => {
+  const w = note(world(), GB());
+  assert.deepStrictEqual(seen(w), ['session', 'given-back']);
+  w.comments.length = 0;
+  assert.deepStrictEqual(seen(w), ['engine', 'small']);
+});
+
+test('AC5.1: the marker with trailing spaces matches', () => {
+  assert.deepStrictEqual(seen(note(world(), `${GB()}   \n\n`)), ['session', 'given-back']);
+});
+
+test('AC5.2: the marker followed by a further line does not match', () => {
+  assert.strictEqual(read(note(world(), `${GB()}\nand more`)).givenBack, null);
+});
+
+test('AC5.3: another issue number or another repository does not match', () => {
+  assert.strictEqual(read(note(world(), GB('network', 'widgets', 8))).givenBack, null);
+  assert.strictEqual(read(note(world(), GB('network', 'gadgets', 7))).givenBack, null);
+  assert.strictEqual(read(note(world(), GB('nonsense'))).givenBack, null);
+});
+
+test('AC5.4: two engine comments with the marker match once, the newest kept', () => {
+  const w = note(note(world(), GB('network'), { id: 300 }), GB('tool'), { id: 200 });
+  const f = read(w);
+  assert.deepStrictEqual([f.givenBack.id, verdict(f, RELEASE).reason], [300, 'given-back']);
+});
+
+test('mark 5 before mark 6: an issue with the failing-base body marker and a given-back comment is failing-base', () => {
+  const w = note(withIssue(world(), { body: `A body.\n${MARKER}\n` }), GB());
+  assert.deepStrictEqual(seen(w), ['session', 'failing-base']);
+});
+
+test('AC7.1: the marker comment and a set-aside give given-back (mark 6 before mark 7)', () => {
+  const w = note(world({ events: [asideEvent] }), GB());
+  assert.deepStrictEqual(seen(w), ['session', 'given-back']);
+  const medium = note(withIssue(world(), { labels: MEDIUM }), GB());
+  assert.deepStrictEqual(seen(medium), ['session', 'given-back']);
+});
+
+test('AC7.2 AC10.1: an open blocker and the marker comment wait (mark 4 before mark 6), and no comments are read', () => {
+  const w = note(withIssue(world(), { body: 'Blocked by #5\n\n### Key Files\n\n- `src/a.js`\n' }), GB());
+  w.issues.set(5, goodIssue({ number: 5 }));
+  const f = read(w);
+  assert.deepStrictEqual([said(verdict(f, RELEASE)), f.givenBack], [['waits', 'blocked'], null]);
+  assert.deepStrictEqual(w.commentReads, []);
+  const clear = world();
+  read(clear);
+  assert.deepStrictEqual(clear.commentReads, [7], 'an item the first marks leave undecided has its comments read once');
+});
+
+test('a failed comments read throws GithubError', () => {
+  const w = world();
+  w.commentsDown = true;
+  assert.throws(() => read(w), (e) => e instanceof GithubError && /comments of acme\/widgets#7/.test(e.message));
+});
+
 test('gatherDoor everything: true reads the card for a not-small item, which the early mark otherwise stops before', () => {
   const medium = () => withIssue(world(), { labels: MEDIUM });
   const without = door.gatherDoor({ github: medium().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc });
@@ -588,7 +663,7 @@ test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium it
   };
   const w = keyed(MEDIUM);
   const g = gather(w, ON);
-  assert.deepStrictEqual(Object.keys(g.facts).sort(), ['repo', 'number', 'issue', 'claim', 'claimDetail', 'granted', 'setAside', 'blockedBy', 'card', 'keyFiles', 'keyFileSizes', 'conventionChars', 'setting', 'settingUnread'].sort());
+  assert.deepStrictEqual(Object.keys(g.facts).sort(), ['repo', 'number', 'issue', 'claim', 'claimDetail', 'granted', 'setAside', 'blockedBy', 'card', 'keyFiles', 'keyFileSizes', 'conventionChars', 'setting', 'settingUnread', 'givenBack'].sort());
   assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'src/a.js', chars: 300 }, { path: 'docs/x', chars: 0 }, { path: 'gone.js', chars: 0 }, { path: './y', chars: 0 }]);
   const text = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `src/a.js`\n' });
   text.files.set('src/a.js', { text: 'héllo' });

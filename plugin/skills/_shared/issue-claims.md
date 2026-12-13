@@ -337,9 +337,11 @@ default (releasing every other target this invocation did confirm, **plus** this
 itself), downgraded to a per-target skip under `--keep-going`. The all-or-abort release attempts
 this target too — via a fresh, later read distinct from the ones the retry window already spent —
 because that later read either confirms it as this run's own live claim (in which case it is
-tombstoned and released like any other, so a later run can reclaim it immediately) or still finds
-it absent/unreadable (in which case the release is a no-op and the target is surfaced in
-`releaseFailed`, not silently retried a second time). Either way the target is never left
+tombstoned and released like any other, so a later run can reclaim it immediately) or finds
+anything else (#4265) — absent, unreadable, tombstoned, stale, or a live claim under another run's
+`runId` (this run's write lost the race). Then nothing is written, the blob and its label stay as
+found, and the target is surfaced in `releaseFailed` as `not this run's live claim (<state>)`, not
+silently retried a second time; a competing live claim is never tombstoned. Either way the target is never left
 invisibly holding a claim until TTL — visible in `released` or `releaseFailed`, never dropped from
 both. A read-back that GitHub refuses for permissions stays `claim-unverified` (exit `5`): the write
 was accepted and only its confirmation was refused, so exit `7` covers the claim read and write only.
