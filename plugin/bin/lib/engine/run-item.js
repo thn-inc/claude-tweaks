@@ -135,6 +135,7 @@ function materialOf(s, cp, { forWorker = false } = {}) {
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
 async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
+  if (keyOf(where) === keyOf(PLAN_WRITE)) return planAgain(s, { reason, where, tryNo, material, patch });
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
     let failingOutput = '';
@@ -161,6 +162,22 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
   }
   mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason, ...(note === undefined ? {} : { note }) });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
+  return null;
+}
+
+// A change answer to a hold at plan · write (#7021): the plan visit starts again, never Build. Its material (the note with it)
+// is on disk before the move, and planPhase hands the note to the planner. The move clears the visit's ends and the plan
+// station's record (planState, planInput, planSize); no trip is counted, and the visit and the start stay as they are. Its
+// event is a sent-back from plan · write to plan.
+function planAgain(s, { reason, where, tryNo, material, patch }) {
+  try {
+    checkpoint.writeMaterial(s.itemDir, material());
+  } catch (err) {
+    put(s, { engine: null });
+    throw new SetupFault(`the plan visit could not be prepared again: ${messageOf(err)}`, where);
+  }
+  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
+  s.say(`${stepColumn(where)}${reason} → the plan visit starts again`);
   return null;
 }
 
@@ -293,9 +310,12 @@ async function planPhase(s, cp) {
   const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
   const keyFiles = planMod.keyFileTexts(s.workDir, admitted.keyFiles || []);
   const conventions = (admitted.conventions || []).map((c) => ({ read: c.read, text: c.text }));
+  // a change answer at a Plan hold left its note in material.json (planAgain); none before that
+  const material = checkpoint.readMaterial(s.itemDir);
+  const note = material === null ? undefined : material.note;
   let input;
   try {
-    input = planMod.planInput({ proc: s.proc, brief, issue, doneWhen, keyFiles, conventions });
+    input = planMod.planInput({ proc: s.proc, brief, issue, doneWhen, keyFiles, conventions, note });
   } catch (err) {
     // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
@@ -1135,8 +1155,9 @@ async function drive(s) {
       if (['stopped', 'merged'].includes(carried.end)) endWaits(s, 'setup');
       return { ...carried, taken: true };
     }
-    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
-    if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
+    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start, Build's or,
+    // for a hold at the plan station, the plan visit's): written now
+    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
     // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
     // acceptance, where Accept reads the answers itself (#6810)
     if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);

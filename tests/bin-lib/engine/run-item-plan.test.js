@@ -135,7 +135,7 @@ test('AC7: a visit too large to send starts no worker and writes no event: planS
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'write', try: 0 });
   assert.match(cp.planInput, /^[0-9a-f]{64}$/);
   assert.ok(cp.planSize.tokens > cp.planSize.may);
-  assert.ok(cp.planSize.parts.some((p) => p.kind === 'key-file' && p.name === 'src/big.js' && p.tokens === 100000), JSON.stringify(cp.planSize.parts));
+  assert.ok(cp.planSize.parts.some((p) => p.kind === 'key-file' && p.name === 'src/big.js' && p.tokens === shapes.tokensFor('\n\n#### src/big.js\n'.length + 300000, proc.fit.charsPerToken)), JSON.stringify(cp.planSize.parts));
   assert.ok(w.lines.some((l) => l.includes('plan · write') && l.includes('too large to send')), w.lines.join(' | '));
 });
 
@@ -267,6 +267,51 @@ test('Review Focus 3: a plan.json on disk with planState unset (a kill before th
   assert.strictEqual(w.launches.length, 1);
   assert.strictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.length, 3);
   assert.strictEqual(planEvents(w).filter((e) => e.kind === 'finished').length, 1);
+});
+
+// The controller's ruling on a change answer at a Plan hold (#7021): the plan visit starts again with the note, never Build.
+const NO_VALID_QUESTION = { id: 1, kind: 'no-valid-card', offers: ['change', 'stop'], where: { station: 'plan', step: 'write' } };
+
+test('a change answer to the no-valid-card hold at plan · write starts the plan visit again with the note, and never reaches Build', async (t) => {
+  const w = await mediumAt(t);
+  w.queue.push({ reply: 'not json' }, { reply: 'not json' });
+  assert.strictEqual((await go(w)).end, 'held');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change plan the parser first' });
+  w.queue.push(reply());
+  const r = await go(w);
+  unknownStep(r);
+  assert.strictEqual(w.launches.length, 3);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['plan-7-1', 'plan-7-2', 'plan-7-3']);
+  assert.ok(w.launches[2].input.endsWith("\n\n## The maintainer's note\nplan the parser first"), w.launches[2].input);
+  assert.ok(!w.launches[0].input.includes("## The maintainer's note"));
+  assert.ok(!w.events().some((e) => e.station === 'build'), 'no event at Build');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.to, e.reason]), [['plan', 'write', 'plan', 'change']]);
+  const decided = w.events().filter((e) => e.kind === 'decided');
+  assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision, e.by]), [['plan', 'write', 'change', 'maintainer']]);
+  for (const e of [...sent, ...decided]) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
+  assert.deepStrictEqual(planEvents(w).filter((e) => e.kind === 'started').map((e) => e.try), [1, 2, 1], 'the new visit starts at try 1');
+  const cp = w.cp();
+  assert.strictEqual(cp.planState, 'written');
+  assert.deepStrictEqual(cp.last, { station: 'plan', step: 'write', try: 1 });
+  assert.strictEqual(cp.held, null);
+  assert.strictEqual(cp.question, null);
+  assert.strictEqual(cp.roundTrips, 0);
+  assert.strictEqual(checkpointMod.readMaterial(w.itemDir).note, 'plan the parser first');
+});
+
+test('a change at a Plan hold whose decided event a kill took writes it before the planner starts again', async (t) => {
+  // the state the plan restart's move leaves: the hold cleared, the question kept until the decided move
+  const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 0 }, ends: [], held: null, question: NO_VALID_QUESTION, lastAnswer: 9000 } });
+  w.queue.push(reply());
+  const r = await go(w);
+  unknownStep(r);
+  const decided = w.events().filter((e) => e.kind === 'decided');
+  assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'write', 'change']]);
+  assert.strictEqual(w.cp().question, null);
+  assert.strictEqual(w.launches.length, 1);
+  assert.strictEqual(w.cp().planState, 'written');
 });
 
 test('a silent planner uses a try; two silences in a row rewind plan · write to its non-silent ends and stop the engine', async (t) => {

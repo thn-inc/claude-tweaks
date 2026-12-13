@@ -1252,8 +1252,9 @@ test('passOf reads a plan end: any planState but written fails the item, after h
 
 test('the plan written to the scratch folder keeps no path of this machine: its words pass the harness scrubber', async () => {
   const scratch = scratchDir('replay-score-scratch-');
-  const title = `edit ${scratch}/work/src/a.js`;
-  const plan = { v: 1, tasks: [{ ...PLAN.tasks[0], title }] };
+  // in a need's words (limit 300), not a title (limit 120): a long temp folder must not make the raw reply invalid
+  const words = `edit ${scratch}/work/src/a.js`;
+  const plan = { v: 1, tasks: [{ ...PLAN.tasks[0], needs: [{ word: 'other', words, doneWhen: [] }] }] };
   const l = planLauncher({ reply: () => JSON.stringify(plan) });
   const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS, scratch });
   assert.strictEqual(r.line.planState, 'written');

@@ -23,7 +23,7 @@
       {
         "step": "write", "by": "worker", "brief": "plan", "tier": "capable",
         "tools": ["Read", "Grep", "Glob"], "turns": 30, "context": 120000, "tries": 2, "due": 900,
-        "material": { "issue": 12000, "key-file": 90000, "convention": 16000 }
+        "material": { "issue": 12000, "key-file": 90000, "convention": 16000, "note": 2000 }
       },
       { "step": "check", "by": "code" },
       {

@@ -279,6 +279,8 @@ The `task` field is an object `{ n, of }` on `started`, `finished` and `sent-bac
 
 The `tasks` field is a positive integer on a `finished` event at `plan.write` or `plan.split` only. It is the plan's whole task count after that step. A split's count replaces the one before.
 
+A `change` answer to a hold at `plan.write` starts the plan visit again, never Build: its `sent-back` event is at `plan.write` with `to` `plan` and reason `change`, the move clears `planState`, `planInput` and `planSize` and counts no trip, and the note is kept in `material.json` and handed to the planner under `## The maintainer's note` (plan.write's `note` material, 2000 characters, as Build's).
+
 `plan.json` (#7021) holds the plan as `{ v: 1, tasks: [...] }`, written by `plugin/bin/lib/engine/plan.js`. Each task is `{ n, title, files, doneWhen, tests, after, needs }`, with exactly those keys: `n` the task's position from 1, `title` a non-empty string of at most 120 characters, `files` repository-relative paths, `doneWhen` numbers of the item's `## Acceptance Criteria` list items (counted from 1), `tests` strings, `after` earlier task numbers, and `needs` a list of `{ word, words, doneWhen }` (`word` one of the Needs words, `words` at most 300 characters). `files` and `tests` are kept as the planner wrote them; each `title` and need's `words` is path-scrubbed, redacted and cut before the file is written, and a text that cannot be shown reads `a text that cannot be shown`.
 
 ```json

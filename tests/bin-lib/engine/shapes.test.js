@@ -1672,6 +1672,19 @@ test('validatePlan names the field path of each error', () => {
   }
 });
 
+test('validatePlan refuses a Windows absolute file (a drive or a leading backslash), as the key-file read does, and keeps a relative one', () => {
+  for (const bad of ['C:\\x', 'C:/x', 'c:x', '\\x', '\\\\server\\share\\x']) {
+    const p = planOf(1);
+    p.tasks[0].files = [bad];
+    assert.ok(planErrors(p).some((e) => /tasks\[0\]\.files\[0\] must be a repository-relative path/.test(e)), bad);
+  }
+  for (const good of ['src/a.js', 'src\\a.js', 'docs/a:b.md', '.github/x.yml']) {
+    const p = planOf(1);
+    p.tasks[0].files = [good];
+    assert.strictEqual(validatePlan(p, { doneWhenCount: 4 }).ok, true, good);
+  }
+});
+
 test('validatePlan checks the version, tasks, title length and plan size', () => {
   assert.strictEqual(validatePlan({ v: 2 }, { doneWhenCount: 4 }).ok, false);
   assert.strictEqual(validatePlan('x').ok, false);

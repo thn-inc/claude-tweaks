@@ -87,4 +87,4 @@ function materialSections({ limits, material }) {
 
 function setup(detail, extra = {}) { return { setupFault: true, detail: collapse(detail, 400), ...extra }; }
 
-module.exports = { CUT_KINDS, itemsOf, checkLimits, fillBrief, materialSections, setup, isBannerLine };
+module.exports = { CUT_KINDS, itemsOf, isEmpty, renderItem, checkLimits, fillBrief, materialSections, setup, isBannerLine };

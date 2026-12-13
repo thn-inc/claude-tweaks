@@ -29,9 +29,23 @@ test('doneWhenLines skips list-looking lines inside a fenced code block', () => 
 
 test('doneWhenLines takes items indented 0 to 3 spaces, not 4 or more, and a bare checkbox gives empty text', () => {
   assert.deepStrictEqual(
-    plan.doneWhenLines('## Acceptance Criteria\n\n - a\n   - [x] b\n    - nested\n- [ ]\n- [x]\n1. [ ] c\n'),
-    [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: '' }, { n: 4, text: '' }, { n: 5, text: 'c' }],
+    plan.doneWhenLines('## Acceptance Criteria\n\n   - [x] b\n - a\n    - nested\n- [ ]\n- [x]\n1. [ ] c\n'),
+    [{ n: 1, text: 'b' }, { n: 2, text: 'a' }, { n: 3, text: '' }, { n: 4, text: '' }, { n: 5, text: 'c' }],
   );
+});
+
+test("doneWhenLines: a sub-bullet at or past its item's content column is no done-when line of its own", () => {
+  const body = '## Acceptance Criteria\n\n- a\n  - a detail\n  * another\n- b\n   1. b detail\n1. c\n   - c detail\n  2. d\n- [ ] e\n      - e detail\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }, { n: 4, text: 'd' }, { n: 5, text: 'e' }]);
+});
+
+test('doneWhenLines: a criterion that wraps keeps its whole text, its continuation lines joined with one space', () => {
+  const body = '## Acceptance Criteria\n\n- [ ] the first line\n  wraps here\nand lazily here\n- b\n  - a detail\n    that wraps\n- c\n\n  a later paragraph of c\n\nNot in the list.\nmore text\n- d\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [
+    { n: 1, text: 'the first line wraps here and lazily here' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }, { n: 4, text: 'd' },
+  ]);
+  const fenced = '## Acceptance Criteria\n\n- a\n  ```\n  code\n  ```\n  after\n';
+  assert.deepStrictEqual(plan.doneWhenLines(fenced), [{ n: 1, text: 'a' }]);
 });
 
 test('AC2: planInput orders the brief, the item, the done-when lines, the key files and the conventions', () => {
@@ -48,9 +62,12 @@ test('AC2: planInput orders the brief, the item, the done-when lines, the key fi
   assert.ok(order.every((i) => i >= 0));
   assert.strictEqual(r.text.split('\n').filter((l) => l === 'Not in the working copy: gone.js').length, 1);
   assert.ok(!r.text.includes('#### gone.js'));
-  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'convention']);
-  assert.deepStrictEqual(r.parts.find((p) => p.kind === 'key-file'), { kind: 'key-file', name: 'a.js', chars: 3 });
-  assert.strictEqual(r.parts.find((p) => p.kind === 'convention').chars, 4);
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'key-file', 'convention']);
+  // each heading line belongs to the part it introduces; the missing-file line is a key-file part with no name
+  assert.deepStrictEqual(r.parts[3], { kind: 'key-file', name: 'a.js', chars: '\n\n## Key files\n#### a.js\nAAA'.length });
+  assert.deepStrictEqual(r.parts[4], { kind: 'key-file', chars: '\n\nNot in the working copy: gone.js'.length });
+  assert.strictEqual(r.parts[5].chars, '\n\n## Conventions\n#### docs/c.md\nCONV'.length);
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
   assert.match(r.sha256, /^[0-9a-f]{64}$/);
   assert.strictEqual(r.sha256, require('node:crypto').createHash('sha256').update(r.text).digest('hex'));
 });
@@ -59,10 +76,33 @@ test('AC2: planInput leaves out the convention part and section when there is no
   const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [], conventions: [] });
   assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when']);
   assert.ok(!r.text.includes('## Conventions'));
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  const onlyMissing = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [{ path: 'gone.js', text: null }], conventions: [] });
+  assert.ok(onlyMissing.text.endsWith('\n\n## Key files\nNot in the working copy: gone.js'), onlyMissing.text);
+  assert.deepStrictEqual(onlyMissing.parts[3], { kind: 'key-file', chars: '\n\n## Key files\nNot in the working copy: gone.js'.length });
+  assert.strictEqual(onlyMissing.parts.reduce((n, p) => n + p.chars, 0), onlyMissing.text.length);
   assert.throws(
     () => plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [], conventions: [{ read: 'c.md', text: 'x'.repeat(16001) }] }),
     { message: 'convention is 16001 characters; the limit is 16000', code: plan.PLAN_MATERIAL_OVER },
   );
+});
+
+test("planInput hands the maintainer's note last, as a note part sized like the others, and refuses one over its limit", () => {
+  const base = { proc, brief: 'B', issue: 'I', doneWhen: [{ n: 1, text: 'one' }], keyFiles: [{ path: 'a.js', text: 'A' }], conventions: [{ read: 'c.md', text: 'C' }] };
+  const r = plan.planInput({ ...base, note: 'plan the parser first' });
+  assert.ok(r.text.endsWith("\n\n## The maintainer's note\nplan the parser first"), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'note', chars: "\n\n## The maintainer's note\nplan the parser first".length });
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  const deputy = plan.planInput({ ...base, note: [{ read: 'The deputy', text: 'split it' }] });
+  assert.ok(deputy.text.endsWith("## The maintainer's note\n#### The deputy\nsplit it"), deputy.text);
+  for (const none of [undefined, '', []]) assert.deepStrictEqual(plan.planInput({ ...base, note: none }), plan.planInput(base));
+  assert.throws(() => plan.planInput({ ...base, note: 'n'.repeat(2001) }), { message: 'note is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
+});
+
+test('planInput fills the brief with the limits a reply is refused for', () => {
+  const r = plan.planInput({ proc, brief: '{turns} {tasks} {titleMax} {wordsMax} {planChars}', issue: 'I', doneWhen: [], keyFiles: [], conventions: [] });
+  const { PLAN_TITLE_MAX, PLAN_WORDS_MAX } = require(path.join(LIB, 'shapes'));
+  assert.ok(r.text.startsWith(`30 8 ${PLAN_TITLE_MAX} ${PLAN_WORDS_MAX} ${proc.limits.medium.plan}\n`), r.text);
 });
 
 test('planStep returns the plan.write worker step and names it when the process has none', () => {
@@ -226,8 +266,11 @@ test('planEnd: a dead process is card none, silence is silence, a fault or a sto
 test('the shipped brief fills with turns and tasks, holds only those tokens, and fits its pin', () => {
   const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'plan.md'), 'utf8');
   const { fillBrief } = require(path.join(LIB, 'worker-material'));
-  const filled = fillBrief(brief, { turns: 30, tasks: 8 });
+  const filled = fillBrief(brief, { turns: 30, tasks: 8, titleMax: 120, wordsMax: 300, planChars: 16000 });
   assert.ok(filled.includes('30 turns') && filled.includes('at most 8 tasks'));
-  assert.ok(!/[{]turns[}]|[{]tasks[}]/.test(filled));
+  assert.ok(filled.includes('at most 120 characters') && filled.includes('at most 300') && filled.includes('at most 16000 characters'), filled);
+  assert.ok(/repository-relative|relative to the repository root/.test(filled) && /never absolute/.test(filled), filled);
+  assert.ok(!/[{][A-Za-z]+[}]/.test(filled));
+  for (const word of shapes.NEEDS_WORDS) assert.ok(new RegExp(`\\b${word}\\b`).test(brief), word);
   assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken);
 });

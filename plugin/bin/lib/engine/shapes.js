@@ -1119,7 +1119,8 @@ const PLAN_TASK_KEYS = Object.freeze(['n', 'title', 'files', 'doneWhen', 'tests'
 const PLAN_KEYS = Object.freeze(['v', 'tasks']);
 const PLAN_NEED_KEYS = Object.freeze(['word', 'words', 'doneWhen']);
 
-const isRepoRelative = (f) => isNonEmptyString(f) && !f.startsWith('/') && !f.split(/[\\/]/).includes('..');
+// no absolute form of either platform (a leading slash or backslash, a drive), as plan.js's key-file read refuses, and no `..` segment
+const isRepoRelative = (f) => isNonEmptyString(f) && !/^[\\/]|^[A-Za-z]:/.test(f) && !f.split(/[\\/]/).includes('..');
 const intListErrors = (at, list, ok, what) => (!Array.isArray(list) ? [`${at} must be an array`]
   : list.flatMap((x, i) => (isInt(x) && ok(x) ? [] : [`${at}[${i}] must be ${what}`])));
 

@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
-const { checkLimits, fillBrief } = require('./worker-material');
+const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
 const { sizeVisit } = require('./visit-size');
 const { workerSteps, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
@@ -24,18 +24,35 @@ const PLAN_MATERIAL_OVER = 'PLAN_MATERIAL_OVER';
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
 // A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is
-// detail of the item above it, or code.
+// detail of the item above it, or code. A list item indented at or past the content column of the item above it is a
+// sub-bullet, detail of that item, never a line of its own. A criterion that wraps keeps its whole text: each line that
+// goes on its paragraph (no blank line, fence, heading or list item between) is joined to it with one space.
 function doneWhenLines(body) {
   const section = findSection(body, 'Acceptance Criteria');
   if (section === null) return [];
   const out = [];
   const lines = section.split('\n');
   const fenced = fencedLineMask(lines);
+  let item = null; // the top-level item being read: { entry, col }, col being where its text starts
+  let open = false; // whether the next plain line goes on that item's first paragraph
   for (const [i, line] of lines.entries()) {
-    if (fenced[i]) continue;
-    const m = /^ {0,3}(?:[-*+]|\d+[.)])(?:[ \t]+(.*))?$/.exec(line);
-    if (m === null) continue;
-    out.push({ n: out.length + 1, text: (m[1] ?? '').replace(/^\[[ xX]\](?:[ \t]+|$)/, '').trim() });
+    if (fenced[i] || line.trim() === '') { open = false; continue; }
+    const indent = line.length - line.trimStart().length;
+    const m = /^( *)([-*+]|\d+[.)])(?:([ \t]+)(.*))?$/.exec(line);
+    if (m !== null) {
+      open = false;
+      if (item !== null && indent >= item.col) continue; // a sub-bullet of the item
+      if (indent > 3) continue;
+      const entry = { n: out.length + 1, text: (m[4] ?? '').replace(/^\[[ xX]\](?:[ \t]+|$)/, '').trim() };
+      out.push(entry);
+      item = { entry, col: indent + m[2].length + (m[3] === undefined ? 1 : m[3].length) };
+      open = true;
+      continue;
+    }
+    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) { item = null; open = false; continue; }
+    if (item === null) continue;
+    if (open) item.entry.text = `${item.entry.text} ${line.trim()}`.trim();
+    else if (indent < item.col) item = null; // a paragraph outside the list ends it
   }
   return out;
 }
@@ -63,32 +80,34 @@ const planStep = (proc) => {
 };
 
 // The planner's visit: -> { text, parts: [{ kind, chars, name? }], sha256 }. `issue` is the body, `keyFiles` is keyFileTexts'
-// output, `conventions` is admit.json's [{ read, text }]. A convention over its limit refuses the visit (an error with code
-// PLAN_MATERIAL_OVER); the issue and the key files are not refused here, the visit's size says whether they fit.
-function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions }) {
+// output, `conventions` is admit.json's [{ read, text }], `note` the maintainer's note of a change answer at a Plan hold
+// (material.json's, a string or a list as Build's). A convention or a note over its limit refuses the visit (an error with
+// code PLAN_MATERIAL_OVER); the issue and the key files are not refused here, the visit's size says whether they fit.
+// The parts add up to the text: each holds its own heading line and the blank line before it, and the line naming the key
+// files the working copy does not hold is a key-file part with no name.
+function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note }) {
   const step = planStep(proc);
-  const verdict = checkLimits({ convention: conventions }, step.material);
+  const verdict = checkLimits({ convention: conventions, note }, step.material);
   if (!verdict.ok) {
     const o = verdict.over[0];
     throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: PLAN_MATERIAL_OVER });
   }
-  const head = fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks }).trimEnd();
+  const head = fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks, titleMax: PLAN_TITLE_MAX, wordsMax: PLAN_WORDS_MAX, planChars: proc.limits[ROUTE].plan }).trimEnd();
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
   const heldFiles = keyFiles.filter((k) => k.text !== null);
   const missing = keyFiles.filter((k) => k.text === null).map((k) => k.path);
-  const sections = [head, `## The item\n${issue}`, `## Done-when lines\n${doneWhenText}`];
-  const parts = [{ kind: 'brief', chars: head.length }, { kind: 'issue', chars: issue.length }, { kind: 'done-when', chars: doneWhenText.length }];
+  const pieces = [{ kind: 'brief', text: head }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }];
   if (keyFiles.length > 0) {
-    const lines = heldFiles.map((k) => `#### ${k.path}\n${k.text}`);
-    if (missing.length > 0) lines.push(`Not in the working copy: ${missing.join(', ')}`);
-    sections.push(`## Key files\n${lines.join('\n\n')}`);
-    for (const k of heldFiles) parts.push({ kind: 'key-file', name: k.path, chars: k.text.length });
+    const files = heldFiles.map((k) => ({ kind: 'key-file', name: k.path, text: `#### ${k.path}\n${k.text}` }));
+    if (missing.length > 0) files.push({ kind: 'key-file', text: `Not in the working copy: ${missing.join(', ')}` });
+    files.forEach((f, i) => pieces.push({ ...f, text: `${i === 0 ? '\n\n## Key files\n' : '\n\n'}${f.text}` }));
   }
   if (conventions.length > 0) {
-    sections.push(`## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}`);
-    parts.push({ kind: 'convention', chars: conventions.reduce((n, c) => n + c.text.length, 0) });
+    pieces.push({ kind: 'convention', text: `\n\n## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}` });
   }
-  const text = sections.join('\n\n');
+  if (!isEmpty(note)) pieces.push({ kind: 'note', text: `\n\n## The maintainer's note\n${itemsOf(note).map(renderItem).join('\n\n')}` });
+  const text = pieces.map((p) => p.text).join('');
+  const parts = pieces.map((p) => ({ kind: p.kind, ...(p.name === undefined ? {} : { name: p.name }), chars: p.text.length }));
   return { text, parts, sha256: crypto.createHash('sha256').update(text).digest('hex') };
 }
 
