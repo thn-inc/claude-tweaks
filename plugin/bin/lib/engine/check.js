@@ -23,7 +23,10 @@ const pulls = require('./pulls');
 const { CLAIMS_BRANCH } = require('../issues/claims');
 const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
-const { parseProjectCard, validateProjectCard } = require('./shapes');
+const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
+const door = require('./door');
+const { isPart } = require('./order');
+const lock = require('./lock');
 const { readItems } = require('./checkpoint');
 const { evaluateAdmission } = require('../driver/admission');
 const { laneBounds, eligibilityOptions } = require('../driver/lane-bounds');
@@ -112,8 +115,11 @@ const isSettingsIssue = (i) => i.labels.includes(LABELS.ENGINE_SETTINGS);
 // The policy text on main, one list call, and the open single issues: the one reader both checkRepository and compareAdmissions
 // use. `isHeld(i)` says the engine holds a checkpoint for the issue (so a bot:in-progress label there is its own, not a
 // session's claim); `dir` is the run directory the checkpoints are read from. Throws on a failed list call.
-function readSingles({ github, slug, dir }) {
+// Behind `engine-takes-wider` (#7026) a ready part of an order (a parent, no sub-issues) is counted with the singles unless the
+// door's verdict for it is `waits`; a part the door could not read (a GithubError, or the repository's setup) is left out.
+function readSingles({ github, slug, dir, machine = os.hostname(), machineId, now = () => new Date() }) {
   if (typeof dir !== 'string' || dir === '') throw new TypeError('readSingles: dir is required'); // readItems would read nothing and hide every held issue
+  if (machineId === undefined) machineId = lock.readMachineId(dir); // read, never created
   const policyFile = github.fileAtMain(slug, POLICY_PATH);
   const flat = parseFlatLines(policyFile === null ? '' : policyFile.text);
   const limit = resolveValue('backlog-fetch-limit', flat['backlog-fetch-limit']);
@@ -121,9 +127,26 @@ function readSingles({ github, slug, dir }) {
   const damaged = new Set();
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
-  const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => i.parent === null && i.subIssues === 0);
+  const wider = door.settingOf(flat, false).setting.wider;
+  const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
+  const countedPart = (i) => wider && isPart(i) && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
+  const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
+  const withParts = singles.some((i) => i.parent !== null); // parts are counted only behind the setting line
   const isHeld = (i) => held.has(`${slug}#${i.number}`) || damaged.has(`${repoName}-${i.number}`);
-  return { flat, limit, all, singles, isHeld };
+  return { flat, limit, all, singles, withParts, isHeld };
+}
+
+// Whether the door says a part of an order waits (a blocking part not merged); a read that fails is a wait here, so the part is not counted.
+// A part that is not ready is outside the line before any wait: the caller does not ask. `asked` carries the reads every part shares.
+function partWaits(asked, number) {
+  asked.process ??= loadProcess();
+  try {
+    const facts = door.readDoorFacts({ ...asked, number });
+    return door.verdict(facts, { process: asked.process }).verdict === 'waits';
+  } catch (err) {
+    if (err && (err.name === 'GithubError' || err.name === 'DoorSetupError')) return true;
+    throw err;
+  }
 }
 
 // The project card on main, read and validated: the one reader both checkRepository and compareAdmissions use.
@@ -146,9 +169,9 @@ function readCard({ github, slug }) {
 // The card is read as `engine check` reads it: with no usable card the engine takes nothing here, and a card saying
 // `engine: off` (`engine check`'s "switched off: nothing new is taken") takes nothing new, so in both every issue the driver
 // admits is one the engine would not take. `dir` is the run directory; throws on a failed list call.
-function compareAdmissions({ github, slug, dir }) {
+function compareAdmissions({ github, slug, dir, machine, machineId, now }) {
   const { card } = readCard({ github, slug });
-  const { flat, singles, isHeld } = readSingles({ github, slug, dir });
+  const { flat, singles, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
   const driverAdmits = driverAdmitted(flat, singles);
   const takes = card !== undefined && card.engine !== 'off';
   const { rows } = grantRows({ github, slug, list: driverAdmits, isHeld });
@@ -157,17 +180,17 @@ function compareAdmissions({ github, slug, dir }) {
 }
 
 // -> { lines, code }: code 1 when the repository has no usable project card.
-function checkRepository({ github, slug, dir }) {
+function checkRepository({ github, slug, dir, machine, machineId, now }) {
   const { card, refusal } = readCard({ github, slug });
   if (card === undefined) return { lines: [refusal], code: 1 };
-  const { flat, limit, all, singles, isHeld } = readSingles({ github, slug, dir });
+  const { flat, limit, all, singles, withParts, isHeld } = readSingles({ github, slug, dir, machine, machineId, now });
   const total = Math.max(all.total, all.issues.length) - all.issues.filter(isSettingsIssue).length; // the settings issue is no single issue, so it is no part of the count either
 
   const rows = { granted: [], ungranted: [], unshaped: [], larger: [], claimed: [], unreadable: [] };
   const { rows: rowOfIssue, merges } = grantRows({ github, slug, list: singles, isHeld });
   for (const i of singles) rows[rowOfIssue.get(i.number)].push(i);
 
-  const lines = [`${slug}: ${singles.length} open single issues${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
+  const lines = [`${slug}: ${singles.length} open single issues${withParts ? ' and parts' : ''}${total > limit ? ` · ${limit} of at least ${total} counted` : ''}`];
   if (card.engine === 'off') lines.push(`switched off in ${slug}: nothing new is taken`);
   for (const key of Object.keys(ROWS)) {
     lines.push(rowOf(rows[key].length, ROWS[key]));

@@ -20,7 +20,7 @@
 // Material is an object by kind (the kinds of the step's `material` in the process data). A value is a string, or an
 // array of strings and `{ read, text }` documents (`convention`). `failing-output` and `earlier-try` are cut, to their
 // last `limit` characters after a first line saying how much was cut (a `failing-output` that holds failure blocks keeps
-// them first); any other kind over its limit refuses the visit
+// them first); `order` is cut too, but keeps its first `limit` characters; any other kind over its limit refuses the visit
 // before a worker starts (a convention set is never cut: it is named).
 //
 // The card's place is HANDOFF-CARD.txt in the root of the working copy. The engine deletes it before each launch, reads

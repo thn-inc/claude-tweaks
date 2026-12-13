@@ -96,6 +96,8 @@ const CALL_PERMISSIONS = Object.freeze({
   "read the engine's own account": entry('metadata', 'read', true),
   'read an issue': entry('issues', 'read'),
   'read the state of an issue': entry('issues', 'read'),
+  'read whether a blocking part is merged': entry('pull_requests', 'read'), // its answer is pull request facts
+  'list the parts of an order': entry('issues', 'read'),
   'list open issues': entry('issues', 'read'),
   'read the grant history': entry('issues', 'read'),
   'read the labels of an issue': entry('issues', 'read'),
@@ -462,7 +464,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     try { return JSON.parse(out); } catch { throw new GithubError(what, 'GitHub answered with text that is not JSON'); }
   }
 
-  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
+  const ISSUE_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ number title body state author{ login } labels(first:100){ nodes{ name } } parent{ number title body } subIssues(first:1){ totalCount } blockedBy(first:25){ totalCount nodes{ number state repository{ nameWithOwner } } } } } }';
 
   // Why a graphql call failed. gh exits 1 for a GraphQL error and prints the whole answer on stdout, the issue's own title
   // and body among it, so stdout is never searched as text: its error entries decide. NOT_FOUND at exactly
@@ -495,7 +497,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return new GithubError(what, oneLine(ghErrorText(err) || r.error), { status, failure });
   }
 
-  // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, subIssues: count,
+  // -> { number, title, body, state: 'OPEN' | 'CLOSED', labels: [names], parent: number | null, order: { number, title, body } | null, subIssues: count,
   //      blockedBy: { nodes: [{ number, state, repository: { nameWithOwner } }], totalCount } }
   // `blockedBy` has the native shape record-dependencies.js reads; totalCount above nodes.length is a partial list.
   function issue(slug, number) {
@@ -530,6 +532,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       author: i.author && typeof i.author.login === 'string' ? i.author.login : null,
       labels: ((i.labels && i.labels.nodes) || []).map((l) => l.name),
       parent: i.parent && Number.isInteger(i.parent.number) ? i.parent.number : null,
+      order: i.parent && Number.isInteger(i.parent.number) ? { number: i.parent.number, title: String(i.parent.title || ''), body: String(i.parent.body || '') } : null,
       subIssues: i.subIssues && Number.isInteger(i.subIssues.totalCount) ? i.subIssues.totalCount : 0,
       blockedBy: { nodes, totalCount: i.blockedBy && Number.isInteger(i.blockedBy.totalCount) ? i.blockedBy.totalCount : nodes.length },
     };
@@ -698,6 +701,8 @@ const isMine = (blob, number, { host, machine }) => {
 };
 
 // What the claim blob says now, writing nothing. -> { state: 'absent' | 'own' | 'foreign' | 'unreadable', detail, ... }
+// A live claim (`own`, `foreign`) carries `at`, the blob's claimedAt (null when it has none); `foreign` also `runId` (null when
+// not a string) and `engine` (its runId is an engine run id, of any issue and any machine).
 // A tombstone or a stale claim is `absent` (reclaimable, with `kind` and the blob's `sha` for the conditional write);
 // `unreadable` is a failed read (`transport: true`) or a blob that does not parse (a claim nobody may break).
 function readClaim({ github, slug, number, host, machine, now }) {
@@ -709,8 +714,10 @@ function readClaim({ github, slug, number, host, machine, now }) {
   if (c.state === 'tombstone' || c.state === 'stale') return { state: 'absent', kind: c.state, sha: r.sha, content: r.content, detail: `the earlier claim is ${c.state}` };
   if (c.state === 'unreadable') return { state: 'unreadable', transport: false, detail: 'the claim blob does not parse' };
   const blob = JSON.parse(r.content);
-  if (isMine(blob, number, { host, machine })) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId };
-  return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}` };
+  const at = typeof blob.claimedAt === 'string' ? blob.claimedAt : null; // the claim's time, for a reader that says its age (engine status)
+  if (isMine(blob, number, { host, machine })) return { state: 'own', detail: `an engine claim of this machine (${oneLine(blob.runId)})`, runId: blob.runId, at };
+  const runId = typeof blob.runId === 'string' ? blob.runId : null;
+  return { state: 'foreign', detail: `claimed by run ${oneLine(blob.runId)}`, runId, engine: runId !== null && ENGINE_RUN_ID.test(runId), at };
 }
 
 // -> { ok: true, adopted?: true, labelFailed?: detail } | { ok: false, reason: 'claimed' | 'transport', detail }
