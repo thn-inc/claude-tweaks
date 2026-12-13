@@ -57,7 +57,8 @@ function givenBackComment({ where, need, words, built, points, repoName, number,
   if (!large && where !== 'plan' && where !== 'build') throw new Error(`not a station to give back at: ${where}`);
   const shown = (text) => { const w = wordsOf(scrub, text); return w === null ? `(${holds.NO_READING})` : w; };
   const spent = points.toFixed(2);
-  const builtLine = built === null || built === undefined ? 'Nothing was built.' : `Built, in the builder's words: ${shown(built)}.`;
+  const nothingBuilt = built === null || built === undefined;
+  const builtLine = nothingBuilt ? 'Nothing was built.' : `Built, in the builder's words: ${shown(built)}.`;
   const lastSentence = where === 'plan' && !large
     ? 'Otherwise the planner gives\n  it back again, for the price of another plan.'
     : 'Otherwise a builder gives\n  it back again, for the price of another plan and build.';
@@ -65,7 +66,7 @@ function givenBackComment({ where, need, words, built, points, repoName, number,
   if (large) {
     head = [
       'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.',
-      built === null || built === undefined ? '  Nothing was built.' : `  Built, in the builder's words and not checked: ${shown(built)}`,
+      nothingBuilt ? '  Nothing was built.' : `  Built, in the builder's words and not checked: ${shown(built)}`,
       `  Spent ${spent} points. The engine has released its claim.`,
     ];
   } else {
@@ -88,6 +89,9 @@ function givenBackComment({ where, need, words, built, points, repoName, number,
     givenBackMarker(repoName, number, need),
   ].join('\n');
 }
+
+// The last non-empty line of a comment body, trimmed.
+const lastLine = (body) => String(body).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').pop();
 
 // The marker line, as a whole line: repository name, issue number, need word.
 const MARKER_RE = /^<!-- engine-given-back (\S+)#(\d+) (\S+) -->$/;
@@ -127,9 +131,8 @@ const lineOfResult = (where, need) => (need === 'large' ? 'given back at Build: 
 function postOnce(s, ending) {
   const repoName = s.slug.split('/')[1];
   const isMine = pulls.engineMatcher(s.github, s.slug);
-  const last = (body) => String(body).split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').pop();
   const posted = pulls.comments(s.github, s.slug, s.number)
-    .some((c) => isMine(c.login) && markerNeed(last(c.body), repoName, s.number) === ending.need);
+    .some((c) => isMine(c.login) && markerNeed(lastLine(c.body), repoName, s.number) === ending.need);
   if (posted) return { ok: true };
   return pulls.postComment(s.github, s.slug, s.number, givenBackComment({
     where: ending.where, need: ending.need, words: ending.words, built: ending.built, points: ending.points,
@@ -201,4 +204,4 @@ function resumeGiveBack(s) {
   return giveBack(s, cp, { where: e.where, need: e.need, words: e.words, built: e.built, spent: e.points });
 }
 
-module.exports = { GIVE_BACK_NEEDS, NEED_LABELS, givenBackMarker, givenBackComment, markerNeed, readGivenBack, giveBack, removeBranch, resumeGiveBack };
+module.exports = { GIVE_BACK_NEEDS, NEED_LABELS, givenBackMarker, givenBackComment, markerNeed, lastLine, readGivenBack, giveBack, removeBranch, resumeGiveBack };

@@ -173,7 +173,12 @@ function givenBackLines(items) {
     const read = readGivenBack(it.givenBack);
     let detail = 'given back (its comment no longer reads as written)';
     if (read) {
-      const needs = read.need === 'large' ? 'proved large' : `needs ${NEED_LABELS[read.need]}${read.words === null ? '' : read.words === `(${NO_READING})` ? ` ${read.words}` : ` (${read.words})`}`;
+      let needs = 'proved large';
+      if (read.need !== 'large') {
+        let words = '';
+        if (read.words !== null) words = read.words === `(${NO_READING})` ? ` ${read.words}` : ` (${read.words})`;
+        needs = `needs ${NEED_LABELS[read.need]}${words}`;
+      }
       detail = `at ${read.station} · ${needs} · ${read.points} points`;
     }
     return `${'  given back'.padEnd(COUNT_LEAD.length)}#${it.number}  ${detail}`;

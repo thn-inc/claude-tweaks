@@ -65,6 +65,7 @@ function lib() {
       comments: require('./pulls').comments,
       engineMatcher: require('./pulls').engineMatcher,
       markerNeed: require('./give-back').markerNeed,
+      lastLine: require('./give-back').lastLine,
       parseDependencies: deps.parseDependencies,
       partitionByOpenBodyBlockers: deps.partitionByOpenBodyBlockers,
       parseCrossRepoDependencies: refs.parseCrossRepoDependencies,
@@ -274,10 +275,9 @@ function readSetting(github, slug) {
 // The newest comment of the engine's own whose last non-empty line is this issue's given-back marker -> { id, body } | null.
 // A failed read throws GithubError.
 function readGivenBackComment(github, slug, number) {
-  const { comments, engineMatcher, markerNeed } = lib();
+  const { comments, engineMatcher, markerNeed, lastLine } = lib();
   const isMine = engineMatcher(github, slug);
   const repoName = slug.split('/')[1];
-  const lastLine = (body) => body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').pop();
   let found = null;
   for (const c of comments(github, slug, number)) {
     if (!isMine(c.login) || markerNeed(lastLine(c.body), repoName, number) === null) continue;
