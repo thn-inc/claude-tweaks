@@ -325,10 +325,13 @@ stays best-effort and the claim read stays the authoritative hold check:
   `error: 'claims-branch-bootstrap-network-failure'` — all rendered on the same transient-failure card.
 - **5** (#2073) — a claim write reported success but the post-write read-back never confirmed it
   (a live claim carrying this run's `runId`) — same fail-fast/all-or-abort shape as exit 3/4: stdout
-  carries `{unverified: [{issue}], released, releaseFailed}`. The unverified target itself is never
-  released by the CLI (a write it cannot confirm might still be its own valid, slow-to-replicate
-  claim — releasing it risks tombstoning a claim that is in fact live), so it is left exactly as the
-  write left it. Render:
+  carries `{unverified: [{issue}], released, releaseFailed}`. The CLI first retries the contents-API
+  read-back a bounded number of times (`verifyClaimLandedWithRetry`) before calling a write
+  unverified. On the default all-or-abort path it then also attempts to release the unverified
+  target's own write, so the target is named in `released` when that release lands, or in
+  `releaseFailed` when it does not (a failed release leaves that claim to its TTL). Under
+  `--keep-going` the unverified target's release is skipped and its write stays as the write left
+  it (`_shared/issue-claims.md`'s Post-write verification paragraph). Render:
 
   ```markdown
   ## Flow: Claim unverified

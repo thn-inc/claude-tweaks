@@ -26,6 +26,9 @@ const said = new Set();
 // a reader with no printer leaves the key unmarked, so a later caller that can print still says the line
 const sayOnce = (say, key, text) => { if (say === noSay || said.has(key)) return; said.add(key); say(text); };
 
+const NO_TEST_LINE = 'not ok - the test command failed and named no failing test';
+const namedTests = (lines) => (Array.isArray(lines) && lines.length ? lines : [NO_TEST_LINE]);
+
 const emptyState = () => ({ v: 1, repos: {} });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const fileOf = (dir) => path.join(dir, BASES_FILE);
@@ -49,6 +52,10 @@ function load(dir, say) {
   if (parsed.v !== 1 || !isObject(parsed.repos)) {
     sayOnce(say, file + ':version', `${BASES_FILE} is of another version: the engine treats it as empty and leaves it alone`);
     return { state: emptyState(), blocked: true };
+  }
+  // #7101: a saved tests failure with no named test reads as one NO_TEST_LINE (in memory; any later update writes it back)
+  for (const entry of Object.values(parsed.repos)) {
+    if (isObject(entry) && isObject(entry.failing) && entry.failing.failure === 'tests') entry.failing.tests = namedTests(entry.failing.tests);
   }
   return { state: parsed, blocked: false };
 }
@@ -192,7 +199,6 @@ const baseDirOf = (dir, repo) => path.join(dir, 'bases', String(repo).replace('/
 
 // ---- base runs, the verdict, the wait and the retry (#7000) ----
 
-const NO_TEST_LINE = 'not ok - the test command failed and named no failing test';
 const unrunnableLine = (repo, commit, detail) => `${repo}: the base ${sha7(commit)} could not be run on this machine (${detail})`;
 const headReadLine = (repo) => `${repo}: main's head could not be read; the base is tried again every hour`;
 const isoOf = (ctx) => files.isoOf(ctx.now());
@@ -230,7 +236,7 @@ async function runBaseAt(ctx, { repo, commit, card }) {
   if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };
   if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
   const lines = baseTest.failingLines(run.output, Infinity, scrub);
-  return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], detail: null, endedAt };
+  return { outcome: 'failed', failure: 'tests', tests: namedTests(lines), detail: null, endedAt };
 }
 
 const installOf = (card) => { const i = card && card.tests && card.tests.install; return typeof i === 'string' && i ? i : null; };
@@ -439,7 +445,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };
