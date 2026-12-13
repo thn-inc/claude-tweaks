@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
-const { loadProcess } = require(path.join(LIB, 'shapes'));
+const shapes = require(path.join(LIB, 'shapes'));
+const { loadProcess } = shapes;
 const plan = require(path.join(LIB, 'plan'));
 const { readText } = require('../../helpers/read-skill');
 
@@ -241,7 +242,6 @@ test('a reply just under the plan limit stays readable after its scrub lengthens
 // --- runPlan and planEnd: the planner's read-only launch -----------------------------------------------------------
 const checkpointLib = require(path.join(LIB, 'checkpoint'));
 const tries = require(path.join(LIB, 'tries'));
-const shapes = require(path.join(LIB, 'shapes'));
 const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
 
 function world(t) {

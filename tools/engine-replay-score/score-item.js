@@ -26,7 +26,7 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
 const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
-const { parseProjectCard, routeWorkerSteps, workerSteps, BRIEFS_DIR, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const planMod = require('../../plugin/bin/lib/engine/plan');
@@ -288,8 +288,8 @@ function silencesInARow(ends) {
 }
 
 // The plan station as the engine runs it (run-item's planPhase; the visit built by plan.js's planVisit, as the engine builds it,
-// and each end read by plan.js's planEnd, the one decision both
-// callers use, which run-item's judgePlan also calls): up to the step's `tries`. A reply that is not a plan, a dead worker or
+// and each end read by plan.js's planEnd, the one decision both callers use, which run-item's judgePlan also calls): up to the
+// step's `tries`. A reply that is not a plan, a dead worker or
 // a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card); a ceiling is final, never
 // another try; a fault or a stop is never tried again. The visit's size is checked before the first launch (the input is the
 // same on every try, so the engine's check at each try gives one answer): a visit too large to send starts nothing and ends
