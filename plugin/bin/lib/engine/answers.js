@@ -5,6 +5,8 @@
 const pulls = require('./pulls');
 const { permissionOf, lastClosed } = pulls;
 const { loadProcess } = require('./shapes');
+const { issueLabelState, noticeNotCounted, unreadableError } = require('./admin-labels');
+const { LABELS } = require('../issues/record-vocabulary');
 
 const freezeAll = (table) => {
   for (const row of Object.values(table)) Object.freeze(row);
@@ -283,14 +285,15 @@ function otherReplies(reply, found, at) {
   };
 }
 
-// The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
+// The end of a stop, an answer or a hand action: one move with `decided` and `ending` (`setAside`, #7015: a stop that keeps
+// `ready`, which end.js reads off the ending), then the end every item without a
 // merge has (end.js: its `stopped` event, the closing comment, the pull request closed, `ready` removed, the branch kept).
 // The first move records `ending.eventDue` and the end's own move, which writes `stopped`, drops it: a repeat of the ending
 // that still finds it writes the `stopped` event a kill took between the two, held item or not. The question stays for
 // the end's move, which names its step and clears it.
-function stopItem(s, where, patch = {}, extra = {}) {
+function stopItem(s, where, patch = {}, extra = {}, { setAside = false } = {}) {
   const { end, state } = lazy();
-  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true }, ...patch }, decidedEvent(where, 'stop', extra));
+  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true, ...(setAside ? { setAside: true } : {}) }, ...patch }, decidedEvent(where, 'stop', extra));
   return end.endFor(s, 'stop');
 }
 
@@ -331,6 +334,18 @@ function handAction(s, cp) {
       replyOnce(`closed-issue-e${closed.id}`, REPLY.issueClosed);
       s.say('the issue was closed by hand: taken as stop');
       return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', '')) };
+    }
+  }
+  // #7015: an admin's `set-aside` on an item admitted with the setting line on is a stop that keeps `ready`; the end's closing
+  // comment is the one reply. A change that is not an admin's is said once and changes nothing.
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (admitted && admitted.wider === true) {
+    const aside = issueLabelState({ github: s.github, slug: s.slug, number: s.number, label: LABELS.SET_ASIDE, permissions: s.permissions });
+    if (aside.unreadable !== null) throw unreadableError(s.slug, s.number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+    noticeNotCounted(s.say, s.number, LABELS.SET_ASIDE, aside);
+    if (aside.on) {
+      s.say('set-aside was put on by an admin: taken as a stop that keeps ready');
+      return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', ''), { setAside: true }) };
     }
   }
   return NONE;

@@ -152,11 +152,15 @@ test('updating, asking, a question\'s where and an ending\'s eventDue and supers
   assert.deepStrictEqual({ ...cp.readCheckpoint(i), at: undefined }, { ...EXAMPLE, ...extra, at: undefined });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { updating: null, asking: null }), NOW);
   assert.deepStrictEqual([cp.readCheckpoint(i).updating, cp.readCheckpoint(i).asking], [null, null]);
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { ending: { reason: 'stop', commented: false, eventDue: true, setAside: true } }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).ending.setAside, true);
   const refused = [
     ['updating', 5, /updating must be/],
     ['ending', { reason: 'stop', commented: false, eventDue: false }, /ending must be/],
     ['ending', { reason: 'stop', commented: true, superseded: false }, /ending must be/],
     ['ending', 'stop', /ending must be/],
+    ['ending', { reason: 'stop', commented: false, setAside: 'true' }, /ending must be/],
+    ['ending', { reason: 'stop', commented: false, setAside: 1 }, /ending must be/],
     ['asking', { ask: 0, reason: 'gap' }, /asking must be/],
     ['asking', { ask: 1, reason: 'nope' }, /asking must be/],
     ['asking', 'q1', /asking must be/],

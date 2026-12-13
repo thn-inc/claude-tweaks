@@ -911,3 +911,85 @@ test('#6956 AC13.1 AC15.3: a drafted run-again sent back on a no-ci-run hold is 
   assert.deepStrictEqual(decidedBy(w).map((e) => [e.decision, e.station, e.draftUse, e.answer]), [['run-again', 'merge', 'as-written', id]]);
   assert.deepStrictEqual([w.cp().held, w.cp().pr, w.cp().draftSent], [null, null, true]);
 });
+
+// #7015: an admin's set-aside on an item admitted with the setting line on is a stop that keeps ready, taken on the held item's own turn.
+const SET_ASIDE_REPLY = require(path.join(LIB, 'engine', 'end')).SET_ASIDE_REPLY;
+const asideReplies = (w) => w.comments.filter((c) => c.body === SET_ASIDE_REPLY);
+const claimReleased = (w) => JSON.parse(w.blobs.get('claims/issue-7.json').content).released === true;
+const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
+let asideClock = 0; // noticeNotCounted says a change once per process: each test's changes carry their own time
+const asideEvent = (w, event, login, type = 'User') => w.events_.push({ id: ++w.eventIds, event, label: { name: LABELS.SET_ASIDE }, actor: { login, type }, created_at: new Date(Date.UTC(2026, 11, 20, 9, 0, ++asideClock)).toISOString(), number: 7 });
+async function heldAside(t, { wider = true } = {}) {
+  const w = await held(t);
+  checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider });
+  return w;
+}
+
+test('#7015 AC11: an admin\'s set-aside on a held item is a stop that keeps ready, on the item\'s own turn', async (t) => {
+  const w = await heldAside(t);
+  const branch = w.cp().branch;
+  assert.notStrictEqual(w.remoteBranch(branch), null);
+  asideEvent(w, 'labeled', 'boss');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped');
+  const decided = kinds(w, 'decided');
+  assert.deepStrictEqual(decided.map((e) => e.decision), ['stop']);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.strictEqual(w.pulls.get(50).state, 'closed');
+  assert.strictEqual(w.remoteBranch(branch), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.deepStrictEqual(readyRemovals(w), []);
+  assert.ok(!w.comments.some((c) => c.body.includes('engine-given-back')));
+  assert.strictEqual(asideReplies(w).length, 1);
+  assert.deepStrictEqual(replies(w), [], 'no hand-action reply of the answers file: the end\'s closing comment is the one reply');
+  assert.ok(w.lines.some((l) => l.includes('set-aside was put on by an admin: taken as a stop that keeps ready')), w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7015 AC12.2: once the label is taken off, the next admission starts from main with a new checkpoint', async (t) => {
+  const w = await heldAside(t);
+  const stoppedBranch = w.cp().branch;
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  asideEvent(w, 'unlabeled', 'boss');
+  const planned = kinds(w, 'planned').length;
+  w.queue.push({ act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'fresh.txt'), 'a new visit\n'); }, card: cardText('done') });
+  await go(w);
+  assert.strictEqual(kinds(w, 'planned').length, planned + 1, 'a second planned event');
+  assert.notStrictEqual(w.cp().branch, stoppedBranch);
+});
+
+test('#7015 AC13.1: a non-admin\'s set-aside on a held item changes nothing and is said once', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  w.permissions.dev = 'write';
+  asideEvent(w, 'labeled', 'dev');
+  const before = [kinds(w, 'decided').length, kinds(w, 'stopped').length];
+  for (let i = 0; i < 2; i++) assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length], before);
+  assert.strictEqual(w.lines.filter((l) => /set-aside was put on by dev, who has no admin rights: not counted/.test(l)).length, 1, w.lines.join('\n'));
+  assert.strictEqual(w.pulls.get(50).state, 'open');
+  assert.deepStrictEqual([asideReplies(w).length, readyRemovals(w).length], [0, 0]);
+});
+
+test('#7015: an item admitted with the line absent ignores set-aside while held: no label history is read', async (t) => {
+  const w = await heldAside(t, { wider: false });
+  const { question } = w.cp();
+  w.permissions.boss = 'admin';
+  asideEvent(w, 'labeled', 'stranger'); // a labeler whose permission cannot be read: reading the label would throw
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'held');
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+});
+
+test('#7015: set-aside put on and taken off by an admin before the held turn stops nothing', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  asideEvent(w, 'labeled', 'boss');
+  asideEvent(w, 'unlabeled', 'boss');
+  assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+});
