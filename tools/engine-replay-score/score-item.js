@@ -166,12 +166,22 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       await step('Build', () => startFrom({ itemDir, workDir, github, now: ctx.now, start }));
       const handed = verdict.continued && earlier.account ? { ...material, 'earlier-try': earlier.account } : material;
       const built = await step('Build', () => build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal }));
-      const early = judgeTry.launchEnd(built);
-      if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
-      if (early) stop(`the Build worker was stopped (${early.interrupted})`);
+      // afterWorker's order: a try that ended with a block is asked whether its card's Needs line gives the item back before
+      // it is judged at all (launchEnd and buildEnd are skipped by a give-back), wider on or off
+      const ended = built.outcome === 'ended' || built.outcome === 'ceiling';
+      const gives = ended && built.block ? judgeTry.givesBackAtBuild(built, { wider: ctx.wider === true }) : null;
+      if (!gives) {
+        const early = judgeTry.launchEnd(built);
+        if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
+        if (early) stop(`the Build worker was stopped (${early.interrupted})`);
+      }
       blocks.push(built.block);
       if (built.outputFile) streams.push(built.outputFile);
       last = built;
+      if (gives) {
+        const said = `given back at Build: needs ${gives.need}`;
+        return heldOr({ held: said, empty: `${said} (no change)`, notRun: `the Build worker gave the item back (needs ${gives.need}) and its stream is cut short` });
+      }
       const end = judgeTry.buildEnd(built, stage);
       if (end.passed) return { built, tree: end.built, blocks, ceilings: ceilingsOf() };
       const { entry } = end;
