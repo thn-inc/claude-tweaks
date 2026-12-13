@@ -16,7 +16,8 @@
 //   - the step, outcome and stop-class constants,
 //   - the values of the worker step's `tests` field (WORKER_TEST_MODES, #5915),
 //   - the event sink (stdout line + {run-dir}/driver-events.jsonl),
-//   - the neutralizers for text the headless worker controls, so that text cannot close an
+//   - the neutralizers for text the headless worker controls (neutralize's `keepBareRefs` option keeps a bare #N, for the
+//     one text whose reader needs the issue it names: the Left-for-you words, #7019), so that text cannot close an
 //     issue (or backlink one), mention a user, open a code fence or an HTML comment, or break a
 //     line in a commit, PR body or event,
 //   - the small helpers the run loop, steps and settle share (settle.js never requires
@@ -228,20 +229,20 @@ function removeKeywordsBeforeReferences(text, replacement) {
 // whitespace collapse normalizes the spaces. Every removed match is at least two characters and is
 // replaced by one, so each changing pass strictly shortens the text and the loop terminates. Only
 // removals loop: the `@` transform is not idempotent, so it runs once, before the loop.
-function removeReferencesToFixedPoint(text) {
+function removeReferencesToFixedPoint(text, keepBareRefs = false) {
   let out = text;
   for (;;) {
     const next = removeKeywordsBeforeReferences(out, ' ')
       .replace(URL_REF, ' ')
       .replace(GH_REF, ' ')
       .replace(QUALIFIED_REF, ' ')
-      .replace(BARE_REF, ' ');
+      .replace(BARE_REF, keepBareRefs ? '$&' : ' ');
     if (next === out) return out;
     out = next;
   }
 }
 
-function neutralize(text) {
+function neutralize(text, { keepBareRefs = false } = {}) {
   if (typeof text !== 'string') return '';
   const firstPass = removeKeywordsBeforeReferences(text.replace(/[\r\n\t]+/g, ' '), '')
     .replace(URL_REF, '')
@@ -249,9 +250,9 @@ function neutralize(text) {
     .replace(/`/g, "'")
     .replace(/@/g, '@\u200B')
     .replace(QUALIFIED_REF, '')
-    .replace(BARE_REF, '');
+    .replace(BARE_REF, keepBareRefs ? '$&' : '');
   // The comment opener is escaped after the loop: a removal can splice `<!` and `--` together.
-  return removeReferencesToFixedPoint(firstPass)
+  return removeReferencesToFixedPoint(firstPass, keepBareRefs)
     .replace(PATH_REF, ' ')
     .replace(GH_REF, ' ')
     .replace(COMMENT_OPENER, '<\\!--')

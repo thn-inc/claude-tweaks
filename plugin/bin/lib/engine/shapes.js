@@ -351,7 +351,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
   'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-  'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back',
+  'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left',
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 // A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
@@ -476,7 +476,7 @@ const FIELD_TYPES = Object.freeze({
     answer: ['integer'], answeredAt: ['string'], behind: ['string'], mainMoved: ['boolean'],
     setting: ['string'], value: ['string'], settingsIssue: ['integer'], settingsComment: ['integer'],
     version: ['string'], knows: ['array'], question: ['object'],
-    openUntil: ['string'], openTo: ['array'],
+    openUntil: ['string'], openTo: ['array'], editsLeft: ['integer'],
     rule: ['integer'], count: ['integer'], comment: ['integer'], notice: ['object'],
     // the `line` event's own fields (#6816)
     orderBy: ['string'], line: ['array'], waiting: ['array'], setAside: ['array'], larger: ['integer'],
@@ -939,6 +939,10 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       if (!ofOk) errors.push('task.of must be a positive integer');
       if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
     }
+  }
+  if ('editsLeft' in event) {
+    if (!(event.kind === 'decided' && event.decision === 'accept')) errors.push('editsLeft is allowed only on a decided event with decision accept');
+    if (isInt(event.editsLeft) && event.editsLeft < 0) errors.push('editsLeft must be an integer of at least 0');
   }
   if (isInt(event.tasks) && event.tasks < 1) errors.push('tasks must be a positive integer');
   if ('tasks' in event && !(event.kind === 'finished' && event.station === 'plan' && ['write', 'split'].includes(event.step))) {
