@@ -1619,3 +1619,12 @@ test('tasks rides only on a finished event at plan.write or plan.split', () => {
     assert.ok(validateEvent({ ...e, tasks: 4 }).errors.includes(only), e.step);
   }
 });
+
+test('#7019: a decided accept may carry editsLeft, an integer of at least 0; on any other event, or below 0, it is refused; the example accept line carries 0', () => {
+  const accept = { ...copy(lineOf('decided')), decision: 'accept' };
+  for (const n of [0, 2]) assert.strictEqual(validateEvent({ ...accept, editsLeft: n }).ok, true, String(n));
+  assert.strictEqual(lineOf('decided').editsLeft, 0, 'the shipped example shows the field');
+  assert.deepStrictEqual(validateEvent({ ...accept, editsLeft: -1 }).errors, ['editsLeft must be an integer of at least 0']);
+  assert.strictEqual(validateEvent({ ...accept, editsLeft: '1' }).ok, false);
+  assert.deepStrictEqual(validateEvent({ ...accept, decision: 'change', editsLeft: 1 }).errors, ['editsLeft is allowed only on a decided event with decision accept']);
+});

@@ -451,3 +451,16 @@ test("the medium route's events section names the plan station's and build's ste
   const body = section(docText(), "The medium route's events").join('\n');
   for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
 });
+
+test('#7019: the doc names the label edit-left and its door verdict, the decided field editsLeft and the checkpoint key editLeft with its steps', () => {
+  const CP = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'checkpoint'));
+  const text = docText();
+  const kinds = section(text, 'Event kinds').join('\n');
+  for (const s of ['`editsLeft` (#7019)', 'the engine puts its own label `edit-left` on the issue', 'reason `edit-left`, whatever the setting line says']) assert.ok(kinds.includes(s), s);
+  const fields = section(text, 'Required fields').join('\n');
+  assert.ok(fields.includes('`editLeft` is `null` or `{edits, step}` (#7019)'), 'the editLeft sentence');
+  assert.ok(fields.includes('`branchVisit`, `editLeft`, `askedEdits`. `base` is'), 'askedEdits in the additive keys');
+  assert.ok(fields.includes('`askedEdits` is `null` or a list of strings (#7019)'), 'the askedEdits sentence');
+  for (const step of CP.EDIT_LEFT_STEPS) assert.ok(fields.includes('`' + step + '`'), step);
+  assert.ok(section(text, 'Versions and change').join('\n').includes('`edit-left` (#7019) is added the same way'), 'the add-only note (Task 2)');
+});

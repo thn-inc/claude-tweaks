@@ -519,3 +519,25 @@ test('#6956: draftOwed gives the patch and the event part of a sent draft\'s out
   for (const none of [{ draftSent: null }, {}, null]) assert.deepStrictEqual(cp.draftOwed(none, 'merged'), { patch: {}, event: {} }, JSON.stringify(none));
   assert.throws(() => cp.draftOwed({ draftSent: true }, 'kept'), /kept is not a draft outcome/);
 });
+
+test('#7019: editLeft round-trips with each step and with step null; a wrong shape is refused with the key named', () => {
+  assert.deepStrictEqual(cp.EDIT_LEFT_STEPS, ['labelled', 'reopened', 'released', 'replied']);
+  const { i } = item();
+  for (const step of [null, ...cp.EDIT_LEFT_STEPS]) {
+    const editLeft = { edits: ['mark the digest entry #1426 as done by this item'], step };
+    cp.writeCheckpoint(i, cp.bump(EXAMPLE, { editLeft }), NOW);
+    assert.deepStrictEqual(cp.readCheckpoint(i).editLeft, editLeft, String(step));
+  }
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { editLeft: null }), NOW);
+  assert.strictEqual(cp.readCheckpoint(i).editLeft, null);
+  for (const bad of [{ edits: [], step: null }, { edits: ['x'], step: 'closed' }, { edits: [5], step: null }, { edits: ['x'] }, 'x']) refuses('editLeft', bad);
+});
+
+test('#7019: askedEdits round-trips as a list of strings, empty included, and null; anything else is refused with the key named', () => {
+  const { i } = item();
+  for (const askedEdits of [[], ['close #13 as done'], null]) {
+    cp.writeCheckpoint(i, cp.bump(EXAMPLE, { askedEdits }), NOW);
+    assert.deepStrictEqual(cp.readCheckpoint(i).askedEdits, askedEdits);
+  }
+  for (const bad of ['x', [5], {}]) refuses('askedEdits', bad);
+});
