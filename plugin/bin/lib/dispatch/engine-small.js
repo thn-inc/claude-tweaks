@@ -1,35 +1,39 @@
 'use strict';
 
-// #6395: the `engine-small` queue-pull pass core. Once `engine period keep` has set `engine-takes-small: on` and the project
-// card on the integration branch says `engine: on`, the engine owns small, ready, granted records, so v6's queue pull leaves
-// them alone: this module returns one `engine-small` exclusion entry per such record, except a record whose body carries
-// the engine's failing-base marker (#6999), which is the session lane's. Pure over its inputs (key, card reader, stderr);
-// queue-pull.js wires it as a PASSES row and the retained fence (queue-pull-script.md) mirrors it through runFence.
-// Fails open: an unreadable or invalid card, or an unreadable key, excludes nothing with one Warning line.
-// Do not require ./queue-pull at top level (it requires this module). The key is read through express/policy lazily.
+// #6395, #7013: the `engine-small` queue-pull pass core. Once `engine period keep` has set `engine-takes-small: on` in the
+// integration branch's .claude-tweaks/policy.yml and that branch's project card says `engine: on`, the door
+// (engine/door.js, the one code the engine's loop also reads) decides each in-line singleton record's lane: an engine verdict
+// is left to the engine (`detail: { route }`), a waiting one waits (`detail: { waits }`), a session verdict or an
+// outside one gets no entry. An item the door cannot read (the files transport, a failed GitHub read, no repository slug, a
+// setup fault on main, a door that throws) waits as `unread` and neither lane takes it; after two GitHub read failures in a
+// row the rest wait unread unasked. queue-pull.js wires it as a PASSES row and the retained
+// fence (queue-pull-script.md) mirrors it through runFence.
+// Fails open: an absent policy file is the defaults (nothing excluded, nothing printed); an unreadable policy file or card
+// excludes nothing with one Warning line.
+// Requiring this file loads neither node:child_process nor engine/admit.js: the policy parser, the door and its GitHub
+// client load on first use. Do not require ./queue-pull at top level (it requires this module).
 
-const { isSmallRoute } = require('../engine/small-route');
 const { parseProjectCard, validateProjectCard } = require('../engine/shapes');
-const { hasBaseFailedMarker } = require('../engine/base-failed-marker');
+const { LABELS, normalizeLabelNames } = require('../issues/record-vocabulary');
 
 // The same value as engine/admit.js's CARD_PATH, not imported: admit.js loads some forty modules the queue pull's fence does not need.
 // tests/bin-lib/dispatch/queue-pull.test.js pins the two equal.
 const CARD_PATH = '.claude-tweaks/project-card.yml';
+// engine/door.js's POLICY_PATH, not imported: the door loads on first use only. queue-pull.test.js pins the two equal.
+const POLICY_PATH = '.claude-tweaks/policy.yml';
 const KEY = 'engine-takes-small';
 const STOP_EXIT = 4;
+// The door's read failures: the item waits as unread. Any other throw is a defect: the item waits too, with a Warning naming it.
+// Names matched as strings: the classes live in lazily loaded modules; keep in sync with the door's error classes.
+const UNREAD_ERRORS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
+// GitHub's own read failures: BREAKER_AFTER in a row and the pull's remaining in-line records wait unread, the door not asked.
+const GITHUB_ERRORS = new Set(['GithubError', 'NoCredentialError']);
+const BREAKER_AFTER = 2;
+const UNREAD = Object.freeze({ waits: 'unread' });
 
 const errText = (err) => (err && err.message) || String(err);
-
-function readEngineTakesSmall({ resolvePolicy, stderr = process.stderr } = {}) {
-  try {
-    const resolve = resolvePolicy || require('../express/policy').defaultResolvePolicy;
-    const entry = resolve([KEY], { runDir: null })[KEY];
-    return !!entry && entry.value === 'on' && entry.invalid !== true;
-  } catch (err) {
-    stderr.write(`Warning: ${KEY} unreadable — no engine-small exclusions this pull: ${errText(err)}\n`);
-    return false;
-  }
-}
+const cardWarning = (cause) => `Warning: engine-small project card unreadable — no engine-small exclusions this pull: ${cause}`;
+const policyWarning = (cause) => `Warning: engine-small policy unreadable — no engine-small exclusions this pull: ${cause}`;
 
 // `run(cmd, args)` returns the command's stdout or throws. -> { ok: true, text } | { ok: false, cause }.
 function readCardFromGit(run, integrationBranch) {
@@ -54,35 +58,107 @@ function cardEngineState(text) {
   }
 }
 
-// keyOn: the resolved key; readCard: () => { ok, text | cause }, called only when the key is on.
-function engineSmallExclusions({ groups, keyOn, readCard, stderr = process.stderr }) {
-  if (!keyOn) return [];
-  let read;
-  try { read = readCard(); } catch (err) { read = { ok: false, cause: errText(err) }; }
-  const state = read && read.ok === true ? cardEngineState(read.text) : { ok: false, cause: (read && read.cause) || 'no result' };
-  if (!state.ok) {
-    stderr.write(`Warning: engine-small project card unreadable — no engine-small exclusions this pull: ${state.cause}\n`);
-    return [];
+// The pass's gate, read at origin/{branch}: the setting line, then (only with it on) the card. -> { on, warning | null }.
+// No branch (null, '', or the fence's `(unknown)` for a dangling origin HEAD) is a policy that cannot be read.
+// A policy file absent there is the defaults; one git cannot show (and ls-tree lists, or ls-tree fails) or whose text is
+// not text (a NUL byte: parseFlatLines refuses nothing else) is unreadable.
+function readGate(run, integrationBranch) {
+  if (!integrationBranch || integrationBranch === '(unknown)') return { on: false, warning: policyWarning('no resolvable integration branch') };
+  const ref = `origin/${integrationBranch}`;
+  let text;
+  try {
+    text = String(run('git', ['show', `${ref}:${POLICY_PATH}`]));
+  } catch {
+    let listed = null;
+    try { listed = String(run('git', ['ls-tree', '-z', '--name-only', '--end-of-options', ref, '--', POLICY_PATH])).split('\0').filter(Boolean).join('\0'); } catch { /* unreadable */ }
+    if (listed === '') return { on: false, warning: null };
+    return { on: false, warning: policyWarning(`git show ${ref}:${POLICY_PATH} failed`) };
   }
-  if (!state.engineOn) return [];
+  if (text.includes('\0')) return { on: false, warning: policyWarning(`${POLICY_PATH} on ${ref} does not parse`) };
+  const { parseFlatLines } = require('../policy-schema'); // loads node:child_process: on first use only
+  if (parseFlatLines(text)[KEY] !== 'on') return { on: false, warning: null };
+  const read = readCardFromGit(run, integrationBranch);
+  const state = read.ok ? cardEngineState(read.text) : { ok: false, cause: read.cause };
+  if (!state.ok) return { on: false, warning: cardWarning(state.cause) };
+  return { on: state.engineOn, warning: null };
+}
+
+// The prefilter: the door is asked only about records in its line (ready and granted); the door's counted grant decides.
+function inLine(record) {
+  const labels = normalizeLabelNames(record && record.labels);
+  return labels.includes(LABELS.READY) && labels.includes(LABELS.AUTO_BUILD);
+}
+
+// The entries the door left to the engine, counted by route. -> the line, or null when there are none.
+function engineLine(entries) {
+  const routes = entries.map((e) => e.detail && e.detail.route).filter(Boolean);
+  if (routes.length === 0) return null;
+  const count = (route) => routes.filter((r) => r === route).length;
+  return `left for the engine: ${routes.length} items (${count('small')} small, ${count('medium')} medium)`;
+}
+
+const unreadLine = (n) => (n > 0 ? `Warning: the door could not read ${n} items this pull; they wait and neither lane takes them` : null);
+
+// gate: readGate's answer; openDoor: () -> the door's reader ((number) -> verdict), or null when the door cannot be asked (no
+// slug). It is called once, on the first in-line record; a throw there leaves every in-line record unread. Null on the files
+// transport. Singleton groups only, as driver-lane does: a record inside a bundle or related group goes with its group.
+function engineSmallExclusions({ groups, gate, transport, openDoor, stderr = process.stderr }) {
+  if (gate.warning) stderr.write(`${gate.warning}\n`);
+  if (!gate.on) return [];
   const entries = [];
-  // Singleton groups only, as driver-lane does: a small record inside a bundle or related group goes with its group.
-  // A record carrying the engine's failing-base marker is the session lane's whatever its size (#6999).
+  let unread = 0;
+  let readVerdict; // undefined until the first in-line record
+  let failedInRow = 0;
   for (const g of groups) {
-    if (Array.isArray(g) && g.length === 1 && isSmallRoute(g[0]) && !hasBaseFailedMarker(g[0].body)) entries.push({ reason: 'engine-small', records: [g[0].number], detail: { route: 'small' } });
+    if (!Array.isArray(g) || g.length !== 1 || !inLine(g[0])) continue;
+    const number = g[0].number;
+    let v = UNREAD;
+    if (transport !== 'files' && openDoor && readVerdict === undefined) {
+      try { readVerdict = openDoor() || null; } catch (err) {
+        readVerdict = null;
+        stderr.write(`Warning: the door could not be set up: ${err && err.name}: ${errText(err)}\n`);
+      }
+    }
+    if (transport !== 'files' && readVerdict && failedInRow < BREAKER_AFTER) {
+      try { v = readVerdict(number); failedInRow = 0; } catch (err) {
+        const name = err && err.name;
+        failedInRow = GITHUB_ERRORS.has(name) ? failedInRow + 1 : 0;
+        if (!UNREAD_ERRORS.has(name)) stderr.write(`Warning: the door failed on #${number}: ${name}: ${errText(err)}\n`);
+      }
+    }
+    const entry = (detail) => entries.push({ reason: 'engine-small', records: [number], detail });
+    if (v === UNREAD) { unread += 1; entry({ waits: 'unread' }); } else if (v.verdict === 'engine') entry({ route: v.route }); else if (v.verdict === 'waits') entry({ waits: v.reason });
   }
-  if (entries.length > 0) stderr.write(`engine-small: left to the engine: ${entries.map((e) => `#${e.records[0]}`).join(', ')}\n`);
+  for (const line of [engineLine(entries), unreadLine(unread)]) if (line !== null) stderr.write(`${line}\n`);
   return entries;
 }
 
-// The retained fence's compute half: real policy, real git; no append.
-function entriesFromFiles({ groupsPath, integrationBranch, stderr = process.stderr, deps = {} }) {
+// The door over the session's gh: -> (number) -> verdict, or null when the repository slug cannot be resolved. One slug, one
+// file cache and one permissions map serve every record of a pull. `host: null, machine: null`: no engine claim is read as the session's own (claim.js's isMine falls back to the host for a blob with no machine key, and a null host never matches).
+function doorReader({ gh, proc, now }) {
+  const { resolveRepoSlug } = require('../issues/claim-store');
+  const slug = resolveRepoSlug((args) => gh(args));
+  if (!slug) return null;
+  const door = require('../engine/door');
+  const { createDoorGithub, withFileCache } = require('./door-github');
+  const github = withFileCache(createDoorGithub({ gh }));
+  const permissions = new Map();
+  return (number) => door.verdict(door.readDoorFacts({ github, slug, number, permissions, host: null, machine: null, now, process: proc }), { process: proc });
+}
+
+// The retained fence's compute half: real git, real gh; no append.
+function entriesFromFiles({ groupsPath, integrationBranch, transport, stderr = process.stderr, deps = {} }) {
   const fs = require('fs');
   const { execFileSync } = require('child_process');
-  const keyOn = readEngineTakesSmall({ resolvePolicy: deps.resolvePolicy, stderr });
+  const { ghOptions } = require('../repo-resolve');
   const run = deps.run || ((cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, windowsHide: true }));
-  const groups = keyOn ? JSON.parse(fs.readFileSync(groupsPath, 'utf8')) : [];
-  return engineSmallExclusions({ groups, keyOn, readCard: () => readCardFromGit(run, integrationBranch), stderr });
+  const gh = deps.gh || ((args) => execFileSync('gh', args, ghOptions(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, windowsHide: true })));
+  const gate = readGate(run, integrationBranch);
+  const groups = gate.on ? JSON.parse(fs.readFileSync(groupsPath, 'utf8')) : [];
+  const openDoor = gate.on && transport !== 'files'
+    ? () => doorReader({ gh: (args) => String(gh(args)), proc: require('../engine/shapes').loadProcess(), now: () => new Date() })
+    : null;
+  return engineSmallExclusions({ groups, gate, transport, openDoor, stderr });
 }
 
 // The fence's entry, with queue-pull.js's postures: a refused append stops the pull (exit 4, after printing the stop line
@@ -105,4 +181,4 @@ function runFence({ exclusionsPath, stderr = process.stderr, ...rest }) {
   return 0;
 }
 
-module.exports = { CARD_PATH, readEngineTakesSmall, readCardFromGit, cardEngineState, engineSmallExclusions, runFence };
+module.exports = { CARD_PATH, POLICY_PATH, readCardFromGit, cardEngineState, readGate, inLine, engineLine, unreadLine, engineSmallExclusions, doorReader, runFence };

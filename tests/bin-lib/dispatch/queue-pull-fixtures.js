@@ -196,6 +196,20 @@ function fakeRun(scenario, { sessionDir } = {}) {
         if (files && Object.prototype.hasOwnProperty.call(files, sub[2].slice(colon + 1))) return '';
         throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: path '${sub[2].slice(colon + 1)}' does not exist in '${ref}'\n` });
       }
+      // #7013: `show origin/{branch}:{path}` and `ls-tree -z --name-only --end-of-options origin/{branch} -- {path}` read origin's files, as the real git does.
+      if (sub.length === 2 && sub[0] === 'show' && /^origin\/[^:]+:./.test(sub[1])) {
+        const colon = sub[1].indexOf(':');
+        const ref = sub[1].slice(0, colon);
+        const file = sub[1].slice(colon + 1);
+        const files = originBranchFiles(scenario, ref.replace(/^origin\//, ''));
+        if (files && Object.prototype.hasOwnProperty.call(files, file)) return String(files[file]);
+        throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: path '${file}' does not exist in '${ref}'\n` });
+      }
+      if (sub.length === 7 && sub[0] === 'ls-tree' && sub[1] === '-z' && sub[2] === '--name-only' && sub[3] === '--end-of-options' && sub[5] === '--') {
+        const files = originBranchFiles(scenario, sub[4].replace(/^origin\//, ''));
+        if (!files) throw fakeFailure(args, { status: 128, stdout: '', stderr: `fatal: Not a valid object name ${sub[4]}\n` });
+        return Object.prototype.hasOwnProperty.call(files, sub[6]) ? `${sub[6]}\0` : '';
+      }
     }
     throw new Error(`unexpected ${cmd} ${args.join(' ')}`);
   };
@@ -565,10 +579,35 @@ function SFast() {
 // #6395: P1 with engine-takes-small on, origin/main holding a card that says `engine: on`, and #9013 (a singleton) labelled small:
 // the engine-small pass appends one entry and prints its line, on both sides.
 const ENGINE_CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n';
+// #7013: the setting is read from origin's main (as the fence and the module both do), and the door reads #9013 through gh.
+const ENGINE_POLICY_ON = 'engine-takes-small: on\n';
+const GH_NOT_FOUND = { stdout: '', stderr: 'gh: Not Found (HTTP 404)\n', status: 1 };
+// `small` names the records the door finds small; the others carry the queue's labels alone, so the door leaves them to the session lane.
+function doorGh(numbers, small) {
+  const { ISSUE_QUERY } = require('../../../plugin/bin/lib/engine/claim');
+  const api = (...rest) => ['api', ...rest];
+  const content = (text) => JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text, 'utf8').toString('base64'), sha: 'abcdef0123456789' }) + '\n';
+  const perRecord = numbers.flatMap((number) => {
+    const names = ['auto:build', 'ready', ...(small.includes(number) ? ['size:low'] : [])];
+    const issue = { number, title: `Fixture record ${number}`, body: withBody(number), state: 'OPEN', author: { login: 'fixture-author' }, labels: { nodes: names.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } };
+    return [
+      { argv: api('graphql', '-f', `query=${ISSUE_QUERY}`, '-f', 'owner=fixture-owner', '-f', 'name=fixture-repo', '-F', `number=${number}`), stdout: JSON.stringify({ data: { repository: { issue } } }) + '\n' },
+      { argv: api(`repos/${REPO_SLUG}/contents/claims/issue-${number}.json?ref=claims-registry`, '-q', '{content: (.content | @base64d), sha: .sha}'), ...GH_NOT_FOUND },
+      { argv: api(`repos/${REPO_SLUG}/issues/${number}/events`, '--paginate', '-q', '.[]'), stdout: JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' }) + '\n' },
+    ];
+  });
+  return [
+    ...perRecord,
+    { argv: api(`repos/${REPO_SLUG}/collaborators/build-admin/permission`), stdout: JSON.stringify({ permission: 'admin' }) + '\n' },
+    { argv: api(`repos/${REPO_SLUG}`, '-q', '.default_branch'), stdout: 'main\n' },
+    { argv: api(`repos/${REPO_SLUG}/contents/.claude-tweaks/project-card.yml?ref=main`), stdout: content(ENGINE_CARD_ON) },
+    { argv: api(`repos/${REPO_SLUG}/contents/.claude-tweaks/policy.yml?ref=main`), stdout: content(ENGINE_POLICY_ON) },
+  ];
+}
 function SEngineSmall() {
   const s = S1({ parity: true });
-  s.policy = { ...s.policy, 'engine-takes-small': 'on' };
-  s.origin = { branches: { ...s.origin.branches, main: { ...s.origin.branches.main, '.claude-tweaks/project-card.yml': ENGINE_CARD_ON } } };
+  s.origin = { branches: { ...s.origin.branches, main: { ...s.origin.branches.main, '.claude-tweaks/project-card.yml': ENGINE_CARD_ON, '.claude-tweaks/policy.yml': ENGINE_POLICY_ON } } };
+  s.gh = [...s.gh, ...doorGh([9013, 9014, 9015], [9013])];
   const queue = s.gh.find((e) => e.argv && e.argv.join('\u0000') === QUEUE_ARGV.join('\u0000'));
   queue.stdout = JSON.stringify(JSON.parse(queue.stdout).map((r) => (r.number === 9013 ? { ...r, labels: [...r.labels, ghLabel('size:low')] } : r))) + '\n';
   return s;
@@ -807,7 +846,7 @@ const FAULTS = [
   // #6395: key on, card `engine: on`, a small singleton: the fence's append and its line match the module's.
   { id: 'F-engine-small-on', pass: 'engine-small', scenario: () => SEngineSmall() },
   // #6395: engine-takes-small is on and the card read (`git show`) fails: the engine-small pass fails open with one Warning.
-  { id: 'F-engine-small-card', pass: 'engine-small', scenario: () => { const s = S1({ parity: true }); s.policy = { ...s.policy, 'engine-takes-small': 'on' }; return Object.assign(s, { gitFail: [['show', 'origin/main:.claude-tweaks/project-card.yml']] }); } },
+  { id: 'F-engine-small-card', pass: 'engine-small', scenario: () => { const s = S1({ parity: true }); s.origin = { branches: { ...s.origin.branches, main: { ...s.origin.branches.main, '.claude-tweaks/policy.yml': ENGINE_POLICY_ON } } }; return Object.assign(s, { gitFail: [['show', 'origin/main:.claude-tweaks/project-card.yml']] }); } },
 ];
 
 // FILES_FAULTS (files transport): { id, input, mode, pass, scenario(), agent(base agent files) ->
