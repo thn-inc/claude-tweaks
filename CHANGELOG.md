@@ -72,6 +72,9 @@ Three conventions follow from how this repo works, and all are visible below:
 * Engine stops on every start after a red base that named no failing test ([#7101](https://github.com/thn-inc/claude-tweaks/issues/7101)) ([0144c55](https://github.com/thn-inc/claude-tweaks/commit/0144c55dddf0d25542ce7ba3165830636866fef7))
 * Sandbox check tests on Windows paths ([#7087](https://github.com/thn-inc/claude-tweaks/issues/7087)) ([c7e1e27](https://github.com/thn-inc/claude-tweaks/commit/c7e1e272cf5029564fb2469ef7af03bf11a49306))
 
+### Highlights
+* When main fails its tests on the engine's machine, the engine now tells whether main or the machine changed (or says it cannot tell yet), stops all work in that repository without asking anything, retests main after every merge and every hour, and carries on by itself once a base passes.
+
 ## [6.196.0](https://github.com/thn-inc/claude-tweaks/compare/v6.195.0...v6.196.0) (2026-12-12)
 
 
