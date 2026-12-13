@@ -10,7 +10,8 @@
 //   removeBranch(s, cp)                          the branch deleted once, recorded as `branchRemoved` -> { ok: true, cp } | { ok: false, detail }
 //   resumeGiveBack(s)                            the rerun run-item.js makes (not end.js's endFor) for a checkpoint whose ending is 'given-back'
 //   spentOf(s)                                   the points of every worker block of the item since its newest `planned` event (every
-//                                                step's, trips back included), weighed with weights.json; 0 when the weights are missing or invalid
+//                                                step's, trips back included), weighed with weights.json; 0 when the weights are missing or invalid,
+//                                                or the item has no `planned` event
 //
 // The act's steps, in order, each recorded and each skipped on a rerun: the move writes `ending` (with the raw worker words, which
 // the comment processes itself) and the event; the comment is read back by its marker before it is posted, then `ending.commented`;
@@ -169,8 +170,8 @@ function spentOf(s) {
   const weights = deputyDay.readWeights(s.dir);
   if (!weights.ok) return 0;
   const mine = deputyDay.readEvents(s.dir).filter((e) => e && typeof e === 'object' && e.repo === s.slug && e.item === s.number);
-  let from = 0;
-  mine.forEach((e, i) => { if (e.kind === 'planned') from = i; });
+  const from = mine.map((e) => e.kind).lastIndexOf('planned');
+  if (from < 0) return 0; // no planned event: nothing is "since" it
   return mine.slice(from).reduce((sum, e) => sum + (e.worker ? deputyDay.blockPoints(e.worker, weights.ok) : 0), 0);
 }
 

@@ -65,6 +65,8 @@ test('built is the Did and Changed sections whole, whitespace collapsed; null wh
   assert.equal(judgeTry.givesBackAtBuild(endedWith(cardText('partial').replace('Open: nothing.\n', 'Open: nothing.\nNeeds: tool a thing\n')), { wider: true }).built, 'a change. Changed: src/a.js (1 line)');
   const wrapped = cardWith({ did: 'Did: first\n  second   line', changed: 'Changed: a.js\n  b.js' });
   assert.equal(judgeTry.givesBackAtBuild(endedWith(wrapped), { wider: true }).built, 'first second line Changed: a.js b.js');
+  const changedOnly = cardWith({ did: 'Did:', changed: 'Changed: src/a.js (1 line)' });
+  assert.equal(judgeTry.givesBackAtBuild(endedWith(changedOnly), { wider: true }).built, 'Changed: src/a.js (1 line)');
   const empty = cardWith({ did: 'Did:', changed: 'Changed:' });
   assert.equal(judgeTry.givesBackAtBuild(endedWith(empty), { wider: true }).built, null);
 });

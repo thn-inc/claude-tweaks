@@ -137,6 +137,17 @@ test('AC8.1: with the line absent, Needs: network writes no given-back event and
   assert.strictEqual(givenComments(w).length, 0);
 });
 
+test('a Build worker that dies with a give-back Needs line under the setting line gives nothing back', async (t) => {
+  const w = world(t);
+  const card = needsCard('partial', 'network to add the package yaml');
+  w.queue.push({ ...edit('p', card), outcome: 'died', reason: 'exit' }, { ...edit('p', card), outcome: 'died', reason: 'exit' });
+  const r = await go(w, wider(w));
+  assert.notStrictEqual(r.end, 'given-back');
+  assert.ok(w.launches.length >= 1);
+  assert.strictEqual(givenEvents(w).length, 0);
+  assert.strictEqual(givenComments(w).length, 0);
+});
+
 test('spentOf: the given-back points are the item\'s worker blocks since its planned event, weighed; 0 with no weights.json', async (t) => {
   const weights = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin', 'engine', 'examples', 'weights.json'), 'utf8'));
   const w = world(t);
@@ -185,6 +196,6 @@ test('a stop after the finished event and before the give-back: a second engine 
   assert.deepStrictEqual([r.end, r.need], ['given-back', 'network']);
   assert.strictEqual(givenEvents(w).length, 1);
   assert.strictEqual(givenComments(w).length, 1);
-  assert.ok(w.launches.length <= 2, `at most two Build launches, got ${w.launches.length}`);
+  assert.strictEqual(w.launches.length, 2, 'the stopped try and its repeat: two Build launches');
   assert.deepStrictEqual(eventTokens(w), tallyTokens(w, tallies));
 });

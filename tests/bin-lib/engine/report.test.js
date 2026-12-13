@@ -1378,6 +1378,13 @@ test('AC7.1: plan + build equals the number of given-back events, and so does th
   assert.deepStrictEqual(report.givenBackCounts([]), { byNeed: Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0])), plan: 0, build: 0, points: 0 });
 });
 
+test('givenBackCounts: a need named like an Object.prototype key counts in no column', () => {
+  for (const need of ['constructor', 'toString', 'hasOwnProperty']) {
+    const c = report.givenBackCounts([{ kind: 'given-back', where: 'build', need, points: 0.25 }]);
+    assert.deepStrictEqual(c, { byNeed: Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0])), plan: 0, build: 1, points: 0.25 });
+  }
+});
+
 test('givenBackCounts counts only given-back events', () => {
   const c = report.givenBackCounts([{ kind: 'held', where: 'plan', need: 'network', points: 5 }, { kind: 'given-back', where: 'plan', need: 'network', points: 0.5 }]);
   assert.strictEqual(c.byNeed.network, 1);

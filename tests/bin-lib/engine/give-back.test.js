@@ -437,3 +437,23 @@ test('the raw worker words are scrubbed and redacted once, at the comment', (t) 
   assert.ok(!c.includes(w.dir));
   assert.ok(!c.includes('ghp_'));
 });
+
+test('spentOf counts only the item\'s worker blocks since its newest planned event, and 0 when it has none', (t) => {
+  const os = require('node:os');
+  const deputyDay = require(path.join(LIB, 'engine', 'deputy-day'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-spent-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const weights = JSON.parse(readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'weights.json')));
+  fs.writeFileSync(path.join(dir, 'weights.json'), JSON.stringify(weights));
+  const block = (cacheRead) => ({ model: 'sonnet', effort: 'medium', turns: 1, firstTurn: 1, rewritten: 0, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead } });
+  const finished = (item, cacheRead) => ({ kind: 'finished', repo: SLUG, item, station: 'build', step: 'implement', worker: block(cacheRead) });
+  const s = { dir, slug: SLUG, number: 7 };
+  const write = (list) => fs.writeFileSync(path.join(dir, 'events.jsonl'), list.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  // no planned event of the item: nothing is counted, though the item has worker blocks
+  write([finished(7, 1e6), finished(7, 2e6), { kind: 'planned', repo: SLUG, item: 8 }]);
+  assert.ok(deputyDay.blockPoints(block(1e6), weights) > 0);
+  assert.strictEqual(gb.spentOf(s), 0);
+  // a planned event: only the blocks from the newest one on, and only this item's
+  write([finished(7, 5e6), { kind: 'planned', repo: SLUG, item: 7 }, finished(7, 1e6), finished(8, 3e6), finished(7, 2e6)]);
+  assert.strictEqual(gb.spentOf(s), deputyDay.blockPoints(block(1e6), weights) + deputyDay.blockPoints(block(2e6), weights));
+});

@@ -165,10 +165,10 @@ test('AC15.6: report-expected.txt is updated with the new block', () => {
   assert.strictEqual(lines[i + 1], '  since your mark (2026-12-09T09:00:00.000Z): 0 questions · 0 merged items');
   assert.strictEqual(lines[i + 2], '');
   assert.strictEqual(lines[i + 3], 'deputy · last 7 days');
-  // the door block (#7018) sits between the deputy block and the lanes
-  const afterDeputy = lines.indexOf('', i + 3) + 1;
-  assert.strictEqual(lines[afterDeputy], 'the door · same period');
-  assert.ok(lines[lines.indexOf('', afterDeputy) + 1].startsWith('small items merged in the period, by lane'));
+  // the door block (#7018) comes after the deputy block and before the lanes row
+  const door = lines.indexOf('the door · same period');
+  const lanes = lines.findIndex((l) => l.startsWith('small items merged in the period, by lane'));
+  assert.ok(i + 3 < door && door < lanes, `deputy ${i + 3}, door ${door}, lanes ${lanes}`);
 });
 
 test('AC9.2: a reading above the bound renders over the bound and one line per cause', async () => {

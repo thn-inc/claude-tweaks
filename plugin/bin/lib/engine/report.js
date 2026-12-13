@@ -515,7 +515,7 @@ function givenBackCounts(events) {
   for (const e of events) {
     if (e.kind !== 'given-back') continue;
     const need = e.need === 'remove' || e.need === 'rename' ? 'remove or rename' : e.need;
-    if (need in byNeed) byNeed[need] += 1;
+    if (Object.hasOwn(byNeed, need)) byNeed[need] += 1;
     if (e.where === 'plan') plan += 1;
     else if (e.where === 'build') build += 1;
     if (typeof e.points === 'number') points += e.points;
