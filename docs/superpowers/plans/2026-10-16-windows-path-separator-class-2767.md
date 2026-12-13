@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 18+, `node --test`.
 
-**Spec:** `.claude-tweaks/pipelines/2026-10-16T195708-spec-2767/work/2767-spec.md` (record #2767)
+**Spec:** `.claude-tweaks/pipelines/archive/2026-10-16T195708-spec-2767/work/2767-spec.md` (record #2767)
 
 ## Global Constraints
 

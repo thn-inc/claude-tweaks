@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node CommonJS (CI runs Node 20), `node --test`, the engine's injected GitHub client (`plugin/bin/lib/engine/claim.js`'s `createGithub` shape: `issue`, `fileAtMain`, `api`, `for`).
 
-**Spec:** /Users/thomasholknielsen/Code Workspaces/claude-tweaks/.claude/worktrees/flow-record-7012/.claude-tweaks/pipelines/2026-12-12T140838-spec-7012/work/7012-spec.md
+**Spec:** `.claude-tweaks/pipelines/archive/2026-12-12T140838-spec-7012/work/7012-spec.md`
 
 Scope keywords: REFUSED_REASONS, USAGE_STATUS, engine-takes-wider, readDoorFacts, hasBaseFailedMarker, REASON_WORDS
 

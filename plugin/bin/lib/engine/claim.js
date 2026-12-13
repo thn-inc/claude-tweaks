@@ -41,7 +41,7 @@
 //    alone. Adopting an own claim puts the label back (idempotent).
 const nodePath = require('node:path');
 const { run } = require('../engine-exec/exec');
-const { oneLine, msOf, isoOf, hhmm, readText } = require('./files');
+const { oneLine, msOf, isoOf, hhmm, readText, engineVersion } = require('./files');
 const identity = require('./identity');
 const paths = require('./paths');
 const { claimPayload, releasePayload, classifyClaimBlob } = require('../issues/claims');
@@ -726,7 +726,9 @@ function claimIssue({ github, slug, number, runId, now, host, machine }) {
   }
   if (seen.state === 'foreign') return { ok: false, reason: 'claimed', detail: seen.detail };
   if (seen.state === 'unreadable') return { ok: false, reason: seen.transport ? 'transport' : 'claimed', detail: seen.detail };
-  const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, machine, owner, repo, now: t });
+  // The engine compares against engineVersion(), so it stamps the same reading; its 'unknown'
+  // fallback never reaches the blob, since claimPayload keeps only an X.Y.Z release (#7010).
+  const payload = claimPayload({ issueNumber: number, runId, ttlHours: ENGINE_CLAIM_TTL_HOURS, host, machine, owner, repo, now: t, release: engineVersion() });
   const deps = { ghApi: claimStoreApi(github) };
   const write = () => writeClaimBlob(deps, slug, number, {
     content: payload.fileContent,
