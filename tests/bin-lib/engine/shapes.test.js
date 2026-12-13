@@ -64,7 +64,7 @@ test('each 7010 line validates with task and tasks deleted', () => {
 
 test('AC1.1: every event line in the example validates', () => {
   const parsed = parseEventLines(eventsText);
-  assert.strictEqual(parsed.length, 47);
+  assert.strictEqual(parsed.length, 48);
   for (const p of parsed) {
     assert.strictEqual(p.error, undefined, `line ${p.line}`);
     assert.deepStrictEqual(validateEvent(p.event), { ok: true, errors: [] }, `line ${p.line}`);
@@ -88,6 +88,21 @@ test('AC7.1: a waiting event may carry cause credential and an agent state, and 
   assert.deepStrictEqual(added.map((e) => [e.cause, e.changed]), [['credential', undefined], ['base-failed', 'main'], ['base-failed', 'machine'], ['base-failed', 'cannot-tell'], ['base-failed', 'main']]);
   assert.strictEqual(added[0].agent, 'hub-unreachable');
   assert.strictEqual(EVENTS.filter((e) => e.kind === 'cleared').length, 1);
+});
+test('given-back event: kind, required fields and value checks', () => {
+  const base = { v: 2, key: 'k1', at: '2026-12-14T09:10:00.000Z', repo: 'thn-inc/claude-tweaks', item: 5302, order: null, account: 'a1' };
+  const ok = (over) => validateEvent({ ...base, kind: 'given-back', where: 'plan', need: 'network', points: 0.08, ...over }).ok;
+  assert.ok(Q.EVENT_KINDS.includes('given-back'));
+  assert.deepStrictEqual([...Q.NEEDS_WORDS], ['github', 'sandbox', 'protected', 'network', 'tool', 'remove', 'rename', 'other']);
+  assert.deepStrictEqual(validateEvent({ ...base, kind: 'given-back', where: 'plan', need: 'network', points: 0.08 }), { ok: true, errors: [] });
+  assert.strictEqual(ok({ where: 'build', need: 'large', points: 0 }), true);
+  for (const over of [{ where: 'merge' }, { need: 'other' }, { need: 'nope' }, { points: -1 }, { points: undefined }, { where: undefined }, { need: undefined }]) {
+    const e = { ...base, kind: 'given-back', where: 'plan', need: 'network', points: 0.08, ...over };
+    for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
+    assert.strictEqual(validateEvent(e).ok, false, JSON.stringify(over));
+  }
+  assert.strictEqual(EVENTS.filter((e) => e.kind === 'given-back').length, 1);
+  assert.ok(Q.REFUSED_REASONS.includes('given-back'));
 });
 const baseFailed = (over = {}) => ({
   v: 2, key: 'k1', at: '2026-12-14T09:10:00.000Z', repo: 'thn-inc/claude-tweaks', item: null, order: null, account: 'a1',
@@ -317,7 +332,7 @@ test('an unknown event kind fails', () => {
   const r = validateEvent({ ...copy(EVENTS[0]), kind: 'frozen' });
   assert.strictEqual(r.ok, false);
   assert.ok(r.errors.some((m) => m.includes('frozen')));
-  assert.strictEqual(EVENT_KINDS.length, 17);
+  assert.strictEqual(EVENT_KINDS.length, 18);
 });
 
 const countedEvent = () => ({ v: 2, key: 'k'.repeat(16), at: '2026-12-11T10:00:00.000Z', repo: 'o/r', item: null, order: null, account: 'a', kind: 'counted',
@@ -377,7 +392,7 @@ test('the refused, paused and resumed kinds require their fields and pass as the
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged',
+    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back',
   ]);
   assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
   assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
@@ -1228,10 +1243,10 @@ test('AC12.10: the string, boolean and integer fields are checked', () => {
   assert.deepStrictEqual(Q.FIELD_TYPES.event.question, ['object']);
 });
 
-test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953, cleared from #6998)', () => {
+test('AC14.1: EVENT_KINDS is the same list as before the question block (word came from #6807, line from #6816, measured from #6814, counted from #6953, cleared from #6998, given-back from #7017)', () => {
   assert.deepStrictEqual([...Q.EVENT_KINDS], [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped', 'refused',
-    'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
+    'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared', 'given-back',
   ]);
 });
 
@@ -1279,7 +1294,7 @@ test('AC2.1: the knows list is open', () => {
 test('AC3.1: EVENT_KINDS gains exactly word and, from #6816, line, measured from #6814', () => {
   assert.deepStrictEqual([...EVENT_KINDS].sort(), [
     'planned', 'started', 'finished', 'sent-back', 'interrupted', 'waiting', 'held', 'decided', 'stopped',
-    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared',
+    'refused', 'paused', 'resumed', 'word', 'line', 'measured', 'counted', 'cleared', 'given-back',
   ].sort());
 });
 
@@ -1447,7 +1462,7 @@ test('#6956 AC17.1: validateEvent accepts a drafted deputy object, a day, draftU
 
 test('#6956 AC6.2: the drafted stand-in code and its text', () => {
   assert.deepStrictEqual(Q.DRAFT_USES, ['as-written', 'edited', 'not-used']);
-  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped']);
+  assert.deepStrictEqual(Q.DRAFT_OUTCOMES, ['merged', 'held-again', 'stopped', 'given-back']);
   assert.ok(Q.STAND_IN_REASONS.includes('drafted') && Q.DEPUTY_OUTCOMES.includes('drafted'));
   assert.strictEqual(require(path.join(LIB, 'engine', 'question')).STAND_IN_TEXT.drafted, 'the deputy drafted an answer; sending it is yours');
 });

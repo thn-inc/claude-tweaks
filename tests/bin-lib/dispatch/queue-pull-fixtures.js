@@ -594,6 +594,8 @@ function doorGh(numbers, small) {
       { argv: api('graphql', '-f', `query=${ISSUE_QUERY}`, '-f', 'owner=fixture-owner', '-f', 'name=fixture-repo', '-F', `number=${number}`), stdout: JSON.stringify({ data: { repository: { issue } } }) + '\n' },
       { argv: api(`repos/${REPO_SLUG}/contents/claims/issue-${number}.json?ref=claims-registry`, '-q', '{content: (.content | @base64d), sha: .sha}'), ...GH_NOT_FOUND },
       { argv: api(`repos/${REPO_SLUG}/issues/${number}/events`, '--paginate', '-q', '.[]'), stdout: JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' }) + '\n' },
+      // the door's given-back read (#7017): no engine comment on a fixture record
+      { argv: api(`repos/${REPO_SLUG}/issues/${number}/comments`, '--paginate', '-q', '.[]'), stdout: '' },
     ];
   });
   return [
