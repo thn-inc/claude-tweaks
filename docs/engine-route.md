@@ -14,8 +14,8 @@ flowchart TD
     schedule__workspace["workspace<br/>code"]:::code
   end
   subgraph build["build"]
-    build__implement(["implement<br/>worker: implement"]):::worker
-    build__task(["task<br/>worker: task"]):::worker
+    build__implement(["implement<br/>worker: implement<br/>small"]):::worker
+    build__task(["task<br/>worker: task<br/>medium"]):::worker
     build__commit["commit<br/>code"]:::code
   end
   subgraph test["test"]
@@ -41,8 +41,8 @@ flowchart TD
   end
   schedule__admit --> schedule__claim
   schedule__claim --> schedule__workspace
-  build__implement --> build__task
-  build__task --> build__commit
+  build__implement -- small --> build__commit
+  build__task -- medium --> build__commit
   merge__open --> merge__ci
   merge__ci --> merge__facts
   merge__facts --> merge__land
@@ -55,7 +55,7 @@ flowchart TD
   review__read -- small, medium --> merge__open
   merge__clean_up -- small, medium --> accept__ask
   schedule__workspace -- medium --> plan__write
-  plan__split -- medium --> build__implement
+  plan__split -- medium --> build__task
   build__commit -. back .-> build
   test__affected -. back .-> build
   review__read -. back .-> build

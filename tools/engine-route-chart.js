@@ -13,7 +13,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadProcess, validateProcess } = require('../plugin/bin/lib/engine/shapes');
+const { loadProcess, validateProcess, routeSteps } = require('../plugin/bin/lib/engine/shapes');
 
 const ROOT = path.join(__dirname, '..');
 const DEFAULT_OUT = path.join(ROOT, 'docs', 'engine-route.md');
@@ -39,8 +39,9 @@ function stationOrder(proc) {
 
 function nodeLine(station, s) {
   const id = nodeId(station, s.step);
-  if (s.by === 'worker') return `${id}(["${s.step}<br/>worker: ${s.brief}"]):::worker`;
-  return `${id}["${s.step}<br/>code"]:::code`;
+  const tag = Array.isArray(s.routes) ? `<br/>${s.routes.join(', ')}` : '';
+  if (s.by === 'worker') return `${id}(["${s.step}<br/>worker: ${s.brief}${tag}"]):::worker`;
+  return `${id}["${s.step}<br/>code${tag}"]:::code`;
 }
 
 // Two names that sanitize to one Mermaid id would draw as one box: stop and name them.
@@ -61,22 +62,46 @@ function renderRouteChart(proc) {
   assertNoIdCollisions(proc, order);
   const lines = [];
   const edges = [];
+  const cache = new Map();
+  const routeStepsOf = (name) => {
+    if (!cache.has(name)) cache.set(name, routeSteps(proc, name));
+    return cache.get(name);
+  };
   const backs = [];
   for (const station of order) {
     const list = proc.stations[station];
     lines.push(`  subgraph ${safe(station)}["${station}"]`);
     for (const s of list) lines.push(`    ${nodeLine(station, s)}`);
     lines.push('  end');
-    for (let i = 1; i < list.length; i++) edges.push(`  ${nodeId(station, list[i - 1].step)} --> ${nodeId(station, list[i].step)}`);
+    const named = Object.keys(proc.routes).filter((name) => proc.routes[name].includes(station));
+    if (!named.length) {
+      for (let i = 1; i < list.length; i++) edges.push(`  ${nodeId(station, list[i - 1].step)} --> ${nodeId(station, list[i].step)}`);
+    } else {
+      // Per route over that route's steps here; an edge several routes draw is drawn once, unlabelled when every route that lists the station draws it.
+      const inside = new Map();
+      for (const name of named) {
+        const own = list.filter((s) => routeStepsOf(name).has(`${station}.${s.step}`));
+        for (let i = 1; i < own.length; i++) {
+          const key = `${nodeId(station, own[i - 1].step)} ${nodeId(station, own[i].step)}`;
+          if (!inside.has(key)) inside.set(key, { fromId: nodeId(station, own[i - 1].step), toId: nodeId(station, own[i].step), names: [] });
+          inside.get(key).names.push(name);
+        }
+      }
+      for (const { fromId, toId, names } of inside.values()) {
+        edges.push(`  ${fromId} ${names.length === named.length ? '-->' : `-- ${names.join(', ')} -->`} ${toId}`);
+      }
+    }
     for (const s of list) if (s['back-to']) backs.push(`  ${nodeId(station, s.step)} -. back .-> ${safe(s['back-to'])}`);
   }
   const labelled = Object.keys(proc.routes).length > 1;
+  const stepsAt = (name, station) => proc.stations[station].filter((s) => routeStepsOf(name).has(`${station}.${s.step}`));
   const between = new Map();
   for (const [name, route] of Object.entries(proc.routes)) {
     for (let i = 1; i < route.length; i++) {
-      const from = proc.stations[route[i - 1]];
-      const to = proc.stations[route[i]];
-      if (!from || !to || !from.length || !to.length) continue;
+      if (!proc.stations[route[i - 1]] || !proc.stations[route[i]]) continue;
+      const from = stepsAt(name, route[i - 1]);
+      const to = stepsAt(name, route[i]);
+      if (!from.length || !to.length) continue;
       const fromId = nodeId(route[i - 1], from[from.length - 1].step);
       const toId = nodeId(route[i], to[0].step);
       const key = `${fromId} ${toId}`;

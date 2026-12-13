@@ -82,6 +82,7 @@ test('the shipped process data is valid and a second route labels the station ar
   assert.strictEqual(validateProcess(loadProcess()).ok, true);
   const proc = JSON.parse(JSON.stringify(loadProcess()));
   delete proc.routes.medium; // the shipped data has two routes; this test is about one, then a second
+  for (const list of Object.values(proc.stations)) for (const s of list) delete s.routes; // untagged: every route runs every step, so the two routes share their edges
   assert.ok(!/-- small -->/.test(renderRouteChart(proc)), 'one route: no label');
   proc.routes.other = ['schedule', 'build'];
   assert.ok(/-- small, other -->/.test(renderRouteChart(proc)), 'two routes: labelled');
@@ -142,4 +143,40 @@ test('--help and -h print the usage line on stdout, exit 0 and write nothing', (
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('AC12.1: the chart of the shipped data', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-chart-ac121-'));
+  try {
+    const out = path.join(dir, 'chart.md');
+    assert.strictEqual(runCli('--out', out).status, 0);
+    const text = readText(out);
+    assert.strictEqual(text, readText(path.join(ROOT, 'docs', 'engine-route.md')));
+    assert.ok(text.includes('subgraph plan["plan"]'));
+    assert.ok(text.includes('implement<br/>worker: implement<br/>small'));
+    assert.ok(text.includes('task<br/>worker: task<br/>medium'));
+    assert.ok(!text.split('\n').some((l) => /build__implement\b.*-->.*build__task\b/.test(l)), 'no edge from implement to task');
+    assert.ok(text.includes('plan__split -- medium --> build__task'));
+    assert.ok(text.includes('schedule__workspace -- small --> build__implement'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('in-station edges per route: implement -> commit and task -> commit, each labelled with its route', () => {
+  const out = renderRouteChart(loadProcess());
+  assert.ok(out.includes('  build__implement -- small --> build__commit\n'));
+  assert.ok(out.includes('  build__task -- medium --> build__commit\n'));
+  assert.ok(out.includes('  plan__write --> plan__check\n'), 'a station only one route lists draws unlabelled edges');
+});
+
+test('RF5: a step tagged for two routes is labelled with both and each in-station edge is drawn once', () => {
+  const proc = JSON.parse(JSON.stringify(loadProcess()));
+  proc.stations.build = proc.stations.build.filter((s) => s.step !== 'task');
+  proc.stations.build.find((s) => s.step === 'implement').routes = ['small', 'medium'];
+  const out = renderRouteChart(proc);
+  assert.ok(out.includes('implement<br/>worker: implement<br/>small, medium'));
+  const lines = out.split('\n');
+  assert.strictEqual(lines.filter((l) => l === '  build__implement --> build__commit').length, 1);
+  assert.ok(!lines.some((l) => /build__implement -- .*--> build__commit/.test(l)));
 });
