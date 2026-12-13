@@ -203,7 +203,7 @@ const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : 
 // ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }; the verdict and the retry
 // also read account, machineFacts (absent: the facts are read here) and sayOnce (absent: the process-wide once). Its two builders,
 // run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt } (an interrupted one adds `reason`)
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed; else []), detail, endedAt } (an interrupted one adds `reason`)
 async function runBaseAt(ctx, { repo, commit, card }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
@@ -224,13 +224,13 @@ async function runBaseAt(ctx, { repo, commit, card }) {
   // a stop of the engine may have killed the install or the test command: what failed is then no verdict on the base
   if (run.setupFault && await stopped(ctx.signal)) return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
   if (run.setupFault) {
-    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
+    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], installTail: (run.installTail || []).map((l) => files.collapse(scrub(l), 300)), detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
     return unrunnable(run.detail || 'the test command could not be run');
   }
   if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };
   if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
   const lines = baseTest.failingLines(run.output, Infinity, scrub);
-  return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], detail: null, endedAt };
+  return { outcome: 'failed', failure: 'tests', tests: lines.length ? lines : [NO_TEST_LINE], installTail: [], detail: null, endedAt };
 }
 
 const installOf = (card) => { const i = card && card.tests && card.tests.install; return typeof i === 'string' && i ? i : null; };
@@ -328,7 +328,7 @@ async function mainHeadOf(ctx, repo, fallback, say) {
 }
 
 // A repository's base fails: judge it (unless it already fails the same way), record it and start its wait.
-async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay }) {
+async function enterFailing(ctx, { repo, card, base, failure, tests, installTail = [], say = noSay }) {
   const mainHead = await mainHeadOf(ctx, repo, base, say);
   const existing = failingOf(ctx.dir, repo, { say });
   if (existing && sameVerdict(existing, failure, tests)) {
@@ -339,7 +339,7 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
   const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
   const now = isoOf(ctx);
   const failing = {
-    since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
+    since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, installTail, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
   };
   // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
@@ -412,7 +412,7 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
     syncOf(ctx, say);
     return 'cleared';
   }
-  const stamped = { ...failing, base: commit, mainHead: commit, mainTestedAt: now, triedAt: now };
+  const stamped = { ...failing, base: commit, mainHead: commit, mainTestedAt: now, triedAt: now, installTail: r.installTail };
   if (sameVerdict(failing, r.failure, r.tests)) {
     if (failing.rejudge === true) {
       const next = await rejudge(stamped, stamped);
@@ -441,5 +441,5 @@ function sweepCopies(dir, repos) {
 module.exports = {
   BASE_RETRY_MS, BASES_FILE, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
-  runBaseAt, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
+  runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

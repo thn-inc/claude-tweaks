@@ -103,7 +103,8 @@ async function installFirst({ ctx, at, tree, before, install, signal, runInstall
     // The runner's own notes (a temporary directory or process record left, a proxy that would not close) ride along, as the
     // test command's do; a launch error's detail is already the reason.
     const notes = result.reason !== 'launch-error' && typeof result.detail === 'string' && result.detail ? `; ${result.detail}` : '';
-    return bad(`the install command failed (${how})${quoted ? `: ${quoted}` : ''}${notes}${putBack(at, tree)}`);
+    // the last 20 lines ride along raw for the failing-base state (base-state.js's runBaseAt scrubs them)
+    return bad(`the install command failed (${how})${quoted ? `: ${quoted}` : ''}${notes}${putBack(at, tree)}`, { installTail: lines.slice(-20) });
   }
   try {
     if (workspace.headAt(at) !== before || workspace.indexTree(at) !== tree) {

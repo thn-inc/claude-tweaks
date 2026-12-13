@@ -365,6 +365,29 @@ test('AC2.2: no recorded lastPass is cannot-tell with lastPassed null and no run
   assert.deepStrictEqual(x.runs, []);
 });
 
+test('an install failure keeps the install\'s last 20 lines', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  const out = Array.from({ length: 25 }, (_, n) => 'line ' + (n + 1)).join('\n');
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: out });
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  assert.deepStrictEqual([r.outcome, r.failure, r.tests], ['failed', 'install', []]);
+  assert.deepStrictEqual(r.installTail, Array.from({ length: 20 }, (_, n) => 'line ' + (n + 6)));
+});
+
+test('the verdict key ignores installTail: a retry that fails the same way refreshes the stored tail', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  w.head.value = c1;
+  let n = 0;
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: 'run ' + (++n) });
+  await w.enter(c1, 'install', [], { installTail: ['run 0'] });
+  assert.deepStrictEqual(w.failing().installTail, ['run 0']);
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await bs.retryFailing(w.ctx, { repo: SLUG, card: w.card }), 'same');
+  assert.deepStrictEqual(w.failing().installTail, ['run 1']);
+});
+
 test('AC3.1: an install failure whose lastPass installs is main, failure install, failingTests 0', async (t) => {
   const w = world(t, { card: CARD_INSTALL });
   const c1 = w.commit('pass', 'ok');

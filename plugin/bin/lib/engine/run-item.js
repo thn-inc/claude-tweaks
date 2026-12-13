@@ -768,6 +768,7 @@ async function testPhase(s, cp) {
     // the base state's printed lines (an unrunnable base's detail, the block) keep the engine folder and read the home as ~
     const baseSay = (line) => s.say(s.sayScrub(line));
     let unrunnable = null;
+    let installTail = [];
     if (c.cached && c.verdict === 'red') {
       // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
       let fresh;
@@ -788,14 +789,14 @@ async function testPhase(s, cp) {
       }
       if (fresh.outcome === 'interrupted') return interruptedMove(await stopped(s.signal) ? stopReason(s.signal) : fresh.reason);
       if (fresh.outcome === 'unrunnable') unrunnable = fresh.detail;
-      else { failure = fresh.failure; tests = fresh.tests; }
+      else { failure = fresh.failure; tests = fresh.tests; installTail = fresh.installTail || []; }
     }
     // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
     put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
     // no failing state exists for a base that cannot be run: the item's wait keeps the detail and points at nothing
     if (unrunnable !== null) return waitSetup(s, unrunnable, AFFECTED, { replace: true });
     // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
-    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: baseSay });
+    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, installTail, say: baseSay });
     // bases.json may not be written: no failing state exists, so the wait says why rather than pointing at engine status
     if (entered.blocked) return waitSetup(s, `the base ${String(cp.base).slice(0, 7)} fails on this machine, but ${baseState.BASES_FILE} may not be written: no failing state is kept for ${s.slug}`, AFFECTED, { replace: true });
     return waitsOnBase();
