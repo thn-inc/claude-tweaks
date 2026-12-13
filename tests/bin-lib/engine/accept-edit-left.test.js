@@ -427,7 +427,8 @@ test('a failed keep is said on the terminal and the item still finishes, its fol
   w.now = untilOf(w) + 1000;
   assert.deepStrictEqual(await run(w), ACCEPTED_END);
   assert.ok(!fs.existsSync(w.itemDir), 'the item\'s folder is removed');
-  assert.ok(w.lines.some((l) => l.includes('the edits left for you could not be kept (') && l.includes("the item's folder is removed all the same")), w.lines.join('\n'));
+  // the line names the error's path, so under a long engine folder the terminal's cut can take its tail: only its start is asserted
+  assert.ok(w.lines.some((l) => l.startsWith('#7 the edits left for you could not be kept (')), w.lines.join('\n'));
 });
 
 test('editsLeftOf: a missing admit.json is not wider: no edits, not a failed read', (t) => {
