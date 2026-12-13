@@ -170,6 +170,30 @@ test('in-station edges per route: implement -> commit and task -> commit, each l
   assert.ok(out.includes('  plan__write --> plan__check\n'), 'a station only one route lists draws unlabelled edges');
 });
 
+test('an in-station edge only some routes draw is labelled with exactly those routes; one every route draws is unlabelled', () => {
+  const proc = JSON.parse(JSON.stringify(loadProcess()));
+  proc.routes.third = ['schedule', 'build'];
+  proc.stations.build.find((s) => s.step === 'implement').routes = ['small', 'third'];
+  const lines = renderRouteChart(proc).split('\n');
+  // implement -> commit: small and third draw it (task is medium-only), so it carries exactly those two labels.
+  assert.ok(lines.includes('  build__implement -- small, third --> build__commit'), 'edge drawn by two of three routes');
+  assert.ok(lines.includes('  build__task -- medium --> build__commit'), 'edge drawn by one route');
+  assert.ok(!lines.some((l) => /build__implement -- .*medium.* --> build__commit/.test(l)));
+  // plan.write -> plan.check is drawn by the only route that lists plan, so it stays unlabelled; so does an edge all three routes draw.
+  assert.ok(lines.includes('  plan__write --> plan__check'));
+  proc.stations.build = proc.stations.build.filter((s) => s.step !== 'task');
+  proc.stations.build.find((s) => s.step === 'implement').routes = ['medium', 'small', 'third'];
+  assert.ok(renderRouteChart(proc).split('\n').includes('  build__implement --> build__commit'), 'every route draws it: unlabelled');
+});
+
+test('stations are drawn in the process data\'s file order: plan between schedule and build', () => {
+  const proc = loadProcess();
+  const out = renderRouteChart(proc);
+  const at = (s) => out.indexOf(`subgraph ${safe(s)}[`);
+  assert.ok(at('schedule') < at('plan') && at('plan') < at('build'));
+  assert.deepStrictEqual(Object.keys(proc.stations).map(at), Object.keys(proc.stations).map(at).slice().sort((a, b) => a - b));
+});
+
 test('RF5: a step tagged for two routes is labelled with both and each in-station edge is drawn once', () => {
   const proc = JSON.parse(JSON.stringify(loadProcess()));
   proc.stations.build = proc.stations.build.filter((s) => s.step !== 'task');

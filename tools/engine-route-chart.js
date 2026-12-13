@@ -27,14 +27,9 @@ function nodeId(station, step) {
   return `${safe(station)}__${safe(step)}`;
 }
 
-// Route order first (every route in key order, unseen stations appended), then the stations no route names.
+// The stations in their file order, so a station only some routes visit is drawn where the process lists it; a station no route names keeps its place.
 function stationOrder(proc) {
-  const order = [];
-  for (const route of Object.values(proc.routes)) {
-    for (const station of route) if (!order.includes(station)) order.push(station);
-  }
-  for (const station of Object.keys(proc.stations)) if (!order.includes(station)) order.push(station);
-  return order.filter((station) => proc.stations[station]);
+  return Object.keys(proc.stations);
 }
 
 function nodeLine(station, s) {
