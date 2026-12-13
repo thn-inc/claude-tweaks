@@ -517,7 +517,10 @@ function keepEditsLeft(s) {
   files.appendLine(editsLeftFile(s.dir), JSON.stringify({ repo: s.slug, item: s.number, edits, at: new Date(s.now()).toISOString() }));
 }
 // The newest kept edits of one item ([] when none): a line that does not parse, or is not of that shape, is skipped.
+// No file, or a directory in its place, is none kept; a link or any other failed read throws (its code says which).
 function keptEditsLeft(dir, repo, item) {
+  const type = files.refuseLink(editsLeftFile(dir));
+  if (type === 'missing' || type === 'directory') return [];
   const text = files.readText(editsLeftFile(dir));
   let found = [];
   for (const line of (text || '').split(/\r?\n/)) {

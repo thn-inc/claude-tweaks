@@ -171,9 +171,11 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   return lines;
 }
 
-// The words as the engine cleaned them for a GitHub comment, for a terminal: the comment escapes the engine applied (holds'
-// model-words path: `&lt;`, and the driver's neutralize: a zero-width space after every @) undone, `&gt;` and `&amp;` with them.
-const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&(lt|gt|amp);/g, (m, name) => ({ lt: '<', gt: '>', amp: '&' })[name]);
+// The words as the engine cleaned them for a GitHub comment, for a terminal: exactly the escapes the engine applies undone, nothing
+// else (holds.modelWordsKeepingRefs: `<` to `&lt;`; the driver's neutralize: a zero-width space after every @, `<!--` to `<\!--`).
+// Nothing escapes `&` or `>`, so a literal `&amp;` in the words prints as it is.
+const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&lt;/g, '<').replace(/<\\!--/g, '<!--');
+const KEPT_FILE = 'edits-left.jsonl';
 
 // The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
 // issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest line of
@@ -186,14 +188,20 @@ function yoursRows({ github, dir, repos, now, checkpoints }) {
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.EDIT_LEFT], limit: FETCH_LIMIT });
       let isMine = null; // built at the first issue: the matcher reads the login and identity source once, and a repository with none listed needs neither
       const rows = [];
+      let keptFault = null; // the code of a failed read of the kept file, said once under the block's rows
       for (const issue of [...listed.issues].sort((a, b) => a.number - b.number)) {
         if (isMine === null) isMine = pulls.engineMatcher(github, repo);
         const state = engineLabelState(pulls.issueEvents(github, repo, issue.number), LABELS.EDIT_LEFT, isMine);
         if (!state.on) continue;
         const kept = checkpoints.find((cp) => cp.item === `${repo}#${issue.number}`);
         let edits = kept && kept.editLeft && Array.isArray(kept.editLeft.edits) ? kept.editLeft.edits : [];
-        // a kept file that cannot be read (a directory in its place, say) is no kept words: the comment is read next
-        if (edits.length === 0) { try { edits = keptEditsLeft(dir, repo, issue.number); } catch (err) { if (!err || typeof err.code !== 'string') throw err; } }
+        // no kept file, or a directory in its place, is no kept words; any other failed read is said once, and the comment is read next
+        if (edits.length === 0) {
+          try { edits = keptEditsLeft(dir, repo, issue.number); } catch (err) {
+            if (!err || typeof err.code !== 'string') throw err;
+            if (err.code !== 'ENOENT' && err.code !== 'EISDIR') keptFault = err.code;
+          }
+        }
         if (edits.length === 0) {
           const mine = pulls.comments(github, repo, issue.number).filter((c) => isMine(c.login)).reverse();
           const found = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0);
@@ -203,6 +211,7 @@ function yoursRows({ github, dir, repos, now, checkpoints }) {
         const at = state.at === null ? NaN : Date.parse(state.at);
         rows.push(`${EDIT_LEAD}#${issue.number}  ${collapse(words, 200)}${Number.isNaN(at) ? '' : ` · open ${ageText(ms - at)}`}`);
       }
+      if (keptFault !== null) rows.push(`  (${KEPT_FILE} could not be read: ${collapse(keptFault, 60)}; its words were looked for in the comments)`);
       return { repo, rows, more: listed.more };
     } catch (err) {
       if (err && READ_FAULTS.has(err.name)) return { repo, error: collapse(err.message, 200) };

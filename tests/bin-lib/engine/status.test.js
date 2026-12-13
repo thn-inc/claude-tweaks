@@ -1370,6 +1370,7 @@ test('AC12: anything else thrown (a TypeError) is rethrown, never printed as cou
 });
 
 const pulls = require(path.join(LIB, 'engine', 'pulls'));
+const holds = require(path.join(LIB, 'engine', 'holds'));
 const YOURS = 'yours to do · none of these is a question';
 const EDIT_LEAD = '  an edit left at Accept                     ';
 const yoursOf = (lines) => { const i = lines.indexOf(YOURS); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i, end < 0 ? undefined : end); };
@@ -1452,27 +1453,64 @@ test('a stand-in accept after its window shows its words from edits-left.jsonl: 
   assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done; label #14 docs · open 3 days`]);
 });
 
-test('yours to do prints the words for a terminal: the comment escapes the engine applied are undone, on the checkpoint, kept-file and comment paths', async (t) => {
-  const escaped = 'ask @\u200Bboss to merge &lt;b&gt; &amp;lt;x&gt; &amp; more';
-  const plain = 'ask @boss to merge <b> &lt;x> & more';
+test('yours to do prints the words for a terminal: exactly the escapes the engine applied are undone, on the checkpoint, kept-file and comment paths', async (t) => {
+  const said = 'ask @boss to merge <b> a > b & keep &amp; here <!-- x -->';
+  const escaped = holds.modelWordsKeepingRefs(said); // what the engine records and posts
+  assert.notStrictEqual(escaped, said, 'the engine escapes something here');
   // the comment path
   const w1 = world(t);
   paths_add(w1);
   editLeftIssue(w1, 12);
   acceptComment(w1, 12, [escaped]);
-  assert.deepStrictEqual(yoursOf(ask(w1).lines), [YOURS, `${EDIT_LEAD}#12  ${plain} · open 2 days`]);
+  assert.deepStrictEqual(yoursOf(ask(w1).lines), [YOURS, `${EDIT_LEAD}#12  ${said} · open 2 days`]);
   // the kept-file path
   const w2 = world(t);
   paths_add(w2);
   editLeftIssue(w2, 12);
   keepLine(w2, { repo: SLUG, item: 12, edits: [escaped], at: new Date(w2.now).toISOString() });
-  assert.deepStrictEqual(yoursOf(ask(w2).lines), [YOURS, `${EDIT_LEAD}#12  ${plain} · open 2 days`]);
+  assert.deepStrictEqual(yoursOf(ask(w2).lines), [YOURS, `${EDIT_LEAD}#12  ${said} · open 2 days`]);
   // the checkpoint path
   const w3 = world(t);
   await killMidBuild(w3, 7);
   checkpoint.writeCheckpoint(w3.itemDir, { ...w3.cp(), worker: null, engine: null, ...WINDOWED, editLeft: { edits: [escaped], step: 'replied' } }, now(w3));
   editLeftIssue(w3, 7);
-  assert.deepStrictEqual(yoursOf(ask(w3).lines), [YOURS, `${EDIT_LEAD}#7  ${plain} · open 2 days`]);
+  assert.deepStrictEqual(yoursOf(ask(w3).lines), [YOURS, `${EDIT_LEAD}#7  ${said} · open 2 days`]);
+});
+
+test('yours to do leaves a literal &amp; and &gt; in the words as they are: nothing the engine did escaped them', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  keepLine(w, { repo: SLUG, item: 12, edits: ['keep &amp; and &gt; as typed'], at: new Date(w.now).toISOString() });
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  keep &amp; and &gt; as typed · open 2 days`]);
+});
+
+test('a directory in place of edits-left.jsonl is no kept words, said nowhere: the comment words print', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  acceptComment(w, 12, ['close #13 as done']);
+  fs.mkdirSync(path.join(w.dir, 'edits-left.jsonl'));
+  const r = ask(w);
+  assert.deepStrictEqual(yoursOf(r.lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done · open 2 days`]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('an edits-left.jsonl that cannot be read (a link) falls through to the comment words and the section says so once, with the code', { skip: process.platform === 'win32' ? 'a symlink needs rights on Windows' : false }, (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  editLeftIssue(w, 14);
+  acceptComment(w, 12, ['close #13 as done']);
+  const target = path.join(w.dir, 'elsewhere.jsonl');
+  fs.writeFileSync(target, `${JSON.stringify({ repo: SLUG, item: 14, edits: ['not read through a link'], at: new Date(w.now).toISOString() })}\n`);
+  fs.symlinkSync(target, path.join(w.dir, 'edits-left.jsonl'));
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [
+    YOURS,
+    `${EDIT_LEAD}#12  close #13 as done · open 2 days`,
+    `${EDIT_LEAD}#14  its words were not kept · open 2 days`,
+    '  (edits-left.jsonl could not be read: ENGINE_FILE_IS_LINK; its words were looked for in the comments)',
+  ]);
 });
 
 test('a label-events read that fails says could not be read in the section and the code is 1; another repository\'s section still prints', (t) => {
