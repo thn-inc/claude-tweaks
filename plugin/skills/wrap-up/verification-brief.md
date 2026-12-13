@@ -376,10 +376,16 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/log-decision.js" --run "{run-dir}" --section "/w
 
 Then post the run's Timing table as the `timing` kind, under `_shared/pr-run-comments.md`'s gate (`run-state.json` carries a `pr` object, #1928), whatever the packet's outcome; a `tokens: transcript not found (...)` line, when present, is posted verbatim with the table, and so is the CLI's Dispatches block (tier and role tables and any `dispatches:`/`dispatch agent-{id}:` lines) when it prints one. **Multi-spec marker (#2970):** a multi-spec `/claude-tweaks:flow` run sharing one PR across specs (`flow/multi-spec.md`) qualifies the marker per `_shared/pr-run-comments.md`'s "Multi-spec brief and timing comments" section: `<!-- run-comment: timing:{spec} -->` when `$MULTISPEC_PARENT_DIR` is set, the plain `<!-- run-comment: timing -->` marker otherwise:
 
+Resolve the body path first as its own call (`_shared/session-tmp-root.md`) and paste the printed path as `{pr-timing-path}`:
+
 ```bash
-printf '<!-- run-comment: timing -->\n\n' > /tmp/pr-timing-{issue}.md
+node "${CLAUDE_PLUGIN_ROOT}/bin/session-tmp-resolve.js" PR_TIMING=pr-timing-{issue}.md
+```
+
+```bash
+printf '<!-- run-comment: timing -->\n\n' > "{pr-timing-path}"
 # $MULTISPEC_PARENT_DIR set: printf '<!-- run-comment: timing:{spec} -->\n\n' instead, {spec} = basename($PIPELINE_RUN_DIR)'s numeric suffix
-node "${CLAUDE_PLUGIN_ROOT}/bin/phase-timing.js" --run "$PIPELINE_RUN_DIR" --markdown --auto-transcript >> /tmp/pr-timing-{issue}.md
+node "${CLAUDE_PLUGIN_ROOT}/bin/phase-timing.js" --run "$PIPELINE_RUN_DIR" --markdown --auto-transcript >> "{pr-timing-path}"
 # find-or-create per _shared/pr-run-comments.md's post-or-update procedure, kind=timing (or timing:{spec} under multi-spec), against {pr-number}
 ```
 

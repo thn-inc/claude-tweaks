@@ -10,6 +10,7 @@ const {
   serializeMarker,
   appendUpdate,
   resolvePendingCommit,
+  clearMarker,
 } = require('../../../plugin/bin/lib/dispatch/close-out-marker');
 
 const H = 'a'.repeat(40);
@@ -250,4 +251,29 @@ test('resolvePendingCommit replaces the last pending entry', () => {
   assert.deepEqual(resolvePendingCommit({ ...base, resolutionCommits: ['pending', 'pending'] }, sha).resolutionCommits, ['pending', sha]);
   assert.equal(resolvePendingCommit({ ...base, resolutionCommits: [H] }, sha), null);
   assert.equal(resolvePendingCommit({ ...base, resolutionCommits: 'unknown' }, sha), null);
+});
+
+test('clearMarker rewrites only the second line of a pending body', () => {
+  const body = TEMPLATE();
+  const cleared = clearMarker(body, 'merged');
+  const was = body.split('\n');
+  const now = cleared.split('\n');
+  assert.equal(now[1], 'close-out-update: cleared (merged)');
+  assert.deepEqual([now[0], ...now.slice(2)], [was[0], ...was.slice(2)]);
+  assert.equal(parseMarker(cleared).status, 'cleared');
+});
+
+test('clearMarker keeps CRLF endings and a trailing-whitespace body byte-identical elsewhere', () => {
+  const crlf = TEMPLATE().replace(/\n/g, '\r\n');
+  assert.equal(clearMarker(crlf, 'merged'), crlf.replace('close-out-update: pending', 'close-out-update: cleared (merged)'));
+  const padded = TEMPLATE('close-out-update: pending ');
+  assert.equal(clearMarker(padded, 'x').split('\n')[1], 'close-out-update: cleared (x)');
+});
+
+test('clearMarker returns null for an unreadable body and throws on a bad reason', () => {
+  assert.equal(clearMarker(TEMPLATE('close-out-update: pnding'), 'merged'), null);
+  assert.equal(clearMarker('hello', 'merged'), null);
+  for (const bad of ['a\nb', 'a\rb', '', undefined]) {
+    assert.throws(() => clearMarker(TEMPLATE(), bad), TypeError);
+  }
 });

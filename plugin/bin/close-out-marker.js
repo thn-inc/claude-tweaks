@@ -6,6 +6,10 @@
 //        (--conflicted-files-file <file> | --conflicted-files <none|unknown>)
 //        --pre-update-head <40-hex> --resolution-commit <40-hex|pending> --out <file>
 //   node bin/close-out-marker.js resolve-pending --comments-file <file> --sha <40-hex> --out <file>
+//   node bin/close-out-marker.js clear --comments-file <file> --reason <text> --out <file>
+//        clear rewrites only the trusted marker's second line to
+//        `close-out-update: cleared ({reason})`, every other byte kept; output as write.
+//        No readable trusted marker is exit 1; a reason holding a line break is exit 2.
 // The parsing, validation and accumulation rules live in
 // bin/lib/dispatch/close-out-marker.js; this CLI is the file/argv seam over them
 // for skills/dispatch/close-out-update.md. The comment is found through
@@ -74,6 +78,7 @@ const {
   serializeMarker,
   appendUpdate,
   resolvePendingCommit,
+  clearMarker,
 } = require('./lib/dispatch/close-out-marker');
 
 const KIND = 'close-out-update';
@@ -92,6 +97,7 @@ const USAGE = 'usage: close-out-marker.js read --comments-file <file> [--body-ou
   + '           (--conflicted-files-file <file> | --conflicted-files <none|unknown>)\n'
   + '           --pre-update-head <40-hex> --resolution-commit <40-hex|pending> --out <file>\n'
   + '       close-out-marker.js resolve-pending --comments-file <file> --sha <40-hex> --out <file>\n'
+  + '       close-out-marker.js clear --comments-file <file> --reason <text> --out <file>\n'
   + '  exit 0 answered, 1 comments payload, paths file or marker unusable, 2 malformed invocation, 3 --out or --body-out unwritable\n';
 
 // Per verb: the flags it takes and the key each is stored under. All are required
@@ -110,6 +116,11 @@ const VERBS = {
   'resolve-pending': {
     '--comments-file': 'commentsFile',
     '--sha': 'sha',
+    '--out': 'out',
+  },
+  clear: {
+    '--comments-file': 'commentsFile',
+    '--reason': 'reason',
     '--out': 'out',
   },
 };
@@ -148,7 +159,7 @@ function validate(o) {
   for (const [flag, key] of Object.entries(VERBS[o.verb])) {
     if (!Object.hasOwn(o, key) && !optional.includes(key)) return `${flag} is required`;
   }
-  if (o.verb === 'read') return null;
+  if (o.verb === 'read' || o.verb === 'clear') return null;
   if (o.verb === 'resolve-pending') {
     if (!SHA_RE.test(o.sha)) return `--sha must be 40 hex characters, got: ${o.sha}`;
     o.sha = o.sha.toLowerCase();
@@ -257,6 +268,19 @@ function run(argv, deps = {}) {
     const paths = readPathsFile(o.conflictedFilesFile, deps);
     if (paths.error) return fail(1, paths.error);
     o.conflictedFiles = paths.files;
+  }
+
+  if (o.verb === 'clear') {
+    const cleared = rawBody === null ? null : clearMarker(rawBody, o.reason);
+    if (cleared === null) {
+      const status = existing === null ? NO_MARKER.status : existing.status;
+      return fail(1, `no readable marker to clear (marker is ${status}); nothing written`);
+    }
+    try { deps.writeFile(o.out, cleared, deps.cwd()); } catch (e) {
+      return fail(3, `out-unwritable: ${o.out} (${errMsg(e)})`);
+    }
+    deps.stdout(`${JSON.stringify({ written: o.out, accumulated: false, marker: parseMarker(cleared) })}\n`);
+    return 0;
   }
 
   let next;

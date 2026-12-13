@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "medium": {
+    "passes": 9,
+    "of": 12,
+    "fixed": "2026-12-11",
+    "beats": "small",
+    "attempts": 2
+  }
+}
