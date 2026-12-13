@@ -510,12 +510,36 @@ test('#7015: a held size:medium single whose set-aside an admin put on is in fac
   assert.ok(!w.f.calls.some((c) => c[0] === 'issue' || c[0] === 'fileSizeAtMain'), 'no door read');
 });
 
-test('#7015: a held size:medium single is listed with no door read; an unheld claimed one is not', (t) => {
+test('#7015: a claimed size:medium single, held or not, is no candidate, and the door is not read for it', (t) => {
   const claimedLabels = ['ready', 'size:medium', 'auto:build', 'bot:in-progress'];
   const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2, { labels: claimedLabels }), MEDIUM_SINGLE(3, { labels: claimedLabels })] });
   const r = w.list({ doorWho: metWho, checkpointOf: (item) => (item === `${w.A}#2` ? { item, last: null } : null) });
   assert.deepStrictEqual(r.items, []); // claimed: dropped from the list as a candidate, as a held small single is today
   assert.ok(!w.f.calls.some((c) => c[0] === 'issue' || c[0] === 'fileSizeAtMain'), 'no door read');
+});
+
+test('#7015: behind the line an ungranted size:low single and an unheld set-aside one are listed as waiting and set aside, as today', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), iss(2, ['ready', 'size:low']), iss(3, [...SHAPED, 'set-aside'])], history: { 3: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const r = w.list({ doorWho: metWho });
+  const facts = r.lines.get(w.A).facts;
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(facts.waiting.map((e) => e.number), [2]);
+  assert.deepStrictEqual(facts.setAside.map((e) => e.number), [3]);
+});
+
+test('#7015: behind the line a size:medium single the door took is not counted as larger; one it did not take is', (t) => {
+  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(5, ['ready', 'size:high', 'auto:build'])], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n' }, sizes: { 'big.js': 180003 } });
+  const r = w.list({ doorWho: metWho });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [2]);
+  assert.strictEqual(r.lines.get(w.A).facts.larger, 2); // #3 (the door left it) and #5
+});
+
+test('#7015: with the line absent a held size:medium single is asked (here set aside), not in no list', (t) => {
+  const w = wideWorld(t, { policy: null, issues: [MEDIUM_SINGLE(2, { labels: ['ready', 'size:medium', 'auto:build', 'set-aside', 'bot:in-progress'] })], history: { 2: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const r = w.list({ doorWho: metWho, checkpointOf: (item) => (item === `${w.A}#2` ? { item, last: { station: 'build' } } : null) });
+  const facts = r.lines.get(w.A).facts;
+  assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[2, 'build']]);
+  assert.strictEqual(facts.larger, 0);
 });
 
 test('#7015: a single whose door read fails is unread and the pass goes on', (t) => {

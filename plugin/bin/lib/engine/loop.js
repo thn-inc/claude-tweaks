@@ -174,7 +174,6 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
 
   const { more, issues: listed } = issues.listOpenIssues(github, repo, { labels: [LABELS.READY], limit: FETCH_LIMIT });
   const single = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0);
-  const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
   const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
   const held = (i) => checkpointOf(`${repo}#${i.number}`);
   const unread = [];
@@ -183,8 +182,13 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isPart(i) && (!claimed(i) || held(i)));
   const sized = single.filter((i) => (i.labels.includes(SMALL) || i.labels.includes(MEDIUM)) && (!claimed(i) || held(i)));
   const taken = engineParts({ github, repo, parts, singles: sized, permissions, doorWho, held, unread, quiet });
-  // the line on: the door's taken parts and singles; the line absent (or its setting unread): today's, the size:low singles on the grant-state path
-  const asked = (taken === null ? single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))) : taken).sort((a, b) => a.number - b.number);
+  // asked: the grant-state path's issues. The size:low singles always (the door only decides which of them are candidates); behind the
+  // line also the taken parts and medium singles; with the line absent (or its setting unread) also the held size:medium singles
+  const lows = single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i)));
+  const takenSet = new Set(taken || []);
+  const asked = [...new Set([...lows, ...(taken === null ? sized.filter(held) : taken)])].sort((a, b) => a.number - b.number);
+  // a size:medium or size:high single no grant-state path asks about is only counted
+  const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l)) && !asked.includes(i)).length;
   const states = asked.length
     ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
@@ -201,6 +205,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     }
     if (claimed(i)) continue;
     if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { facts.waiting.push(entry); continue; }
+    if (taken !== null && !takenSet.has(i)) continue; // behind the line only what the door took is a candidate
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
