@@ -280,7 +280,15 @@ Without `cc-router`, workers run under the account the engine was started under,
 
 ## What waits for the session lane
 
-`engine status` ends each repository's "not with the engine" block with one line, and under it a block of its own, `waits for the session lane's next pull · {owner/name}`, for the items the door leaves to the session lane: open, `ready`, granted and not claimed. An item waits since the latest of three times: the `ready` label was last put on, the grant, and the give-back. The block counts the items, names the oldest with the door's reason (`given back at Plan` for a readable give-back) and how long it has waited, and says when a session last claimed an item here. That claim is the one with the newest `claimedAt` among every claim on the `claims-registry` branch in the last 7 days, read from the branch's history, with the release it was made under. When there is none it says `no session has claimed an item here in the last 7 days`.
+`engine status` ends each repository's "not with the engine" block with one line, and under it a block of its own, `waits for the session lane's next pull · {owner/name}`, for the items the door leaves to the session lane: open, `ready`, granted and not claimed. An item waits since the latest of three times: the `ready` label was last put on, the grant, and the give-back. The block counts the items, names the oldest with the door's reason (`given back at Plan` for a readable give-back) and how long it has waited, and says when a session last claimed an item here. That claim is the one with the newest `claimedAt` among every claim on the `claims-registry` branch in the last 7 days, read from the branch's history, with the release it was made under. When there is none it says `no session has claimed an item here in the last 7 days`. The block is one line ending `   none` when nothing waits.
+
+The "not with the engine" block carries a one-line summary of the same, which never names a release:
+
+```
+  waits for the session lane's next pull     3 · the oldest #5302, 26 h · the last session claim here 31 h ago
+```
+
+It reads `none` when nothing waits, and ends `· no session claim here in the last 7 days` when there is no claim. When the claims cannot be read it keeps the count and the oldest and ends `· the last session claim here could not be read`, unlike the block, which becomes its heading plus the could-not-be-read line.
 
 The release matters: a session on a release older than the engine's leaves every small item to the engine, so an item the engine gave back or newly refuses would wait with no lane. When the last claim came from an older release, the block names it, and a claim with no recorded release counts as older (`no recorded release`). A claim from the engine's own release or a later one blames no older release.
 
@@ -291,7 +299,7 @@ waits for the session lane's next pull · acme/widgets
   A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.
 ```
 
-The engine starts no session; the block only says what waits. A read that fails (the claims or the issues) shows the heading and one `  (could not be read: {reason})` line, and `engine status` exits 1.
+A read that fails (the claims or the issues) shows the heading and one `  (could not be read: {reason})` line, and `engine status` exits 1.
 
 ## The first day
 

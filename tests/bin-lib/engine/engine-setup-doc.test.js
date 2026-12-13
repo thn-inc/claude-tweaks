@@ -121,9 +121,18 @@ test('#7006: the baseline section has the medium baseline step', () => {
   }
 });
 
+const PULL_SAMPLE = [
+  "waits for the session lane's next pull · acme/widgets",
+  '  3 items · the oldest: #5302, given back at Plan, 26 h ago',
+  "  the session lane last claimed an item here 31 h ago: #5288, from plugin 6.199.0, older than this engine's 6.201.0",
+  "  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.",
+  "  waits for the session lane's next pull     3 · the oldest #5302, 26 h · the last session claim here 31 h ago",
+];
+
 test("#7028: the setup steps say what engine status shows about the session lane's next pull", () => {
   const body = section(readText(DOC), '## What waits for the session lane');
   for (const w of ["waits for the session lane's next pull", 'the last 7 days', 'claims-registry', 'no recorded release', "older than this engine's", 'The engine starts no session', 'exits 1']) {
     assert.ok(body.includes(w), `the pull section lacks ${w}`);
   }
+  for (const l of PULL_SAMPLE) assert.ok(body.includes(l), `the pull section lacks the sample line ${l}`);
 });
