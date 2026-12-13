@@ -5,11 +5,12 @@
 //    claim, the grant and set-aside marks, its blockers, the project card, the convention documents, the setting line),
 //    and the caller's release (`release.process`, the process data whose limits it applies). Nothing else: no clock, no
 //    file, no environment.
-//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
-//    'edit-left', text } | { verdict: 'waits', reason:
-//    'blocked', on, text } | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
+//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text }
+//    | { verdict: 'waits', reason: 'edit-left', text } | { verdict: 'waits', reason: 'blocked', on, text }
+//    | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
 //  - Reading order (a contract: the first match decides; siblings add their reasons in place, never reorder): a foreign
-//    claim (outside), closed / not ready / not granted (outside), the engine's edit-left (waits, read whatever the setting says), blocked (waits), the failing-base marker, not small,
+//    claim (outside), closed / not ready / not granted (outside), the engine's edit-left (waits, read whatever the
+//    setting says), blocked (waits), the failing-base marker, not small,
 //    set aside, a part of an order, a body over the limit (early marks, needing no card), then a screen path and
 //    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
