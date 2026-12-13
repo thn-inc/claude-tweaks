@@ -132,6 +132,12 @@ const modelWordsKeepingRefs = (text) => { const t = escapeMarkup(neutralize(Stri
 // and the driver's neutralize comment-opener escape (`<!--` to `<\!--`). The `](` split is not undone, and nothing escapes `&` or `>`,
 // so a literal `&amp;` in the words prints as it is.
 const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&lt;/g, '<').replace(/<\\!--/g, '<!--');
+// A model's text as a public line shows it, through the one chain every such line takes: the path scrub, redactOrWithhold, `between`
+// (a caller's own cut of the redacted text, none by default), then modelWords. null when nothing of it is left to read.
+const publicWords = (scrub, text, between = (t) => t) => modelWords(between(redactOrWithhold(scrub(text)).text));
+// publicWords, keeping a bare #N (modelWordsKeepingRefs): the chain the Left-for-you words take (#7019).
+const publicWordsKeepingRefs = (scrub, text) => modelWordsKeepingRefs(redactOrWithhold(scrub(text)).text);
+
 // The builder's words from a `Needs: other` line, as the model-words path leaves them: one line, cut to 200 characters. null when none is left.
 const BUILDER_WORDS_MAX = 200;
 // Cut on code points, and never inside an `&…;` entity the path produced (back up to before the `&`).
@@ -264,4 +270,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };

@@ -894,7 +894,7 @@ test('status.js and loop-setup.js load in a fresh process, in either order, with
     'process.stdout.write(JSON.stringify([kinds(a), kinds(b), kinds(loop, Object.keys(b.SETUP_REMEDIES ? b : a))]));',
   ].join('\n');
   const load = (first, second) => JSON.parse(execFileSync(process.execPath, ['-e', script, first, second, loopFile], { encoding: 'utf8', windowsHide: true }));
-  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', notTakenLines: 'function', yoursRows: 'function', orderLines: 'function', refsText: 'function', USAGE_STATUS: 'string', USAGE_ORDER: 'string' };
+  const statusKinds = { statusLines: 'function', identityLines: 'function', doorRows: 'function', doorCountLines: 'function', givenBackLines: 'function', notTakenLines: 'function', yoursRows: 'function', orderLines: 'function', refsText: 'function', USAGE_STATUS: 'string', USAGE_ORDER: 'string' };
   const setupKinds = {
     ADMIN_SCOPE_PREFIX: 'string', UNREADABLE_SCOPE_PREFIX: 'string', CREDENTIAL_SCOPE_PREFIX: 'string', TOKEN_READ_SCOPE: 'string', TOKEN_READ_WAIT_TEXT: 'string', UNREADABLE_WAIT_MS: 'number', SETUP_REMEDIES: 'object',
     adminWaitText: 'function', unreadableWaitText: 'function', loginWaitOf: 'function',
@@ -1604,6 +1604,54 @@ test('yours to do: a kept checkpoint whose editLeft has no edits array falls thr
   assert.ok(rows[0].rows[0].includes('#12  close #13 as done'), rows[0].rows[0]);
 });
 
+// ---- the given-back lines (#7017, Task 5) ----
+const giveBack = require(path.join(LIB, 'engine', 'give-back'));
+const GIVEN_LEAD = '  given back'.padEnd(45);
+function givenWorld(t, items) {
+  const w = world(t);
+  paths_add(w);
+  for (const [n, comments] of items) {
+    w.issues.set(n, goodIssue({ number: n, labels: ['ready', 'size:medium', 'auto:build'] }));
+    for (const body of comments) w.comments.push({ number: n, id: 100 + w.comments.length, login: 'engine-bot', body });
+  }
+  return w;
+}
+const gbBody = (n, o = {}) => giveBack.givenBackComment({ where: 'plan', need: 'network', words: 'to add the package `yaml`', built: null, points: 0.08, repoName: 'widgets', number: n, release: VERSION, ...o });
+
+test('AC8.1: one given-back line per item in the not-with-the-engine block, as drawn, after the count line', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  const r = ask(w);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), [
+    'not with the engine · acme/widgets',
+    "  the session lane's, by the door's reason   given back 1          list them: engine status --not-taken",
+    `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`, // holds.quiet turns the backtick into an apostrophe
+  ]);
+  assert.strictEqual(GIVEN_LEAD.length, 45);
+});
+
+test('AC8.1: words withheld from the comment print one pair of parentheses', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302, { words: '#12' })]]]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  at Plan · needs the network (${holds.NO_READING}) · 0.08 points`]);
+});
+
+test('AC8.1: an item proved large reads at Build, proved large; the newest of two comments is the one shown', (t) => {
+  const w = givenWorld(t, [
+    [5302, [gbBody(5302, { need: 'large', where: 'build', words: null, points: 0.5 })]],
+    [5303, [gbBody(5303, { points: 0.11 }), gbBody(5303, { where: 'build', need: 'tool', words: 'jq', points: 0.2 })]],
+  ]);
+  const lines = blockOf(ask(w).lines, SLUG);
+  assert.deepStrictEqual(lines.slice(2), [
+    `${GIVEN_LEAD}#5302  at Build · proved large · 0.50 points`,
+    `${GIVEN_LEAD}#5303  at Build · needs a tool that is not there (jq) · 0.20 points`,
+  ]);
+  assert.ok(lines[1].includes('given back 2'));
+});
+
+test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
+  const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
+});
+
 // ---- #7026: what waits for a part before it ----
 
 const { LABELS: VOCAB } = require(path.join(LIB, 'issues', 'record-vocabulary'));
@@ -1719,6 +1767,7 @@ test('a read of the blocking issue that fails reads state unknown, and the code 
 
 test('a read made to place a readable blocker that fails (its stop card\'s comments) reads state unknown, and the code is 1', (t) => {
   const w = walkWorld(t);
+  w.issues.delete(7); // #7017: the door reads an undecided item's comments for its given-back mark, so the world's ready #7 would fail its block first
   w.commentReadsDown = true;
   const r = ask(w);
   assert.strictEqual(waitsOf(r.lines)[2], '  acme/widgets #7012   waits for #7010 · state unknown');

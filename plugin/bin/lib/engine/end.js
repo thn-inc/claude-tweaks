@@ -1,4 +1,8 @@
 'use strict';
+// A give-back (#7017) is the one ending that is not this file's: run-item.js hands the resume of a checkpoint whose
+// `ending.reason` is 'given-back' to give-back.js, which uses `release`, `endWaits` and `ownRunId` from here. This file never
+// names give-back.js, so the two do not require each other; `endFor` is for the other reasons (WHY's keys).
+//
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
 // ended and its folder (the working copy and the checkpoint) removed. A grant removed from the issue (storyboard 13) is
@@ -45,6 +49,10 @@
 //        naming the kept folder and never keeps the claim or the folder. Then the folder is removed (workspace.remove); a throw
 //        is said, and the next run finishes.
 //
+//   release({ github, slug, number, now, host, machine, reason, runId, print }) -> true when the end may go on to remove the folder
+//   endWaits({ dir, slug, number, now, account }); ownRunId({ github, slug, number, now, host, machine }) -> the run id the claim carries, or null
+//   The claim's release, the item's waits' end and the claim's run id read: steps 4 and 5's parts, which give-back.js uses too.
+//
 //   cardComment(card, { repoName, number, scrub? }) -> string | null; cardMarker(repoName, number) -> string
 //   The card comment's text (CARD_HEADING, the card's lines as model words, the marker last; null when no line is left to read
 //   or there is no card), and its marker line.
@@ -68,7 +76,6 @@ const { collapse, oneLine } = require('./files');
 const { STEPS } = require('./shapes');
 const { LABELS } = require('../issues/record-vocabulary');
 const holds = require('./holds');
-const { redactOrWithhold } = require('../walkthrough/redact');
 
 const WHY = Object.freeze({
   'grant-removed': 'its `auto:build` grant was removed',
@@ -95,7 +102,7 @@ const DEFINITION = /^((?:\s*(?:>|[-*+]|\d+[.)]))*\s*)(!?\[[^\]]*\]):/;
 function cardComment(card, { repoName, number, scrub = (t) => t }) {
   if (card === null || card === undefined) return null;
   const lines = String(card).split(/\r?\n/).filter((l) => l.trim() !== '')
-    .map((l) => holds.modelWords(cutFences(redactOrWithhold(scrub(l)).text)))
+    .map((l) => holds.publicWords(scrub, l, cutFences))
     .filter((l) => l !== null)
     .map((l) => cutFences(l).replace(DEFINITION, '$1$2\\:'));
   if (lines.length === 0) return null;
@@ -335,9 +342,13 @@ function endUnheldClaim({ github, slug, number, dir, account, now, host, machine
 
 // endWithoutMerge for the step machine's item state `s` (item-state.js makeState): the call run-item.js, merge.js and
 // answers.js make, with `why` from WHY.
-const endFor = (s, reason) => endWithoutMerge({
-  github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
-  host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
-});
+// A reason WHY has no line for (a given-back ending among them) is refused rather than taken down the stop path.
+const endFor = (s, reason) => {
+  if (!Object.prototype.hasOwnProperty.call(WHY, reason)) throw new Error(`endFor has no end for '${reason}'`);
+  return endWithoutMerge({
+    github: s.github, slug: s.slug, number: s.number, dir: s.dir, itemDir: s.itemDir, account: s.account, now: s.ctx.now,
+    host: s.machine, machine: s.machineId, reason, why: WHY[reason], print: s.say, scrub: s.scrub, sayScrub: s.sayScrub, exec: s.exec,
+  });
+};
 
-module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor };
+module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
