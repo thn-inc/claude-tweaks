@@ -199,3 +199,21 @@ test('AC5.1: a green run\'s first line gives the uploaded release, and a run wit
   assert.equal(without.r.status, 0, without.r.stderr);
   assert.ok(!without.out.includes('--last-green'), without.out);
 });
+
+test('retired: nothing names tools/engine-test-step-ci.js, and the registry row still names the workflow', () => {
+  const root = path.join(__dirname, '..');
+  assert.equal(fs.existsSync(path.join(root, 'tools', 'engine-test-step-ci.js')), false);
+  const files = [
+    'plugin/bin/lib/engine/sandbox-check.js',
+    'docs/plugin-structure.md',
+    'docs/REGISTRY.md',
+    '.claude/skills/headless-worker-launch/SKILL.md',
+    'docs/journeys/check-a-change-under-the-engine-sandbox-7003.md',
+    'docs/journeys/read-a-red-engine-test-step-6946.md',
+  ];
+  for (const f of files) {
+    assert.ok(!readText(path.join(root, f)).includes('engine-test-step-ci'), f + ' still names the retired tool');
+  }
+  const row = readText(path.join(root, 'docs', 'REGISTRY.md')).split('\n').find((l) => l.startsWith('| docs/engine-setup.md |'));
+  assert.ok(row && row.includes('.github/workflows/engine-test-step.yml'));
+});
