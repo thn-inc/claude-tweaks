@@ -442,8 +442,8 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
       const next = await rejudge(stamped, stamped);
       return await settle(next, fingerprint(next) !== fingerprint(failing));
     }
-    recordFailing(ctx.dir, repo, stamped, { say });
-    await callIssue(ctx, 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || stamped, say);
+    // a refused write calls nothing, as settle does
+    if (recordFailing(ctx.dir, repo, stamped, { say })) await callIssue(ctx, 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || stamped, say);
     return 'same';
   }
   const next = await rejudge(stamped, { base: commit, failure: r.failure, tests: r.tests });

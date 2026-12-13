@@ -927,7 +927,7 @@ test('enterFailing calls onFailing once, before the block prints, and record wri
   assert.strictEqual(w.calls.length, 1, 'the same verdict calls nothing');
 });
 
-test('a changed verdict keeps the issue the earlier failing state filed', async (t) => {
+test('a changed verdict found by a retry keeps the issue the earlier failing state filed', async (t) => {
   const w = world(t);
   const c2 = w.commit(failStatus(lines(2)));
   w.head.value = c2;
@@ -981,5 +981,53 @@ test('an unrunnable retry calls nothing', async (t) => {
   w.head.value = '1'.repeat(40);
   w.clock.now += MIN;
   assert.strictEqual(await w.retry(), 'unrunnable');
+  assert.deepStrictEqual(w.calls, []);
+});
+
+test('enterFailing with another verdict carries the earlier entry\'s issue fields into the new entry and onFailing', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  w.calls.length = 0;
+  const other = lines(3, 'b');
+  const c3 = w.commit(failStatus(other));
+  w.head.value = c3;
+  assert.deepStrictEqual(await w.enter(c3, 'tests', other), { started: true });
+  assert.deepStrictEqual(w.failing().tests, other);
+  assert.deepStrictEqual([w.failing().issue, w.failing().filedTests, w.failing().filedChanged], [8, 'k', 'main']);
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing']);
+  assert.strictEqual(w.calls[0].args.failing.issue, 8);
+});
+
+test('a retry that only judges again and is interrupted again calls none of the three hooks', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  w.pass(c1);
+  w.interrupt.on = true;
+  await w.enter(c2, 'tests', lines(2));
+  assert.strictEqual(w.failing().rejudge, true);
+  w.calls.length = 0;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'interrupted');
+  assert.strictEqual(w.failing().rejudge, true);
+  assert.deepStrictEqual(w.calls, []);
+});
+
+test('a same-verdict retry whose write bases.json refuses calls no hook', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  w.calls.length = 0;
+  const run = w.ctx.runTestCommand;
+  // the file turns unreadable between the due check and the write
+  w.ctx.runTestCommand = async (a) => { fs.writeFileSync(path.join(w.dir, bs.BASES_FILE), 'not json'); return run(a); };
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await w.retry(), 'same');
   assert.deepStrictEqual(w.calls, []);
 });
