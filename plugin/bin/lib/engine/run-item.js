@@ -753,6 +753,7 @@ async function testPhase(s, cp) {
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
     let failure = 'tests';
     let tests = c.all;
+    let installTail = [];
     if (c.verdict === 'setup') {
       // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
       if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
@@ -762,13 +763,13 @@ async function testPhase(s, cp) {
       if (c.faultStep !== 'install') return waitSetup(s, c.detail, AFFECTED);
       failure = 'install';
       tests = [];
+      installTail = (c.installTail || []).map((l) => collapse(s.scrub(l), 300));
     }
     const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
     const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
     // the base state's printed lines (an unrunnable base's detail, the block) keep the engine folder and read the home as ~
     const baseSay = (line) => s.say(s.sayScrub(line));
     let unrunnable = null;
-    let installTail = [];
     if (c.cached && c.verdict === 'red') {
       // a cached verdict holds three lines at most: the full list comes from a fresh run in the repository's own copy
       let fresh;

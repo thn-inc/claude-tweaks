@@ -91,7 +91,7 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
   }
   putBack();
   const endedAt = s.now();
-  if (r.setupFault) return { verdict: 'setup', lines: [], all: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true, faultStep: r.faultStep || 'test', endedAt };
+  if (r.setupFault) return { verdict: 'setup', lines: [], all: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true, faultStep: r.faultStep || 'test', installTail: r.installTail || [], endedAt };
   if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], all: [], cached: false, detail: null, reason: r.reason, ran: true, endedAt };
   // scrubbed before the cut, so the terminal shows these lines' paths named; the paths beside them stay real
   const all = failingLines(r.output, Infinity, s.scrub);

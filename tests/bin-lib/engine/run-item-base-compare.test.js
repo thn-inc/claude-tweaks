@@ -191,6 +191,18 @@ test('AC3.2: a base whose install fails starts the state with failure install', 
   assert.strictEqual(w.cp().roundTrips, 0);
 });
 
+test('a base whose install fails keeps the install\'s last 20 lines in the state, scrubbed (#7001)', async (t) => {
+  const w = world(t);
+  const deps = withInstall(w);
+  const output = Array.from({ length: 25 }, (_, n) => 'install line ' + (n + 1)).join('\n');
+  const plain = deps.runInstallCommand;
+  deps.runInstallCommand = async (o) => { const r = await plain(o); return r.outcome === 'failed' ? { ...r, output } : r; };
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  await go(w, { deps });
+  assert.deepStrictEqual(basesOf(w).failing.installTail, Array.from({ length: 20 }, (_, n) => 'install line ' + (n + 6)));
+});
+
 test('a green base run records lastPass with the card\'s command and install and this machine\'s facts', async (t) => {
   const w = world(t);
   const deps = withInstall(w);
