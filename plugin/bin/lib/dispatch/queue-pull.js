@@ -97,7 +97,7 @@ const { sessionTmpPath, envTmpdir } = require('../session-tmp');
 const { resolveBuildAuthority, formatAuthorityLine } = require('../issues/build-authority');
 const { ghOptions } = require('../repo-resolve');
 const { driverLaneExclusions, spawnCommentReader, readDriverRunner } = require('./driver-lane');
-const { engineSmallExclusions, readEngineTakesSmall, readCardFromGit } = require('./engine-small');
+const { engineSmallExclusions, readGate, doorReader } = require('./engine-small');
 const { GH_TIMEOUT_MS, GH_BATCH_TIMEOUT_MS, GIT_TIMEOUT_MS, LARGE_MAX_BUFFER_BYTES } = require('../shared-primitives');
 
 const BIN_DIR = path.join(__dirname, '..', '..');
@@ -124,7 +124,9 @@ const PASSES = deepFreeze([
   row('blocker-landing', 'exclusion', 'malformed-blocker', true, false, true, 'open', 'same'),
   row('blocker-landing', 'exclusion', 'unlanded-blocker', true, false, true, 'open', 'fails-open'),
   row('driver-lane', 'exclusion', 'driver-lane', false, true, true, 'open', 'fails-open'),
-  row('engine-small', 'exclusion', 'engine-small', false, true, true, 'open', 'fails-open'),
+  // #7013: the door decides the lane; the gate is read from origin/{branch}; on files every in-line record waits as unread
+  // (it still excludes there: 'same', not fails-open). Fails open.
+  row('engine-small', 'exclusion', 'engine-small', false, true, true, 'open', 'same'),
   row('neighbour-in-flight', 'exclusion', 'neighbour-in-flight', false, true, true, 'stop', 'agent-fetched'),
   row('cross-pr-overlap', 'informational', null, false, false, true, 'open', 'skipped-empty'),
   row('near-dup-pairs', 'informational', null, false, false, true, 'n/a', 'same'),
@@ -1312,19 +1314,22 @@ function runDriverLane(ctx) {
   }
 }
 
-// #6395: once `engine-takes-small` is on and the integration branch's project card says `engine: on`, the engine owns small ready
-// granted records, so the session drain leaves them: one `engine-small` entry each (engine-small.js). Fails open: an unreadable key
-// or card excludes none; only a refused appendExclusion stops the pull. The card read runs only with the key on. Why here:
-// queue-pull-notes.md.
+// #6395, #7013: once `engine-takes-small` is on and the project card says `engine: on`, both read from origin/{branch}, the door
+// decides the lane of each in-line singleton record (engine-small.js): one `engine-small` entry for each the engine takes
+// (`detail: { route }`) or that waits (`detail: { waits }`). On the files transport the door cannot be asked, so the pass
+// excludes every in-line record as unread instead of excluding nothing. The door client is built on the first in-line record;
+// a throw there leaves them all unread. Fails open: an absent policy file reads nothing more;
+// an unreadable one or card excludes none; only a refused appendExclusion stops the pull. Why here: queue-pull-notes.md.
 function runEngineSmall(ctx) {
   if (ctx.omit.has('engine-small')) return;
   const { deps, paths, state } = ctx;
+  const { transport } = ctx.options;
   const stream = { write: (s) => deps.stderr(s) };
   const computed = step(ctx, 'engine-small', () => {
-    const keyOn = deps.readEngineTakesSmall({ stderr: stream });
-    const groups = keyOn ? readJson(paths['dispatch-groups.json']) : [];
-    const readCard = () => readCardFromGit((cmd, args) => deps.run(cmd, args, runOpts(ctx, { stdio: 'pipe' })), state.integrationBranch);
-    return engineSmallExclusions({ groups, keyOn, readCard, stderr: stream });
+    const gate = readGate((cmd, args) => deps.run(cmd, args, runOpts(ctx, { stdio: 'pipe' })), state.integrationBranch);
+    const groups = gate.on ? readJson(paths['dispatch-groups.json']) : [];
+    const openDoor = gate.on && transport !== 'files' ? () => deps.doorClient(ctx) : null;
+    return engineSmallExclusions({ groups, gate, transport, openDoor, stderr: stream });
   });
   if (!computed.ok) return;
   try {
@@ -1532,7 +1537,12 @@ function defaultDeps(seams = {}) {
     createClaimReader: (...a) => require('../issues/claim-store').createClaimReader(...a),
     expressQueuePolicy: (...a) => require('../express/queue').expressQueuePolicy(...a),
     readDriverRunner,
-    readEngineTakesSmall,
+    // #7013: the door over the session's gh, for the engine-small pass; null when the repository slug cannot be resolved.
+    doorClient(ctx) {
+      const d = ctx.deps;
+      return doorReader({ gh: (args) => String(d.run(GH, args, runOpts(ctx, { stdio: 'pipe' }))), proc: d.loadProcess(), now: d.now });
+    },
+    loadProcess: () => require('../engine/shapes').loadProcess(),
     // #5584, the named path (admitNamed). A failed or unparseable fetch reads as null.
     fetchRecord(ctx, number) {
       const r = ghRun(ctx, ['issue', 'view', String(number), '--json', NAMED_FIELDS], { quiet: true });

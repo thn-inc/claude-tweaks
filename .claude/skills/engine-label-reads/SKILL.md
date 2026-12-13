@@ -29,7 +29,7 @@ A `grantStates` entry is null when its batch failed, a permission read null, or 
 
 `tests/bin-lib/engine/grant-reads.test.js` walks every `lib/engine/*.js` with comments stripped and fails:
 
-- an `.includes(` or `hasLabel(` call whose arguments name `AUTO_BUILD`, `AUTO_MERGE`, `LABELS.AUTO_*` or a literal `'auto:build'`/`'auto:merge'`, in any file but `admin-labels.js`, `facts.js` and `small-route.js` (shared with v6's queue pull, which stays on label presence);
+- an `.includes(` or `hasLabel(` call whose arguments name `AUTO_BUILD`, `AUTO_MERGE`, `LABELS.AUTO_*` or a literal `'auto:build'`/`'auto:merge'`, in any file but `admin-labels.js` and `facts.js` (`small-route.js` left the allowed list when #7013 removed `isSmallRoute`: the queue pull now asks the door, which reads grants through admin-labels.js);
 - a `.guarded` member read in any file but `facts.js`, and in `check.js` but on its one `listOf(card.guarded)` line.
 
 Its header names its recall limits (a label reached through another local, a computed member, a wrapper other than `hasLabel(`): the scan is a floor, not a proof, so a review still reads a new label read. Making another label count means widening `GRANT_TOKEN` there, adding a planted row to its go-red self-test, and reading the label through `grantStates`'s `labels`.

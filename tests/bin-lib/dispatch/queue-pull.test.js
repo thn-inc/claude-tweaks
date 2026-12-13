@@ -22,7 +22,7 @@ const { gitRepo, fixtureGit } = require('../../helpers/git-fixtures');
 const {
   REPO, SCRIPT_MD, MCP_MD, MCP_TARGETS_FIRST_LINE, MCP_EXCLUSIONS_FIRST_LINE, FENCE_FIRST_LINE, RUN_DIR_NAME, oracleSkip, extractFence,
   fenceSessionFiles, filesOracleScript, createSandbox, runOracle, runModuleCli, withEscapeGuard, normalize, reported, assertParity, runAll,
-  failedJobs, shQuote, readShimLog,
+  failedJobs, shQuote, readShimLog, REPORTED_LINE,
 } = require('./queue-pull-oracle');
 const {
   S0, S1, SEmpty, SMalformed, SPortable, SFast, fakeRun, fakeSpawnCli, agentInputs, ghAnswer, ghRecord, withBody, QUEUE_ARGV, DEP_SEARCH_8000, mention,
@@ -2674,14 +2674,14 @@ test('#5227 near-dup: every cross-group pair prints its AUTO line, and only stro
 const SWEPT = PASSES.filter((p) => p.kind !== 'setup');
 const informationalFile = { 'cross-pr-overlap': 'dispatch-crosspr-overlap.json', 'near-dup-pairs': 'dispatch-near-dup-pairs.json' };
 
-// #6395: engine-small writes only with the key on and a card saying `engine: on`: #9001 carries the small-route labels and `git show` answers the card.
+// #6395, #7013: engine-small writes only with the setting on and a card saying `engine: on` at origin/main (`run` answers both),
+// and the door (a `doorClient` stand-in) leaves #9001, in line by its ready and auto:build labels, to the engine.
 function engineSmallSweep() {
   const scenario = PIPE();
-  const queue = scenario.gh.find((e) => e.argv && e.argv.join('\u0000') === QUEUE_ARGV.join('\u0000'));
-  queue.stdout = JSON.stringify(JSON.parse(queue.stdout).map((r) => (r.number === 9001 ? { ...r, labels: [...r.labels, { name: 'size:low' }] } : r))) + '\n';
   const base = fakeRun(scenario);
-  const run = (cmd, args, opts) => (cmd === 'git' && args[0] === 'show' ? CARD_ON : base(cmd, args, opts));
-  return { scenario, options: { run, deps: { readEngineTakesSmall: () => true } } };
+  const run = (cmd, args, opts) => (cmd === 'git' && args[0] === 'show' ? (args[1].endsWith('policy.yml') ? 'engine-takes-small: on\n' : CARD_ON) : base(cmd, args, opts));
+  const doorClient = () => (n) => (n === 9001 ? { verdict: 'engine', route: 'small' } : { verdict: 'session', reason: 'not-small', text: '' });
+  return { scenario, options: { run, deps: { doorClient } } };
 }
 
 test('AC2.1: every registry entry that writes a reason, and each informational pass, goes red when omitted', () => {
@@ -4264,24 +4264,76 @@ test('driver-lane: a corrupt exclusions file stops the pull with the pass-named 
   assert.ok(soft.errs.some((l) => l.startsWith('queue-pull: driver-lane: runner exploded')), soft.stderr);
 });
 
-// ---- #6395: the engine-small pass (v6 leaves small ready granted records to the engine after `engine period keep`) ----
+// ---- #6395, #7013: the engine-small pass (the door decides which in-line records v6 leaves to the engine) ----
 
 const ENGINE_SMALL_PASS = PASSES.filter((p) => p.id === 'engine-small');
+const engineSmall = require('../../../plugin/bin/lib/dispatch/engine-small');
+const door = require('../../../plugin/bin/lib/engine/door');
+const { loadProcess } = require('../../../plugin/bin/lib/engine/shapes');
+const { GithubError, NoCredentialError } = require('../../../plugin/bin/lib/engine/claim');
+const { markerLine } = require('../../../plugin/bin/lib/engine/base-failed-marker');
+const doorWorld = require('../engine/door-world');
+const PROC = loadProcess();
 const CARD_ON = 'card: 1\nengine: on\nmerge-grants-from: 2026-12-02\ntests:\n  affected: npm test\n  full: ci\nci:\n  workflow: test.yml\n  job: test\n  starts-on: pull-request\nguarded: []\nscreens: []\n';
 const CARD_OFF = CARD_ON.replace('engine: on', 'engine: off');
+const POLICY_ON = 'engine-takes-small: on\n';
+const POLICY_SHOW = 'show origin/main:.claude-tweaks/policy.yml';
+const CARD_SHOW = 'show origin/main:.claude-tweaks/project-card.yml';
+const POLICY_LS_TREE = 'ls-tree -z --name-only --end-of-options origin/main -- .claude-tweaks/policy.yml';
+const POLICY_WARNING = 'Warning: engine-small policy unreadable — no engine-small exclusions this pull: ';
+const UNREAD_WARNING = (n) => `Warning: the door could not read ${n} items this pull; they wait and neither lane takes them\n`;
 const smallRec = (number, labels) => ({ number, title: `r${number}`, labels: labels.map((name) => ({ name })), createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-10T10:00:00Z', facets: {} });
 const SMALL_LABELS = ['auto:build', 'ready', 'size:low'];
-// Two small ready granted records, one medium, one small without a grant: only #9101 and #9102 are small-route.
-// #9105 (small, granted) shares a group with #9106: only singleton groups are excluded, as driver-lane does.
-const ES_GROUPS = [[smallRec(9101, SMALL_LABELS)], [smallRec(9102, SMALL_LABELS)], [smallRec(9103, ['auto:build', 'ready', 'size:medium'])], [smallRec(9104, ['ready', 'size:low'])], [smallRec(9105, SMALL_LABELS), smallRec(9106, ['auto:build', 'ready', 'size:medium'])]];
-const engineSmallPull = ({ key = 'on', card = CARD_ON, cardFails = false, groups = ES_GROUPS, deps = {}, ...o } = {}) => {
+const MEDIUM_LABELS = ['auto:build', 'ready', 'size:medium'];
+const engineEntry = (n) => ({ reason: 'engine-small', records: [n], detail: { route: 'small' } });
+const waitsEntry = (n, waits) => ({ reason: 'engine-small', records: [n], detail: { waits } });
+
+// The door-world of #6481's five records. The card names one screen glob (the example card has none).
+const SCREEN_CARD = doorWorld.CARD.replace(/^screens: \[\].*$/m, 'screens:\n  - web/screens/**');
+function fiveWorld() {
+  const w = doorWorld.world();
+  const issue = (number, extra = {}) => w.issues.set(number, doorWorld.goodIssue({ number, ...extra }));
+  w.files.set('.claude-tweaks/project-card.yml', { text: SCREEN_CARD, sha7: '3fa9c02' });
+  issue(9101);
+  issue(9102, { body: 'A screen.\n\n### Key Files\n\n- `web/screens/home.js`\n' });
+  issue(9103, { labels: ['ready', 'size:low', 'auto:build', 'set-aside'] });
+  w.events.push({ id: 30, number: 9103, event: 'labeled', label: { name: 'set-aside' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-04T09:00:00Z' });
+  issue(9104, { body: 'Blocked by #9200\n\n### Key Files\n\n- `src/a.js`\n' });
+  issue(9200);
+  issue(9105, { labels: ['ready', 'size:medium', 'auto:build'] });
+  return w;
+}
+const FIVE_GROUPS = [[smallRec(9101, SMALL_LABELS)], [smallRec(9102, SMALL_LABELS)], [smallRec(9103, [...SMALL_LABELS, 'set-aside'])], [smallRec(9104, SMALL_LABELS)], [smallRec(9105, MEDIUM_LABELS)]];
+// A door reader over a door-world, as doorReader builds one over the session's gh.
+const worldReader = (w) => {
+  const permissions = new Map();
+  return (n) => door.verdict(door.readDoorFacts({ github: w.github, slug: doorWorld.SLUG, number: n, permissions, host: doorWorld.HOST, machine: null, now: doorWorld.NOW, process: PROC }), { process: PROC });
+};
+
+// One engine-small pull: `run` answers the gate's git reads at origin/main (policy: text, or null for absent, or 'fails' with
+// lsTree 'lists' | 'throws'); `reader` is what deps.doorClient hands back (doorCalls counts its calls).
+const engineSmallPull = ({ policy = POLICY_ON, lsTree = 'empty', card = CARD_ON, cardFails = false, groups = FIVE_GROUPS, reader, gh, deps = {}, ...o } = {}) => {
   const gitCalls = [];
+  let doorCalls = 0;
   const r = pull(S1(), {
     passes: ENGINE_SMALL_PASS,
-    run: (cmd, args) => {
-      gitCalls.push([cmd, ...args]);
-      if (cardFails) throw new Error('fatal: path not in tree');
-      return card;
+    run: (cmd, args, opts) => {
+      if (cmd === 'gh' && gh) return gh(args, opts);
+      const call = args.join(' ');
+      gitCalls.push(call);
+      if (call === POLICY_SHOW) {
+        if (policy === null || policy === 'fails') throw new Error('fatal: path not in tree');
+        return policy;
+      }
+      if (call === POLICY_LS_TREE) {
+        if (lsTree === 'throws') throw new Error('fatal: not a tree');
+        return lsTree === 'lists' || policy === 'fails' ? '.claude-tweaks/policy.yml\0' : '';
+      }
+      if (call === CARD_SHOW) {
+        if (cardFails) throw new Error('fatal: path not in tree');
+        return card;
+      }
+      throw new Error(`unexpected ${cmd} ${call}`);
     },
     before: (ctx) => {
       ctx.state.integrationBranch = 'main';
@@ -4289,118 +4341,316 @@ const engineSmallPull = ({ key = 'on', card = CARD_ON, cardFails = false, groups
       fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]');
     },
     ...o,
-    deps: { readEngineTakesSmall: () => key === 'on', ...deps },
+    deps: { doorClient: () => { doorCalls += 1; return reader === undefined ? worldReader(fiveWorld()) : reader; }, ...deps },
   });
-  return { ...r, gitCalls };
+  return { ...r, gitCalls, doorCalls };
 };
+const cardReads = (r) => r.gitCalls.filter((c) => c === CARD_SHOW).length;
 
-test('engine-small: key off -> no exclusion and no card read', () => {
-  const r = engineSmallPull({ key: 'off' });
-  assert.deepEqual(entriesOf(r, 'engine-small'), []);
-  assert.deepEqual(r.gitCalls, [], 'no git call: the card is not read with the key off');
-  assert.equal(r.stderr, '');
-});
-
-test('engine-small: key on, card engine: on -> each small ready granted record excluded, others kept', () => {
+test('AC1.1 AC1.2 AC1.3 AC1.4 AC1.5 AC1.6: with the setting on, five singleton records split as #6481 asks', () => {
   const r = engineSmallPull();
-  assert.deepEqual(entriesOf(r, 'engine-small'), [
-    { reason: 'engine-small', records: [9101], detail: { route: 'small' } },
-    { reason: 'engine-small', records: [9102], detail: { route: 'small' } },
-  ]);
-  assert.deepEqual(r.gitCalls, [['git', 'show', 'origin/main:.claude-tweaks/project-card.yml']]);
-  assert.deepEqual(entriesOf(r, 'engine-small').flatMap((e) => e.records), [9101, 9102], 'the small record inside the mixed two-record group goes with its group');
-  assert.deepEqual(groupNumbers(r), [[9101], [9102], [9103], [9104], [9105, 9106]], 'non-removing: every record stays in dispatch-groups.json');
-  assert.ok(r.errs.includes('engine-small: left to the engine: #9101, #9102\n'), r.stderr);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101), waitsEntry(9104, 'blocked')],
+    '#9101 to the engine; #9102 (a screen path), #9103 (set aside) and #9105 (size:medium) to the session lane; #9104 waits');
+  assert.equal(r.errs.filter((l) => l === 'left for the engine: 1 items (1 small, 0 medium)\n').length, 1, r.stderr);
+  assert.equal(r.stderr, 'left for the engine: 1 items (1 small, 0 medium)\n');
+  assert.deepEqual(r.gitCalls, [POLICY_SHOW, CARD_SHOW]);
+  assert.equal(r.doorCalls, 1, 'one door client per pull');
+  assert.deepEqual(groupNumbers(r), [[9101], [9102], [9103], [9104], [9105]], 'non-removing: every record stays in dispatch-groups.json');
 });
 
-test('engine-small: key on, card engine: off -> none excluded', () => {
-  const r = engineSmallPull({ card: CARD_OFF });
-  assert.deepEqual(entriesOf(r, 'engine-small'), []);
-  assert.equal(r.gitCalls.length, 1, 'the card was read');
-  assert.equal(r.stderr, '');
+test('engine-small: a record inside a two-record group is never asked about; it goes with its group', () => {
+  const asked = [];
+  const reader = (n) => { asked.push(n); return { verdict: 'engine', route: 'small' }; };
+  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [smallRec(9105, SMALL_LABELS), smallRec(9106, MEDIUM_LABELS)]], reader });
+  assert.deepEqual(asked, [9101]);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101)]);
 });
 
-test('engine-small: card unreadable -> fails open with a detail line', () => {
-  for (const r of [engineSmallPull({ cardFails: true }), engineSmallPull({ card: 'engine: [\n' }), engineSmallPull({ card: 'card: 1\nengine: maybe\n' })]) {
-    assert.deepEqual(entriesOf(r, 'engine-small'), []);
-    assert.equal(r.errs.filter((l) => l.startsWith('Warning: engine-small project card unreadable — no engine-small exclusions this pull: ')).length, 1, r.stderr);
+test('AC2.1: a size:medium failing-base record is the session lane\'s with and without the wider setting', () => {
+  const body = `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main')}\n\n### Key Files\n\n- \`src/a.js\`\n`;
+  for (const [policy, wider] of [[POLICY_ON, false], [`${POLICY_ON}engine-takes-wider: on\n`, true]]) {
+    const w = doorWorld.world();
+    w.issues.set(9107, doorWorld.goodIssue({ number: 9107, labels: ['ready', 'size:medium', 'auto:build'], body }));
+    w.files.set(door.POLICY_PATH, { text: policy, sha7: 'abcdef0' }); // the door reads the setting from main's policy file
+    const r = engineSmallPull({ policy, groups: [[{ ...smallRec(9107, MEDIUM_LABELS), body }]], reader: worldReader(w) });
+    assert.deepEqual(entriesOf(r, 'engine-small'), [], policy);
+    assert.equal(r.stderr, '', policy);
+    const facts = door.readDoorFacts({ github: w.github, slug: doorWorld.SLUG, number: 9107, permissions: new Map(), host: doorWorld.HOST, machine: null, now: doorWorld.NOW, process: PROC });
+    assert.deepEqual(facts.setting, { small: true, wider }, `the door read the setting: ${policy}`);
+    assert.equal(door.verdict(facts, { process: PROC }).reason, 'failing-base', 'the door places it in the session lane for its marker');
   }
-  const noBranch = engineSmallPull({ before: (ctx) => { fs.writeFileSync(ctx.paths['dispatch-groups.json'], JSON.stringify(ES_GROUPS)); fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]'); } });
-  assert.deepEqual(entriesOf(noBranch, 'engine-small'), []);
-  assert.deepEqual(noBranch.gitCalls, [], 'an unresolved integration branch reads nothing');
-  assert.match(noBranch.stderr, /no resolvable integration branch/);
 });
 
-test('engine-small: #N still dispatches a record the pass excluded', () => {
-  const { selectGroupsForExplicitList } = require('../../../plugin/bin/lib/issues/grouping');
-  const r = engineSmallPull();
-  const groups = r.json('dispatch-groups.json');
-  const selected = selectGroupsForExplicitList([9101], groups).selectedGroups;
-  assert.deepEqual(selected.map((g) => g.map((c) => c.number)), [[9101]]);
-  assert.deepEqual(rankNext(groups, r.json('dispatch-exclusions.json')).map((c) => c.number), [9103], 'bare drain skips the excluded records (the unexcluded medium one is left)');
+test('AC2.2: no failing-base check is left in the queue', () => {
+  const dir = path.join(REPO, 'plugin', 'bin', 'lib', 'dispatch');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'));
+  assert.ok(files.includes('engine-small.js'), 'the dispatch directory was read');
+  for (const f of files) assert.doesNotMatch(readText(path.join(dir, f)), /hasBaseFailedMarker|base-failed-marker/, f);
 });
 
-test('engine-small: omitting it excludes nothing and reads nothing; a corrupt exclusions file stops the pull', () => {
+test('AC3.1: setting off or absent at main -> no issue read, no entry, nothing printed', () => {
+  const runs = [
+    ['off', engineSmallPull({ policy: 'engine-takes-small: off\n' }), [POLICY_SHOW]],
+    ['file absent', engineSmallPull({ policy: null }), [POLICY_SHOW, POLICY_LS_TREE]],
+    ['key absent', engineSmallPull({ policy: 'express-lane: false\n' }), [POLICY_SHOW]],
+  ];
+  for (const [name, r, calls] of runs) {
+    assert.equal(r.doorCalls, 0, `${name}: no door client`);
+    assert.deepEqual(r.gitCalls, calls, `${name}: no card read`);
+    assert.deepEqual(entriesOf(r, 'engine-small'), [], name);
+    assert.equal(r.stderr, '', name);
+  }
+});
+
+test('AC3.2: a policy file that exists but cannot be read or does not parse -> one policy Warning, nothing excluded', () => {
+  const runs = [
+    ['git show fails, ls-tree lists it', engineSmallPull({ policy: 'fails', lsTree: 'lists' }), 'git show origin/main:.claude-tweaks/policy.yml failed'],
+    ['git show fails, ls-tree throws', engineSmallPull({ policy: 'fails', lsTree: 'throws' }), 'git show origin/main:.claude-tweaks/policy.yml failed'],
+    ['text with a NUL byte', engineSmallPull({ policy: `${POLICY_ON}\u0000` }), '.claude-tweaks/policy.yml on origin/main does not parse'],
+  ];
+  for (const [name, r, cause] of runs) {
+    assert.equal(r.thrown, null, name);
+    assert.deepEqual(r.errs, [`${POLICY_WARNING}${cause}\n`], name);
+    assert.equal(r.doorCalls, 0, `${name}: no door client`);
+    assert.equal(cardReads(r), 0, `${name}: no card read`);
+    assert.deepEqual(entriesOf(r, 'engine-small'), [], name);
+  }
+});
+
+test('AC4.1: unread items wait, are not drained, and are counted once', () => {
+  const read = worldReader(fiveWorld());
+  const reader = (n) => {
+    if (n === 9102) throw new GithubError(`issue acme/widgets#${n}`, 'API rate limit exceeded', { failure: 'network-failure' });
+    return read(n);
+  };
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 3), reader });
+  assert.equal(r.thrown, null);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101), waitsEntry(9102, 'unread')], '#9101 and #9103 keep their verdicts');
+  assert.equal(r.errs.filter((l) => l === UNREAD_WARNING(1)).length, 1, r.stderr);
+  assert.deepEqual(r.errs, ['left for the engine: 1 items (1 small, 0 medium)\n', UNREAD_WARNING(1)], 'the engine line, then the unread line');
+  const ranked = rankNext(r.json('dispatch-groups.json'), r.json('dispatch-exclusions.json')).map((c) => c.number);
+  assert.deepEqual(ranked, [9103], 'a bare drain takes neither the engine\'s record nor the unread one');
+});
+
+test('AC4.2: a corrupt exclusions file still stops the pull with the existing stop line; omitting the pass reads nothing', () => {
   const omitted = engineSmallPull({ omit: ['engine-small'] });
   assert.deepEqual(entriesOf(omitted, 'engine-small'), []);
   assert.deepEqual(omitted.gitCalls, []);
+  assert.equal(omitted.doorCalls, 0);
   const stop = engineSmallPull({ allowThrow: true, deps: { onPass: () => fs.writeFileSync(sessionPaths('qp-t3')['dispatch-exclusions.json'], '{corrupt') } });
   assert.ok(stop.thrown instanceof QueuePullStopped, String(stop.thrown));
   assert.match(stop.thrown.line, /^dispatch: queue-pull stopped -- engine-small exclusion pass hit a corrupt exclusions file: /);
 });
 
-// #6999: the engine's own failing-base issue carries a marker line in its body; the session lane takes it whatever its size.
-const { markerLine } = require('../../../plugin/bin/lib/engine/base-failed-marker');
-const marked = (number, labels = SMALL_LABELS, changed = 'main') => ({
-  ...smallRec(number, labels),
-  body: `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', changed)}\n`,
+test('AC5: the engine line counts engine verdicts by route only, both counts always printed, nothing when none', () => {
+  const { engineLine } = engineSmall;
+  const route = (n, r) => ({ reason: 'engine-small', records: [n], detail: { route: r } });
+  assert.equal(engineLine([route(1, 'small'), route(2, 'small'), route(3, 'medium'), waitsEntry(4, 'blocked')]), 'left for the engine: 3 items (2 small, 1 medium)');
+  assert.equal(engineLine([route(1, 'medium')]), 'left for the engine: 1 items (0 small, 1 medium)');
+  assert.equal(engineLine([waitsEntry(4, 'blocked'), waitsEntry(5, 'unread')]), null);
+  assert.equal(engineLine([]), null);
+  assert.equal(engineSmall.unreadLine(0), null);
 });
 
-test('AC8.1: a marked small ready granted record is not left to the engine; the unmarked one is', () => {
-  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]] });
-  assert.deepEqual(entriesOf(r, 'engine-small'), [{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]);
-  assert.ok(r.errs.includes('engine-small: left to the engine: #9101\n'), r.stderr);
-  assert.ok(!r.stderr.includes('#9107'), r.stderr);
+test('AC5: REPORTED_LINE carries the new prefix', () => {
+  assert.ok(REPORTED_LINE.test('left for the engine: 1 items (1 small, 0 medium)'));
+  assert.ok(!REPORTED_LINE.test('engine-small: left to the engine: #1'));
 });
 
-test('AC2.1: the cannot-tell marker also keeps a small ready granted record from the engine', () => {
-  const r = engineSmallPull({ groups: [[marked(9107, SMALL_LABELS, 'cannot-tell')]] });
+test('AC6.1: the prefilter is a superset of the door\'s line', () => {
+  const w = doorWorld.world();
+  w.issues.set(9301, doorWorld.goodIssue({ number: 9301, labels: ['size:low', 'auto:build'] }));
+  w.issues.set(9302, doorWorld.goodIssue({ number: 9302, labels: ['size:low', 'ready'] }));
+  const read = worldReader(w);
+  for (const n of [9301, 9302]) {
+    const v = read(n);
+    assert.equal(v.verdict, null, String(n));
+    assert.equal(v.outside, 'not-in-line', String(n));
+    assert.equal(engineSmall.inLine({ labels: w.issues.get(n).labels }), false, String(n));
+  }
+  assert.equal(engineSmall.inLine({ labels: SMALL_LABELS.map((name) => ({ name })) }), true, 'control: gh label objects in line');
+  assert.equal(engineSmall.inLine({}), false);
+});
+
+test('AC7.1 AC7.2: files transport -> no door read, three unread entries and the Warning with 3; the next gh pull reads them', () => {
+  const groups = FIVE_GROUPS.slice(0, 3);
+  const files = engineSmallPull({ groups, transport: 'files' });
+  assert.equal(files.thrown, null);
+  assert.equal(files.doorCalls, 0, 'no door client on files');
+  assert.deepEqual(entriesOf(files, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread'), waitsEntry(9103, 'unread')]);
+  assert.deepEqual(files.errs, [UNREAD_WARNING(3)]);
+  const gh = engineSmallPull({ groups });
+  assert.deepEqual(entriesOf(gh, 'engine-small'), [engineEntry(9101)], 'the gh pull gives the door\'s verdicts');
+  assert.ok(!gh.stderr.includes('could not read'), gh.stderr);
+});
+
+test('AC8.1: #N still dispatches a record the pass excluded', () => {
+  const { selectGroupsForExplicitList } = require('../../../plugin/bin/lib/issues/grouping');
+  const r = engineSmallPull();
+  const groups = r.json('dispatch-groups.json');
+  const selected = selectGroupsForExplicitList([9101], groups).selectedGroups;
+  assert.deepEqual(selected.map((g) => g.map((c) => c.number)), [[9101]]);
+  assert.deepEqual(rankNext(groups, r.json('dispatch-exclusions.json')).map((c) => c.number), [9102], 'bare drain skips the excluded records (#9101 and #9104) and picks the first left');
+});
+
+test('engine-small: a slug that cannot be resolved marks every in-line record unread', () => {
+  const r = engineSmallPull({ reader: null, groups: [...FIVE_GROUPS.slice(0, 2), [smallRec(9110, ['ready', 'size:low'])]] });
+  assert.equal(r.doorCalls, 1);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread')], 'the record without auto:build is not in line');
+  assert.deepEqual(r.errs, [UNREAD_WARNING(2)]);
+});
+
+test('engine-small: a DoorSetupError waits as unread and counts in the unread Warning', () => {
+  const w = fiveWorld();
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader: worldReader(w) });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread')]);
+  assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
+});
+
+test('engine-small: a TypeError inside the door leaves that record unread with a Warning naming it; the others are decided', () => {
+  const r = engineSmallPull({ reader: (n) => { if (n === 9102) throw new TypeError('cannot read properties of undefined'); return { verdict: 'engine', route: 'small' }; } });
+  assert.equal(r.thrown, null);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101), waitsEntry(9102, 'unread'), engineEntry(9103), engineEntry(9104), engineEntry(9105)]);
+  assert.deepEqual(r.errs, ['Warning: the door failed on #9102: TypeError: cannot read properties of undefined\n', 'left for the engine: 4 items (4 small, 0 medium)\n', UNREAD_WARNING(1)]);
+});
+
+test('engine-small: a NoCredentialError waits as unread and counts in the unread Warning', () => {
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader: () => { throw new NoCredentialError('the token file ran out'); } });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread')]);
+  assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
+});
+
+test('engine-small: after two GitHub read failures in a row the door is not asked again; the rest wait as unread', () => {
+  const asked = [];
+  const tripped = engineSmallPull({ reader: (n) => { asked.push(n); throw new GithubError(`issue acme/widgets#${n}`, 'HTTP 502', { failure: 'network-failure' }); } });
+  assert.deepEqual(asked, [9101, 9102]);
+  assert.deepEqual(entriesOf(tripped, 'engine-small'), [9101, 9102, 9103, 9104, 9105].map((n) => waitsEntry(n, 'unread')));
+  assert.deepEqual(tripped.errs, [UNREAD_WARNING(5)]);
+  // a read that answers in between, or a setup fault on main, is no GitHub failure: the count starts again
+  const fails = { 9101: () => new GithubError('issue acme/widgets#9101', 'HTTP 502'), 9102: () => new door.DoorSetupError('no card'), 9103: () => new NoCredentialError('refused'), 9105: () => new GithubError('issue acme/widgets#9105', 'HTTP 502') };
+  const askedAll = [];
+  const reset = engineSmallPull({ reader: (n) => { askedAll.push(n); if (fails[n]) throw fails[n](); return { verdict: 'engine', route: 'small' }; } });
+  assert.deepEqual(askedAll, [9101, 9102, 9103, 9104, 9105]);
+  assert.deepEqual(entriesOf(reset, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread'), waitsEntry(9103, 'unread'), engineEntry(9104), waitsEntry(9105, 'unread')]);
+});
+
+test('engine-small: a doorClient that throws leaves every in-line record unread, not a step error', () => {
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 2), deps: { doorClient: () => { throw new Error('gh repo view exploded'); } } });
+  assert.equal(r.thrown, null);
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread'), waitsEntry(9102, 'unread')]);
+  assert.deepEqual(r.errs, ['Warning: the door could not be set up: Error: gh repo view exploded\n', UNREAD_WARNING(2)]);
+});
+
+// A fake gh answering every read doorReader makes for in-line, admin-granted, size:low records (`bodyOf(n)` gives each body);
+// every call is kept as one joined argv line.
+function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n' } = {}) {
+  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+  const notFound = () => { throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: Not Found (HTTP 404)\n', stdout: '' }); };
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'repo' && args[1] === 'view') return JSON.stringify({ nameWithOwner: 'acme/widgets', owner: { login: 'acme' }, name: 'widgets', url: 'https://github.com/acme/widgets', defaultBranchRef: { name: 'main' }, isPrivate: false });
+    if (args[0] !== 'api') throw new Error(`unexpected gh ${args.join(' ')}`);
+    const what = args[1];
+    if (what === 'graphql') {
+      const number = Number(args.find((a) => a.startsWith('number=')).slice('number='.length));
+      return JSON.stringify({ data: { repository: { issue: { number, title: `t${number}`, body: bodyOf(number), state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } });
+    }
+    if (/\/issues\/\d+\/events$/.test(what)) return `${JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' })}\n`;
+    if (/\/collaborators\/build-admin\/permission$/.test(what)) return JSON.stringify({ permission: 'admin' });
+    if (/^repos\/[^/]+\/[^/]+$/.test(what)) return 'main\n';
+    if (what.includes('/contents/.claude-tweaks/project-card.yml?')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(doorWorld.CARD), sha: 'abcdef0123456789' });
+    if (what.includes('/contents/')) return notFound(); // claims, the policy file: absent
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  return { gh, calls };
+}
+// Runs fn with no repository-identity cache (CT_GH_CACHE_DIR not absolute), so the slug comes from the fake gh, not this checkout.
+function withoutIdentityCache(fn) {
+  const saved = process.env.CT_GH_CACHE_DIR;
+  process.env.CT_GH_CACHE_DIR = 'off';
+  try { return fn(); } finally {
+    if (saved === undefined) delete process.env.CT_GH_CACHE_DIR; else process.env.CT_GH_CACHE_DIR = saved;
+  }
+}
+
+test('engine-small: one permissions map serves every record of a pull', () => {
+  const { gh, calls } = fakeDoorGh();
+  const [read, noSlug] = withoutIdentityCache(() => [
+    engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST }),
+    engineSmall.doorReader({ gh: () => { throw new Error('gh: not a git repository'); }, proc: PROC, now: () => doorWorld.NOW, host: doorWorld.HOST }),
+  ]);
+  assert.deepEqual([read(9101), read(9102)], [{ verdict: 'engine', route: 'small' }, { verdict: 'engine', route: 'small' }]);
+  assert.equal(calls.filter((c) => /collaborators\/build-admin\/permission/.test(c)).length, 1, calls.join('\n'));
+  assert.equal(calls.filter((c) => c.includes('project-card.yml')).length, 1, 'the card is read once per pull');
+  assert.equal(calls.filter((c) => c.startsWith('repo view')).length, 1, 'the slug is resolved once');
+  assert.equal(noSlug, null, 'no slug -> no reader');
+});
+
+test('engine-small: the default doorClient reads through the pull\'s run with gh, the process data and the clock', () => {
+  const { gh, calls } = fakeDoorGh();
+  const ghOpts = [];
+  const { doorClient, loadProcess: realLoad } = defaultDeps();
+  let loads = 0;
+  const r = withoutIdentityCache(() => engineSmallPull({
+    groups: FIVE_GROUPS.slice(0, 1),
+    gh: (args, opts) => { ghOpts.push(opts); return gh(args); },
+    deps: { doorClient, loadProcess: () => { loads += 1; return realLoad(); } },
+  }));
+  assert.deepEqual(entriesOf(r, 'engine-small'), [engineEntry(9101)], r.stderr);
+  assert.equal(r.stderr, 'left for the engine: 1 items (1 small, 0 medium)\n');
+  assert.equal(loads, 1, 'the process data is loaded once per pull');
+  assert.ok(calls.some((c) => c.startsWith('repo view')) && calls.some((c) => c.startsWith('api graphql')), calls.join('\n'));
+  assert.ok(ghOpts.length > 0 && ghOpts.every((o) => o && o.stdio === 'pipe' && o.cwd === r.cwd), 'every gh call runs with the pull\'s runOpts');
+});
+
+test('engine-small: the default doorClient hands deps.now to the door: a claim stale at that time reads as no claim', () => {
+  const { gh } = fakeDoorGh();
+  const claim = { runId: 'someone-elses-run', claimedAt: '2026-12-01T00:00:00.000Z', ttlHours: 1, host: 'other-host' };
+  const claimBlob = JSON.stringify({ content: JSON.stringify(claim), sha: 'abc1234' });
+  const { doorClient, loadProcess } = defaultDeps();
+  const answer = (args) => (args[0] === 'api' && String(args[1]).includes('claims/issue-9101.json') ? claimBlob : gh(args));
+  const pullAt = (when) => {
+    const reads = [];
+    const r = withoutIdentityCache(() => engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), gh: answer, deps: { doorClient, loadProcess, now: () => { reads.push(1); return when; } } }));
+    return { r, reads: reads.length };
+  };
+  const late = pullAt(new Date('2026-12-05T00:00:00.000Z'));
+  assert.ok(late.reads > 0, 'the door read the pull\'s clock');
+  assert.deepEqual(entriesOf(late.r, 'engine-small'), [engineEntry(9101)], late.r.stderr);
+  const early = pullAt(new Date('2026-12-01T00:30:00.000Z'));
+  assert.ok(early.reads > 0);
+  assert.deepEqual(entriesOf(early.r, 'engine-small'), [], 'a live claim keeps the record out of the engine\'s line: ' + early.r.stderr);
+});
+
+test('engine-small: card engine: off -> none excluded, no door read', () => {
+  const r = engineSmallPull({ card: CARD_OFF });
   assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.equal(cardReads(r), 1, 'the card was read');
+  assert.equal(r.doorCalls, 0);
+  assert.equal(r.stderr, '');
 });
 
-test('AC9.1: every small record marked -> no entry and no left-to-the-engine line', () => {
-  const r = engineSmallPull({ groups: [[marked(9107, SMALL_LABELS)], [marked(9108, SMALL_LABELS)]] });
-  assert.deepEqual(entriesOf(r, 'engine-small'), []);
-  assert.ok(!r.stderr.includes('engine-small: left to the engine'), r.stderr);
+test('engine-small: card unreadable -> fails open with one card Warning', () => {
+  for (const r of [engineSmallPull({ cardFails: true }), engineSmallPull({ card: 'engine: [\n' }), engineSmallPull({ card: 'card: 1\nengine: maybe\n' })]) {
+    assert.deepEqual(entriesOf(r, 'engine-small'), []);
+    assert.equal(r.doorCalls, 0);
+    assert.equal(r.errs.filter((l) => l.startsWith('Warning: engine-small project card unreadable — no engine-small exclusions this pull: ')).length, 1, r.stderr);
+  }
+  const noBranch = engineSmallPull({ before: (ctx) => { fs.writeFileSync(ctx.paths['dispatch-groups.json'], JSON.stringify(FIVE_GROUPS)); fs.writeFileSync(ctx.paths['dispatch-exclusions.json'], '[]'); } });
+  assert.deepEqual(entriesOf(noBranch, 'engine-small'), []);
+  assert.deepEqual(noBranch.gitCalls, [], 'an unresolved integration branch reads nothing');
+  assert.deepEqual(noBranch.errs, [`${POLICY_WARNING}no resolvable integration branch\n`]);
 });
 
-test('AC11.1: the marked record stays in dispatch-groups.json and bare drain can rank it', () => {
-  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]] });
-  assert.deepEqual(groupNumbers(r), [[9101], [9107]]);
-  const ranked = rankNext(r.json('dispatch-groups.json'), r.json('dispatch-exclusions.json')).map((c) => c.number);
-  assert.ok(ranked.includes(9107), 'the marked record is rankable');
-  assert.ok(!ranked.includes(9101), 'the unmarked small record stays excluded');
-});
-
-test('AC6.1: a small ready granted record with no string body is excluded as today', () => {
-  const r = engineSmallPull({ groups: [[smallRec(9101, SMALL_LABELS)], [{ ...smallRec(9102, SMALL_LABELS), body: null }], [{ ...smallRec(9103, SMALL_LABELS), body: 7 }]] });
-  assert.deepEqual(entriesOf(r, 'engine-small').flatMap((e) => e.records), [9101, 9102, 9103]);
-});
-
-test('AC5.1/AC5.2: a marked record without auto:build gets no way in', () => {
-  const r = pull(S1());
-  assert.ok(r.ghCalls.some((a) => a[0] === 'issue' && a[1] === 'list' && a[2] === '--label' && a[3] === 'auto:build'), 'the pool fetch requires the grant');
-  const groups = [[marked(9110, ['ready', 'size:low'])], [marked(9111, SMALL_LABELS)], [smallRec(9112, SMALL_LABELS)]];
-  const before = JSON.parse(JSON.stringify(groups));
-  const stripped = groups.map((g) => g.map((c) => ({ ...c, body: 'Main fails.' })));
-  const { engineSmallExclusions } = require('../../../plugin/bin/lib/dispatch/engine-small');
-  const run = (gs) => engineSmallExclusions({ groups: gs, keyOn: true, readCard: () => ({ ok: true, text: CARD_ON }), stderr: { write() {} } });
-  const withMarker = run(groups);
-  const without = run(stripped);
-  assert.deepEqual(without.map((x) => x.records[0]), [9111, 9112], 'control: stripped bodies leave the small granted records to the engine');
-  for (const x of withMarker) assert.ok(without.some((y) => JSON.stringify(y) === JSON.stringify(x)), 'the marker only removes entries, never adds one');
-  assert.deepEqual(withMarker.map((x) => x.records[0]), [9112]);
-  assert.deepEqual(groups, before, 'nothing is mutated');
+test('engine-small: readGate reads null, empty and the fence\'s (unknown) branch alike as no branch', () => {
+  for (const branch of [null, '', '(unknown)']) {
+    const calls = [];
+    const gate = engineSmall.readGate((cmd, args) => { calls.push(args); return POLICY_ON; }, branch);
+    assert.deepEqual(gate, { on: false, warning: `${POLICY_WARNING}no resolvable integration branch` }, String(branch));
+    assert.deepEqual(calls, [], `${branch}: no git read`);
+  }
 });
 
 test('AC5.1: a marked record without auto:build never reaches dispatch-groups.json', () => {
@@ -4408,33 +4658,28 @@ test('AC5.1: a marked record without auto:build never reaches dispatch-groups.js
   const queue = [ghRecord(9001, { body: withBody(9001), labels: SMALL_LABELS }), ghRecord(9110, { body, labels: ['ready', 'size:low'] })];
   const scenario = withQueue(S1(), queue);
   const base = fakeRun(scenario, { sessionDir: path.dirname(sessionPaths('qp-t3')['dispatch-groups.json']) });
-  const r = pull(scenario, { passes: [...PASSES.slice(0, 5), ...ENGINE_SMALL_PASS], run: (cmd, args, opts) => (args.includes('show') ? CARD_ON : base(cmd, args, opts)), before: (ctx) => { ctx.state.integrationBranch = 'main'; }, deps: { readEngineTakesSmall: () => true } });
+  const run = (cmd, args, opts) => (args[0] === 'show' ? (args[1].endsWith('policy.yml') ? POLICY_ON : CARD_ON) : base(cmd, args, opts));
+  const r = pull(scenario, { passes: [...PASSES.slice(0, 5), ...ENGINE_SMALL_PASS], run, before: (ctx) => { ctx.state.integrationBranch = 'main'; }, deps: { doorClient: () => () => ({ verdict: 'engine', route: 'small' }) } });
   const queued = groupNumbers(r).flat();
   assert.ok(queued.includes(9001), 'control: the granted record is queued');
   assert.ok(!queued.includes(9110), 'the marker gives an ungranted record no way into the groups');
   assert.ok(!r.json('dispatch-exclusions.json').some((e) => e.records.includes(9110)), 'nor into any exclusion entry');
 });
 
-test('engine-small: a marked small record in a two-record group is untouched', () => {
-  const r = engineSmallPull({ groups: [[marked(9108, SMALL_LABELS), smallRec(9109, ['auto:build', 'ready', 'size:medium'])]] });
-  assert.deepEqual(entriesOf(r, 'engine-small'), []);
-  assert.deepEqual(groupNumbers(r), [[9108, 9109]]);
-});
-
-test('AC12.1: the retained fence entriesFromFiles returns no entry for the marked record', () => {
-  const { runFence } = require('../../../plugin/bin/lib/dispatch/engine-small');
-  const dir = scratchDir('qp-6999-fence-');
+test('runFence calls the door: the marked record gets no entry', () => {
+  const dir = scratchDir('qp-7013-fence-');
   const groupsPath = path.join(dir, 'groups.json');
   const exclusionsPath = path.join(dir, 'exclusions.json');
-  fs.writeFileSync(groupsPath, JSON.stringify([[smallRec(9101, SMALL_LABELS)], [marked(9107, SMALL_LABELS)]]));
+  const marked = `Main fails.\n\n${markerLine('claude-tweaks', 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f', 'main')}\n`;
+  fs.writeFileSync(groupsPath, JSON.stringify([[smallRec(9101, SMALL_LABELS)], [{ ...smallRec(9107, SMALL_LABELS), body: marked }]]));
   fs.writeFileSync(exclusionsPath, '[]');
+  const { gh } = fakeDoorGh({ bodyOf: (n) => (n === 9107 ? marked : 'A body.\n\n### Key Files\n\n- `src/a.js`\n') });
+  const run = (cmd, args) => (args[1].endsWith('policy.yml') ? POLICY_ON : CARD_ON);
   const errs = [];
-  const code = runFence({
-    exclusionsPath, groupsPath, integrationBranch: 'main', stderr: { write: (s) => errs.push(s) },
-    deps: { resolvePolicy: () => ({ 'engine-takes-small': { value: 'on' } }), run: () => CARD_ON },
-  });
+  const code = withoutIdentityCache(() => engineSmall.runFence({ exclusionsPath, groupsPath, integrationBranch: 'main', transport: 'gh', stderr: { write: (s) => errs.push(s) }, deps: { run, gh } }));
   assert.equal(code, 0, errs.join(''));
-  assert.deepEqual(JSON.parse(fs.readFileSync(exclusionsPath, 'utf8')), [{ reason: 'engine-small', records: [9101], detail: { route: 'small' } }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(exclusionsPath, 'utf8')), [engineEntry(9101)]);
+  assert.deepEqual(errs, ['left for the engine: 1 items (1 small, 0 medium)\n']);
 });
 
 // The sites a non-removing exclusion reason is registered in (dispatch-queue-exclusion-addition): the module's PASSES row, the retained
@@ -4487,4 +4732,8 @@ test('AC4.1: the engine-small reason is registered in every place an exclusion r
 
 test('engine-small CARD_PATH equals engine/admit.js\'s (the module does not import it)', () => {
   assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').CARD_PATH, require('../../../plugin/bin/lib/engine/admit').CARD_PATH);
+});
+
+test('engine-small POLICY_PATH equals engine/door.js\'s (the module does not import it)', () => {
+  assert.equal(require('../../../plugin/bin/lib/dispatch/engine-small').POLICY_PATH, door.POLICY_PATH);
 });

@@ -44,7 +44,7 @@ const PINNED_GIT_DATE = '2026-11-12T12:00:00Z';
 const ORACLE_TIMEOUT_MS = 120_000;
 const STREAM_CAP_BYTES = 64 * 1024;
 const BASH_CANDIDATES = ['/opt/homebrew/bin/bash', '/usr/local/bin/bash', '/bin/bash', '/usr/bin/bash'];
-const REPORTED_LINE = /^(AUTO — dispatch: |- AUTO \d{2}:\d{2}:\d{2} — |Warning: |dispatch: queue-pull stopped -- |Queue-order cache |express-lane: |resolve-policy: |driver-lane: |engine-small: )/;
+const REPORTED_LINE = /^(AUTO — dispatch: |- AUTO \d{2}:\d{2}:\d{2} — |Warning: |dispatch: queue-pull stopped -- |Queue-order cache |express-lane: |resolve-policy: |driver-lane: |left for the engine: )/;
 
 // --- skip, extraction ---------------------------------------------------------
 
@@ -1152,5 +1152,5 @@ module.exports = {
   REPO, SCRIPT_MD, MCP_MD, MCP_TARGETS_FIRST_LINE, MCP_EXCLUSIONS_FIRST_LINE, FENCE_FIRST_LINE, RUN_DIR_NAME,
   findBash, oracleSkip, extractFence, fenceSessionFiles, sessionFileNames, filesOracleScript,
   createSandbox, writeShims, runOracle, runModuleCli, runPair, withEscapeGuard, normalize, reported, assertParity, runAll, failedJobs, shimMain, shQuote,
-  STREAM_TRUNCATED, TAIL_LINES, SHIM_LOGS, appendShimRecord, readShimLog,
+  STREAM_TRUNCATED, TAIL_LINES, SHIM_LOGS, appendShimRecord, readShimLog, REPORTED_LINE,
 };

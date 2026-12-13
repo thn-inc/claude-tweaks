@@ -82,7 +82,7 @@ describe('#5227 parity (AC1)', { skip: oracleSkip(), timeout: 600_000 }, () => {
         for (const e of entries.filter((x) => removing.includes(x.reason))) {
           for (const n of e.records) assert.ok(!grouped.includes(n), `${cfg.name} ${side}: ${e.reason} #${n} left the groups`);
         }
-        // driver-lane (#6119) writes only under express-driver-runner: script and engine-small (#6395) only under engine-takes-small: on; these runs leave both unset (queue-pull.test.js covers the passes).
+        // driver-lane (#6119) writes only under express-driver-runner: script and engine-small (#6395) only under engine-takes-small: on in main's policy file; these runs leave both unset (queue-pull.test.js covers the passes).
         for (const reason of staying.filter((x) => x !== 'driver-lane' && x !== 'engine-small')) {
           const named = entries.filter((e) => e.reason === reason).flatMap((e) => e.records);
           assert.ok(named.length > 0, `${cfg.name} ${side}: a ${reason} entry`);

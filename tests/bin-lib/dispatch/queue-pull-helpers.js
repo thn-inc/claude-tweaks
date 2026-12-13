@@ -169,7 +169,7 @@ function cannedLanding(seen) {
 
 const POOL = Math.max(1, Math.min(4, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) - 1));
 const PARITY_S1 = () => S1({ parity: true });
-// driver-lane (#6119) writes only under express-driver-runner: script, and engine-small (#6395) only under engine-takes-small: on; no parity fixture sets either (queue-pull.test.js covers them).
+// driver-lane (#6119) writes only under express-driver-runner: script, and engine-small (#6395) only under engine-takes-small: on in main's policy file; no parity fixture sets either (queue-pull.test.js covers them).
 const ALL_REASONS = [...new Set(PASSES.map((p) => p.reason).filter((r) => r && r !== 'driver-lane' && r !== 'engine-small'))].sort();
 const FILES_S1_REASONS = ['blocked', 'malformed-blocker', 'neighbour-in-flight', 'not-spec-shaped', 'oversized', 'target-missing'];
 // `reasons`: the exclusion reasons the config's oracle run writes. On files the three gh-backed
@@ -286,6 +286,8 @@ const STOP_LINE = {
 const TARGET_MISSING_SKIPPED = fenceText(/echo "(Warning: target-missing pass skipped[^"]*)" >&2/);
 // Lines the CLIs and libraries the fence runs print (not fence echo text).
 const LANDING_SKIPPED = 'Warning: unlanded-blocker pass skipped — ';
+// #7013: with no resolvable integration branch (none, or a dangling origin HEAD's `(unknown)`) the engine-small gate cannot read the policy.
+const ENGINE_SMALL_NO_BRANCH = 'Warning: engine-small policy unreadable — no engine-small exclusions this pull: no resolvable integration branch';
 const LANDING_EXITED = `${LANDING_SKIPPED}preflight-records.js exited 1; no unlanded-blocker exclusions this pull`;
 const CLAIM_READ_FAILED_7001 = 'AUTO — dispatch: neighbour-in-flight claim read failed for #7001; treated as not in flight';
 // #5304: one line per pull when both passes read unreadable claims (F-claim), naming each and both consequences.
@@ -322,14 +324,14 @@ const FAULT_EXPECT = {
   'F-linked': { status: 0, stderr: [`${LINKED_WARNING}gh-fault: injected failure`], drops: ['open-pr:9005', 'open-pr:9008', 'shipped:9010'] },
   'F-intbranch': {
     // #9006 is no longer pre-excluded as target-missing, so the shipped pass (which runs next) excludes it on its merged-PR signal.
-    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', `${LANDING_SKIPPED}no integration branch resolved; no unlanded-blocker exclusions this pull`],
+    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', `${LANDING_SKIPPED}no integration branch resolved; no unlanded-blocker exclusions this pull`, ENGINE_SMALL_NO_BRANCH],
     stdout: [],
     drops: ['target-missing:9006', 'target-missing:9009', 'unlanded-blocker:9011'], adds: ['shipped:9006'],
   },
   'F-headunknown': {
     // #5863: `HEAD branch: (unknown)` skips only the target-missing pass. The unlanded-blocker pass still gets `(unknown)`: its
     // compare call 404s, so it keeps #9011 with one `undetermined` line (read from a baseline run), where F-intbranch's empty branch skips the pass.
-    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', 'AUTO — dispatch: #9011 kept — blocker #8001 landing undetermined (via probe-failed)'],
+    status: 0, stderr: [TARGET_MISSING_SKIPPED, 'AUTO — dispatch: #9006 excluded, shipped by merged PR #5006', 'AUTO — dispatch: #9011 kept — blocker #8001 landing undetermined (via probe-failed)', ENGINE_SMALL_NO_BRANCH],
     stdout: [],
     drops: ['target-missing:9006', 'target-missing:9009', 'unlanded-blocker:9011'], adds: ['shipped:9006'],
   },
@@ -347,7 +349,7 @@ const FAULT_EXPECT = {
   'F-driver-lane-corrupt': { status: 1, base: 'SD-gh-miss', stderr: ['dispatch: queue-pull stopped -- driver-lane exclusion pass hit a corrupt exclusions file: '], entries: '{corrupt' },
   // #6395: engine-takes-small is on and `git show` of the card fails: one Warning, no exclusion, the pull goes on.
   'F-engine-small-card': { status: 0, base: 'S1-gh-miss', stderr: ['Warning: engine-small project card unreadable — no engine-small exclusions this pull: git show origin/main:.claude-tweaks/project-card.yml failed'], drops: [] },
-  'F-engine-small-on': { status: 0, stderr: ['engine-small: left to the engine: #9013'], drops: [], adds: ['engine-small:9013'], positive: true },
+  'F-engine-small-on': { status: 0, stderr: ['left for the engine: 1 items (1 small, 0 medium)'], drops: [], adds: ['engine-small:9013'], positive: true },
   'F-groups': { status: 1, stderr: [OPEN_FILTER_WARNING, STOP_LINE.target], entries: ['blocked:9002', 'oversized:9001+9003+9016', 'not-spec-shaped:9004', 'not-spec-shaped:9007'] },
 };
 const posture = (r) => (r.status === 0 ? 'open' : 'stop');
@@ -620,7 +622,9 @@ function pull(scenario, o = {}) {
       now: () => NOW,
       expressQueuePolicy: EXPRESS_OFF,
       readDriverRunner: () => 'session',
-      readEngineTakesSmall: () => false,
+      // #7013: the engine-small pass's door seams, quiet: no door client and no process data unless a test hands its own.
+      doorClient: () => null,
+      loadProcess: () => null,
       // Production lets the library spawn resolve-foreign-blockers.js; tests inject through the seam.
       foreignDeps: { spawn: o.foreignSpawn || ((argv) => spawnCli(path.basename(argv[0]), argv.slice(1))) },
       queueOrder: {
