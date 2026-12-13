@@ -9,7 +9,8 @@ const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const merge = require(path.join(LIB, 'engine', 'merge'));
 const { world, cardText, SLUG } = require('./engine-world');
 const { go, edit, kinds, waitingEvents, failedOut } = require('./run-item-harness');
-const { readText } = require('../../helpers/read-skill');const { asked, AFTER } = require('./accept-fixture');
+const { readText } = require('../../helpers/read-skill');
+const { asked, AFTER } = require('./accept-fixture');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 
@@ -251,7 +252,7 @@ test('AC1.1 AC1.2: a red base whose output names no failing test enters the fail
   const waitsBefore = waitingEvents(w).length;
   w.tick(baseState.BASE_RETRY_MS);
   w.baseQueue.push(failedOut('Error: Cannot find module ./setup\n'));
-  const ctx = { dir: w.dir, github: w.github, exec: w.exec, proc: shapes.loadProcess(), now: () => w.now, scrub: (x) => x, account: 'engine-bot', runTestCommand: w.testRunner, runInstallCommand: async () => ({ outcome: 'passed' }), openPackages: (outDir) => ({ store: outDir, home: outDir, close: () => null }) };
+  const ctx = { dir: w.dir, github: w.github, exec: w.exec, proc: shapes.loadProcess(), now: () => w.now, scrub: (x) => x, account: 'engine-bot', runTestCommand: w.testRunner, runInstallCommand: async () => { throw new Error('no install expected'); }, openPackages: (outDir) => ({ store: outDir, home: outDir, close: () => null }) };
   const card = checkpoint.readAdmit(w.itemDir).projectCard;
   assert.strictEqual(await baseState.retryFailing(ctx, { repo: SLUG, card }), 'same');
   assert.strictEqual(waitingEvents(w).length, waitsBefore);
