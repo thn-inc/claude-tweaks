@@ -100,7 +100,7 @@ function stepLookupHasToken() {
   return body.includes('GH_TOKEN: ${{ github.token }}');
 }
 
-test('kept facts: checkout fetch-depth 0 and persist-credentials false, Node 22, timeout 120, the log uploaded always', () => {
+test('kept facts: checkout fetch-depth 0 and persist-credentials false, Node 22, timeout 125, the log uploaded always', () => {
   assert.ok(text.includes('fetch-depth: 0'));
   assert.ok(text.includes('persist-credentials: false'));
   assert.ok(text.includes('node-version: 22'));
