@@ -11,6 +11,7 @@ const { execFileSync } = require('child_process');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { readText } = require('../helpers/read-skill');
 const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const admitMod = require('../../plugin/bin/lib/engine/admit');
 const { scoreItem, scrubOf, passOf, STATIONS, unreplayable } = require('../../tools/engine-replay-score/score-item');
 
 const PROC = loadProcess();
@@ -1147,7 +1148,9 @@ test('STATIONS: the small route replays; a station not in the table is named', (
 
 // ---- the plan station on the medium route (#7021) ----
 
-const MEDIUM_MODELS = { ...MODELS, write: { model: 'opus', effort: 'high' } };
+// the models the CLI hands a medium run: the small route's tiers under the medium route's (setupOf)
+const MEDIUM_MODELS = Object.fromEntries(Object.entries({ ...admitMod.modelsFor(PROC, {}, 'small'), ...admitMod.modelsFor(PROC, {}, 'medium') })
+  .map(([step, v]) => { const [model, effort = null] = v.split('/'); return [step, { model, effort }]; }));
 const PLAN = { v: 1, tasks: [{ n: 1, title: 'Edit a', files: ['src/a.js'], doneWhen: [], tests: [], after: [], needs: [] }] };
 // A launcher in which a plan worker's try n ends as plan(n) over a stream whose reply is reply(n), and every other worker as the fake's.
 function planLauncher({ plan = () => ({}), reply = () => JSON.stringify(PLAN), ...rest } = {}) {
@@ -1263,15 +1266,23 @@ test("a medium run's checkpoint records the models of every worker step of the r
   const l = planLauncher();
   const { scratch } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
   const cp = JSON.parse(fs.readFileSync(path.join(scratch, 'items', 'replay-42', 'checkpoint.json'), 'utf8'));
-  assert.deepStrictEqual(cp.models, { implement: 'sonnet/medium', read: 'opus/medium', write: 'opus/high' });
+  const want = Object.fromEntries(Object.entries(MEDIUM_MODELS).map(([k, m]) => [k, `${m.model}/${m.effort}`]));
+  assert.ok(['implement', 'read', 'write'].every((k) => k in want), Object.keys(want).join());
+  assert.deepStrictEqual(cp.models, want);
 });
 
 test('a convention over the plan step\'s limit is not run; any other throw while building the visit surfaces as a throw', async () => {
   const fx = fixture({ files: { 'docs/b-conv.md': 'x'.repeat(400000) } });
   const over = await score({ fx, launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, issue: '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n', card: { ...CARD, conventions: [{ paths: ['src/a.js'], read: 'docs/b-conv.md' }] } });
   assert.match(over.r.notRun, /the Plan visit could not be built: convention is 400000 characters/);
-  const bad = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, proc: { ...PROC, stations: { ...PROC.stations, plan: [] } } });
-  assert.match(bad.r.notRun, /^the scoring threw: /);
+  // planInput's own throw with no code (a fault, not a refusal) is not a not-run: with the filter gone both halves would read alike
+  const planMod = require('../../plugin/bin/lib/engine/plan');
+  const real = planMod.planInput;
+  planMod.planInput = () => { throw new Error('boom'); };
+  try {
+    const bad = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS });
+    assert.strictEqual(bad.r.notRun, 'the scoring threw: boom');
+  } finally { planMod.planInput = real; }
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

@@ -448,6 +448,7 @@ test('AC17: --route medium is not refused at the plan station, and scoreItem get
   assert.equal(seen.length, 1);
   assert.equal(seen[0].route, 'medium');
   assert.ok(Object.hasOwn(seen[0].models, 'write'));
+  assert.ok(Object.hasOwn(seen[0].models, 'implement'), 'Build still runs on implement');
   assert.equal(typeof seen[0].models.write.model, 'string');
 });
 

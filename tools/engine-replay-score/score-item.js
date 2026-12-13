@@ -590,7 +590,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
 }
 
 // The harness's pass rule, one closed rule over the printed line: the first failing condition of six, in this order, is
-// named; none failing is a pass. The second is a plan station that wrote no plan (medium route only), named after `held`. A listed finding is not open, so it does not fail the item (findings.openFindings).
+// named; none failing is a pass. The second is a plan station that wrote no plan (medium route only), named after
+// `held`. A listed finding is not open, so it does not fail the item (findings.openFindings).
 // `givenBack` is truthy only when the worker gave the item back (a give-back end; no station of the small route produces
 // one today). Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).
