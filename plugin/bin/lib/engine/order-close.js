@@ -4,7 +4,7 @@
 //  - orderToClose({ github, slug, parent }) -> { close: true, parts: [{ repo, number, pr, prRepo }] } | { close: false } |
 //    { close: false, unreadable: true }. Parts are read in listParts order and the reading stops at the first part that is not
 //    merged; "merged" is order.js's one meaning (mergedClosing). A part whose state, or whose parts list, cannot be read is
-//    unreadable (a GithubError only: a NoCredentialError passes through). No parts and a missing parent are { close: false }.
+//    unreadable (a GithubError; for the parts-list read alone, listParts, a NoCredentialError passes through, as order.js reads a part's merged state with isGithubFault, a refused token included). No parts and a missing parent are { close: false }.
 //    pr/prRepo are the merged closing pull request's number and its own repository; both null for a part closed by hand as completed.
 //  - commentText({ repo, parent, parts }) -> the closing comment: the fixed sentence frame, a newline, the marker line.
 //  - Every call is made through order.js and named in claim.js's CALL_PERMISSIONS; this file makes no call of its own and no
