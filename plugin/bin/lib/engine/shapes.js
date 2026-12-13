@@ -297,12 +297,15 @@ const QUESTION_REQUIRED = Object.freeze([
   'rule', 'answers', 'usual', 'usualWhy', 'needsReading', 'why', 'markText', 'standIn', 'standInText', 'noteMax',
 ]);
 const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
-// The words a builder's `Needs:` line may open with (#7016): add-only. The brief fragment and plugin/engine/limits.json follow it.
+// The three words code compares against (#7016); NEEDS_WORDS below spells them once.
 const NEED_GITHUB = 'github';
 const NEED_SANDBOX = 'sandbox';
 const NEED_OTHER = 'other';
-const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', NEED_OTHER]);
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
+// The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
+// Read by the planner's task need, the plan check, the Limits table and Give-back act; no event field reads it yet.
+// The three NEED_* constants above name the words code compares against (#7016).
+const NEEDS_WORDS = Object.freeze([NEED_GITHUB, NEED_SANDBOX, 'protected', 'network', 'tool', 'remove', 'rename', NEED_OTHER]);
 // The settings the engine's settings issue carries; a `decided` set event names one. Add-only.
 const SETTING_NAMES = Object.freeze(['clean-accepts', 'clean-accepts-limit', 'deputy', 'deputy-points', 'priority-first', 'count-mark', 'branches-up-to-date']);
 // What a visit event's `branchState` (a `started` event at build, a passing Test run's `finished` one) says of the item's
@@ -377,6 +380,8 @@ const FIELD_TYPES = Object.freeze({
     branchState: ['string'], conflictFiles: ['integer'], behindVisits: ['integer'],
     // the worker's account on a `held` event (#6954); on no hub wire allow-list, so it stays on the node
     about: ['object'],
+    // the medium route's task of a visit and the plan's task count (#7020)
+    task: ['object'], tasks: ['integer'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -796,6 +801,23 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
   if (event.kind === 'sent-back' && 'note' in event && !(typeof event.note === 'string' && event.note !== '')) errors.push('note must be a non-empty string');
   errors.push(...baseFailedErrors(event));
   errors.push(...branchFieldErrors(event));
+  // task rides on visit events only; tasks is the plan's count after a plan step that writes or splits. task.of against the
+  // latest tasks is left to the engine on purpose: events are history, so an older task.of may differ from the current count.
+  if ('task' in event) {
+    if (!['started', 'finished', 'sent-back'].includes(event.kind)) errors.push('task is allowed only on started, finished and sent-back events');
+    const task = event.task;
+    if (task !== null && typeof task === 'object' && !Array.isArray(task)) {
+      const nOk = isInt(task.n) && task.n >= 1;
+      const ofOk = isInt(task.of) && task.of >= 1;
+      if (!nOk) errors.push('task.n must be a positive integer');
+      if (!ofOk) errors.push('task.of must be a positive integer');
+      if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
+    }
+  }
+  if (isInt(event.tasks) && event.tasks < 1) errors.push('tasks must be a positive integer');
+  if ('tasks' in event && !(event.kind === 'finished' && event.station === 'plan' && ['write', 'split'].includes(event.step))) {
+    errors.push('tasks is allowed only on a finished event at plan.write or plan.split');
+  }
   if (event.kind === 'finished' && typeof event.station === 'string' && typeof event.step === 'string') {
     // events.jsonl outlives process versions: a step this process data does not know passes on its common and
     // kind fields, and a worker block it carries is still validated. Only a known worker step must carry one.
