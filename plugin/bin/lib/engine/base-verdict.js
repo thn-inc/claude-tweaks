@@ -7,20 +7,24 @@
 // eight spaces, which a collapsed line never holds otherwise, so the id is everything before it.
 const FAILURE_SEP = ' '.repeat(8);
 
+// A stored failing line as { id, text }: what comes before FAILURE_SEP and what follows it ('' for a bare line), each trimmed.
+function splitFailureLine(line) {
+  const whole = String(line).trim();
+  const sep = whole.indexOf(FAILURE_SEP);
+  if (sep < 0) return { id: whole, text: '' };
+  return { id: whole.slice(0, sep).trim(), text: whole.slice(sep + FAILURE_SEP.length).trim() };
+}
+
 // A failing line up to its failure text: the file and the test name, without the runner's marker, duration or directive.
 // Cut at FAILURE_SEP first, so the verdict key never changes with a failure's message.
 function testIdOf(line) {
-  const text = String(line).trim();
-  const sep = text.indexOf(FAILURE_SEP);
-  return (sep < 0 ? text : text.slice(0, sep)).trim()
+  return splitFailureLine(line).id
     .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
     .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
 }
 // The failure's first message line a stored failing line carries after FAILURE_SEP, or '' for a bare line.
 function failureTextOf(line) {
-  const text = String(line).trim();
-  const sep = text.indexOf(FAILURE_SEP);
-  return sep < 0 ? '' : text.slice(sep + FAILURE_SEP.length).trim();
+  return splitFailureLine(line).text;
 }
 const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
 const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
