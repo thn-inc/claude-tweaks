@@ -284,13 +284,13 @@ function readFileAtMain(read, defaultBranch, slug, filePath) {
 function readSizeAtMain(read, defaultBranch, slug, filePath) {
   const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
   if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-    throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    throw Object.assign(new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)'), { refusal: 'path' });
   }
   const branch = defaultBranch(slug);
   const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
   if (out === null) return null;
   const j = parseRead(what, out);
-  if (!j || Array.isArray(j) || j.type !== 'file') throw new GithubError(what, 'is not a file');
+  if (!j || Array.isArray(j) || j.type !== 'file') throw Object.assign(new GithubError(what, 'is not a file'), { refusal: 'not-file' }); // `refusal`: the two answers a reader may count as no size (the door); any other GithubError is a failed read
   return { size: Number.isInteger(j.size) ? j.size : null };
 }
 

@@ -621,10 +621,10 @@ test('fileSizeAtMain reads the contents API size, also for a file whose content 
   assert.strictEqual(g.fileSizeAtMain(SLUG, 'big.md'), null);
   for (const j of [[{ type: 'file', size: 1 }], null, { type: 'dir' }, { type: 'symlink', size: 1 }]) {
     answer(j);
-    assert.throws(() => g.fileSizeAtMain(SLUG, 'big.md'), (e) => e instanceof claim.GithubError && /is not a file/.test(e.message), JSON.stringify(j));
+    assert.throws(() => g.fileSizeAtMain(SLUG, 'big.md'), (e) => e instanceof claim.GithubError && /is not a file/.test(e.message) && e.refusal === 'not-file', JSON.stringify(j));
   }
   const before = w.calls.length;
-  for (const p of ['', './a', 'a/../b', 'a//b', '/a', undefined]) assert.throws(() => g.fileSizeAtMain(SLUG, p), (e) => e instanceof claim.GithubError && /is not a path inside the repository/.test(e.message), String(p));
+  for (const p of ['', './a', 'a/../b', 'a//b', '/a', undefined]) assert.throws(() => g.fileSizeAtMain(SLUG, p), (e) => e instanceof claim.GithubError && /is not a path inside the repository/.test(e.message) && e.refusal === 'path', String(p));
   assert.strictEqual(w.calls.length, before);
 });
 

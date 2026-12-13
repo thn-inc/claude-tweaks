@@ -59,10 +59,11 @@ function world(opts = {}) {
     // as claim.js's fileSizeAtMain: the contents API size ({ size } from the entry's own size, else its text's bytes), null for an absent file
     fileSizeAtMain: (slug, p) => {
       w.reads.push(`size ${p}`);
-      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw new GithubError(`${p} at ${slug}`, 'is not a path inside the repository');
+      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw Object.assign(new GithubError(`${p} at ${slug}`, 'is not a path inside the repository'), { refusal: 'path' });
       const f = w.files.get(p);
-      if (f && f.dir) throw new GithubError(`${p} at ${slug}`, 'is not a file');
+      if (f && f.dir) throw Object.assign(new GithubError(`${p} at ${slug}`, 'is not a file'), { refusal: 'not-file' });
       if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      if (f && f.garbled) throw new GithubError(`${p} at ${slug}`, 'GitHub answered with text that is not JSON');
       if (!f) return null;
       return { size: f.size !== undefined ? f.size : Buffer.byteLength(f.text) };
     },

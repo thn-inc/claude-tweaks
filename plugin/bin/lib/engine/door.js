@@ -280,14 +280,14 @@ function readMain(github, slug, p) {
 }
 
 // The size of a file at the head of main, in characters: 0 for a file that is not there and for a path GitHub refuses as a path or as a
-// file (readMain's rule: a GithubError with neither status nor failure is the path's form), null when GitHub gives no size.
+// file (readSizeAtMain's two refusals, marked `refusal`), null when GitHub gives no size. Any other failed read throws, a garbled answer included.
 function sizeAtMain(github, slug, p) {
   const { GithubError } = lib();
   try {
     const got = github.fileSizeAtMain(slug, p);
     return got === null ? 0 : got.size;
   } catch (err) {
-    if (err instanceof GithubError && err.status === null && err.failure === null) return 0;
+    if (err instanceof GithubError && err.refusal !== undefined) return 0;
     throw err;
   }
 }

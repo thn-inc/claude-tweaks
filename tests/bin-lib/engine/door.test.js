@@ -596,6 +596,12 @@ test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium it
   const unsized = keyed(MEDIUM);
   unsized.files.set('src/a.js', { text: 'a', size: null });
   assert.deepStrictEqual(gather(unsized, ON).facts.keyFileSizes[0], { path: 'src/a.js', chars: null });
+  const garbled = keyed(MEDIUM);
+  garbled.files.set('src/a.js', { text: 'a', garbled: true });
+  assert.throws(() => gather(garbled, ON), (e) => e instanceof GithubError && /not JSON/.test(e.message), 'an answer that is not JSON is a failed read, never 0 characters');
+  const down = keyed(MEDIUM);
+  down.files.set('src/a.js', { text: 'a', down: true });
+  assert.throws(() => gather(down, ON), (e) => e instanceof GithubError && e.failure === 'network-failure');
   for (const [what, ww, policy] of [['size:low', keyed(['ready', 'size:low', 'auto:build']), ON], ['the line absent', keyed(MEDIUM), {}]]) {
     const f = gather(ww, policy).facts;
     assert.strictEqual(f.keyFileSizes, null, what);
