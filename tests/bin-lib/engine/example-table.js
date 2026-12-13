@@ -16,6 +16,7 @@ const EXAMPLE_TABLE = [
   ['github-token-report.json', (t) => S.validateGithubTokenReport(JSON.parse(t))],
   ['github-token.json', (t) => S.validateGithubToken(JSON.parse(t))],
   ['handoff-card.txt', (t) => S.validateHandoffCard(t)],
+  ['handoff-card-needs.txt', (t) => S.validateHandoffCard(t)],
   ['project-card.yml', (t) => S.validateProjectCard(S.parseProjectCard(t))],
   ['repositories.json', (t) => S.validateRepositories(JSON.parse(t))],
   ['weights.json', (t) => S.validateWeights(JSON.parse(t))],

@@ -4,12 +4,14 @@
 // (plugin/engine/scored.json) only when every item ran (#6390). Run it after a change to the engine's process data, briefs
 // or convention documents, which is what the stamp test fails on:
 //
-//   node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]
+//   node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]
 //
 // `--route` names a route of the process data (default `small`); it is refused (exit 2) when the route is not there or has a
 // station the harness cannot replay yet. `--items` picks the folders scored by their `size` file (default the route's own
 // size: small for the small route, medium for the medium route; any other route needs `--items`). An item with no known size
-// is in no selection: it prints its notRun line, is not counted, and still makes the run exit 1 with no stamp.
+// is in no selection: it prints its notRun line, is not counted, and still makes the run exit 1 with no stamp. `--wider` hands
+// every Build the Needs fragment (plugin/engine/briefs/needs.md) after the brief, as the engine does for a wider record (#7016);
+// it changes what the builder is handed and nothing about the stamp, which only the default run writes, with or without it.
 //
 // The replay set is a folder outside this repository, one subfolder per item, named by the issue number. Each holds
 // `issue.md` (the issue text; its first `# ` heading is the title), `base` (one full commit id of this checkout, the
@@ -62,7 +64,7 @@ const lock = require('../plugin/bin/lib/engine/lock');
 const { writeStamp, scoredFiles, stampHash, STAMP_PATH } = require('./engine-replay-score/stamp');
 
 const ROOT = path.join(__dirname, '..');
-const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium]';
+const USAGE = 'usage: node tools/engine-replay-score.js <replay set> [--route <name>] [--items small|medium] [--wider]';
 const ROUTE_SIZE = { small: 'small', medium: 'medium' };
 const SIZES = ['small', 'medium'];
 const NAME = 'engine-replay-score.js';
@@ -84,12 +86,16 @@ const realDeps = () => ({
 class ScoreError extends Error {}
 class UsageError extends Error {}
 
-// { replay, route, items } or null when the arguments are not one positional with at most one --route and one --items.
+// { replay, route, items, wider } or null when the arguments are not one positional with at most one --route, one --items and one --wider.
 function parseArgs(argv) {
   const got = { replay: null, route: null, items: null };
+  let wider = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '--route' || a === '--items') {
+    if (a === '--wider') {
+      if (wider) return null;
+      wider = true;
+    } else if (a === '--route' || a === '--items') {
       const key = a.slice(2);
       const value = argv[i + 1];
       if (got[key] !== null || value === undefined || value.startsWith('-')) return null;
@@ -102,7 +108,7 @@ function parseArgs(argv) {
   const route = got.route === null ? 'small' : got.route;
   const items = got.items === null ? ROUTE_SIZE[route] : got.items; // a route of another name needs --items
   if (!SIZES.includes(items)) return null;
-  return { replay: got.replay, route, items };
+  return { replay: got.replay, route, items, wider };
 }
 
 // Renames the throwaway directory before it is removed: a process that outlived its worker can write by the old path
@@ -165,7 +171,7 @@ async function run(argv, given = {}) {
     deps.stderr(USAGE);
     return 2;
   }
-  const { route, items: wanted } = args;
+  const { route, items: wanted, wider } = args;
   const replayDir = path.resolve(args.replay);
   const root = deps.root;
   let scratch = null;
@@ -233,8 +239,8 @@ async function run(argv, given = {}) {
       } else {
         let got;
         try {
-          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub, route, weights,
-            deps: {}, signal: controller.signal });
+          got = await deps.scoreItem({ item, root, scratch, proc: setup.proc, card: setup.card, models: setup.models, scrub, route, weights, wider,
+            deps: { warn }, signal: controller.signal });
         } catch (err) {
           got = { notRun: `the harness failed on this item: ${scrub(firstLineOf(err))}` };
         }
