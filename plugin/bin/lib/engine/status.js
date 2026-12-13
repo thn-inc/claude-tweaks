@@ -2,6 +2,7 @@
 // `engine status` (#6388): what this machine's engine holds, why it starts nothing (the quiet floor), and the issues it
 // claimed that no checkpoint here accounts for. It reads and prints; it writes nothing, and it never takes the lock or
 // creates a file: `machine-id` is read as text and tested, never through lock.machineId (which creates it).
+// "yours to do" lists the open issues whose `edit-left` the engine put on (#7019), read from GitHub whatever the setting says.
 const path = require('node:path');
 const files = require('./files');
 const { collapse } = files;
@@ -22,7 +23,9 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
-const { pendingAccepts, ageText } = require('./accept');
+const { pendingAccepts, ageText, leftForYouOf } = require('./accept');
+const pulls = require('./pulls');
+const { engineLabelState } = require('./admin-labels');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status [--not-taken]';
@@ -142,9 +145,13 @@ function doorRows({ github: client, dir, repos, now, machine, proc }) {
   });
 }
 
+const YOURS_TITLE = 'yours to do · none of these is a question';
+const WORDS_NOT_KEPT = 'its words were not kept';
+
 const COUNT_LEAD = "  the session lane's, by the door's reason   ";
 const COUNT_WIDTH = 120;
 const MORE_LINE = `  the list stopped at ${FETCH_LIMIT} issues; later ones are not counted`;
+const EDIT_LEAD = '  an edit left at Accept'.padEnd(COUNT_LEAD.length);
 const LIST_HINT = '          list them: engine status --not-taken';
 // The count line: reasons by count, then in the words' own order; wrapped at COUNT_WIDTH.
 function doorCountLines(items, words = door.REASON_WORDS) {
@@ -162,6 +169,39 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   });
   lines.push(line + LIST_HINT);
   return lines;
+}
+
+// The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
+// issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest engine
+// comment that holds Left-for-you lines, else none kept. A failed read stops that repository's block (READ_FAULTS); anything else propagates.
+function yoursRows({ github, repos, now, checkpoints }) {
+  const ms = files.msOf(now);
+  return repos.map((repo) => {
+    try {
+      const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.EDIT_LEFT], limit: FETCH_LIMIT });
+      let isMine = null; // built at the first issue: the matcher reads the login and identity source once, and a repository with none listed needs neither
+      const rows = [];
+      for (const issue of [...listed.issues].sort((a, b) => a.number - b.number)) {
+        if (isMine === null) isMine = pulls.engineMatcher(github, repo);
+        const state = engineLabelState(pulls.issueEvents(github, repo, issue.number), LABELS.EDIT_LEFT, isMine);
+        if (!state.on) continue;
+        const kept = checkpoints.find((cp) => cp.item === `${repo}#${issue.number}`);
+        let edits = kept && kept.editLeft ? kept.editLeft.edits : [];
+        if (edits.length === 0) {
+          const mine = pulls.comments(github, repo, issue.number).filter((c) => isMine(c.login)).reverse();
+          const found = mine.map((c) => leftForYouOf(c.body)).find((e) => e.length > 0);
+          edits = found || [];
+        }
+        const words = edits.length ? edits.join('; ') : WORDS_NOT_KEPT;
+        const at = state.at === null ? NaN : Date.parse(state.at);
+        rows.push(`${EDIT_LEAD}#${issue.number}  ${collapse(words, 200)}${Number.isNaN(at) ? '' : ` · open ${ageText(ms - at)}`}`);
+      }
+      return { repo, rows, more: listed.more };
+    } catch (err) {
+      if (err && (err.name === 'GithubError' || err.name === 'NoCredentialError')) return { repo, error: collapse(err.message, 200) };
+      throw err;
+    }
+  });
 }
 
 // `engine status --not-taken`: one line per session-lane item -> { lines, code }
@@ -358,10 +398,16 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const claimedLines = claimed.rows;
   const doorBlocks = doorRows({ github, dir, repos: readable, now, machine, proc });
   if (doorBlocks.some((b) => b.error !== undefined)) code = 1;
+  const yoursBlocks = yoursRows({ github, repos: readable, now, checkpoints: cps });
+  if (yoursBlocks.some((b) => b.error !== undefined)) code = 1;
 
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
-  for (const b of doorBlocks) lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
+  for (const b of doorBlocks) {
+    lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
+    const y = yoursBlocks.find((x) => x.repo === b.repo);
+    lines.push('', YOURS_TITLE, ...(y.error !== undefined ? [`  (could not be read: ${y.error})`] : [...(y.rows.length ? y.rows : [`${EDIT_LEAD}none`]), ...(y.more ? [MORE_LINE] : [])]));
+  }
   return { lines, code };
 }
 

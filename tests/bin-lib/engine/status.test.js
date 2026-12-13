@@ -385,6 +385,7 @@ test('the working, waiting-for-tokens and waiting-for-you sections show each ite
     'claimed by the engine, with no checkpoint on this machine',
     '  (none)',
     '', 'not with the engine · acme/widgets', "  the session lane's, by the door's reason   none",
+    '', 'yours to do · none of these is a question', '  an edit left at Accept                     none',
   ]);
 });
 
@@ -1366,4 +1367,94 @@ test('AC12: anything else thrown (a TypeError) is rethrown, never printed as cou
   const w = world(t);
   paths_add(w);
   assert.throws(() => ask(w, { github: readsThrow(w, () => new TypeError('a defect')) }), TypeError);
+});
+
+const pulls = require(path.join(LIB, 'engine', 'pulls'));
+const YOURS = 'yours to do · none of these is a question';
+const EDIT_LEAD = '  an edit left at Accept                     ';
+const yoursOf = (lines) => { const i = lines.indexOf(YOURS); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i, end < 0 ? undefined : end); };
+const DAY = 24 * 60 * 60 * 1000;
+// Issue n open, ready and granted, carrying edit-left, with one labeled row for it by the given login, the given number of days ago.
+function editLeftIssue(w, n, { login = 'engine-bot', days = 2 } = {}) {
+  if (!w.issues.has(n)) w.issues.set(n, goodIssue({ number: n, title: `Thing ${n}` }));
+  w.issues.get(n).labels = [...w.issues.get(n).labels, 'edit-left'];
+  w.events_.push({ id: ++w.eventIds, number: n, event: 'labeled', label: { name: 'edit-left' }, actor: { login, type: login === 'engine-bot' ? 'Bot' : 'User' }, created_at: new Date(w.now - days * DAY).toISOString() });
+}
+const acceptComment = (w, n, words) => w.comments.push({ number: n, id: ++w.commentIds, login: 'engine-bot', type: 'Bot', body: ['Built by the engine and already on main: pull request #50, merged as abc1234', ...words.map((x) => `Left for you, which no worker may do: ${x} (an edit on GitHub).`), `<!-- engine-accept widgets#${n} q1 -->`].join('\n') });
+
+test('AC10.1: engine status prints the yours-to-do section: an issue whose edit-left the engine put on, its words from the acceptance comment and its age', (t) => {
+  const w = world(t);
+  paths_add(w);
+  assert.strictEqual(pulls.engineMatcher(w.github, SLUG)('engine-bot'), true, 'the world knows the engine by this login');
+  editLeftIssue(w, 12);
+  acceptComment(w, 12, ['mark the digest entry #1426 as done by this item']);
+  const r = ask(w);
+  assert.deepStrictEqual(yoursOf(r.lines), [YOURS, `${EDIT_LEAD}#12  mark the digest entry #1426 as done by this item · open 2 days`]);
+  assert.strictEqual(r.code, 0);
+  // the door has it wait, so the session lane's count does not hold it
+  assert.ok(!blockOf(r.lines, SLUG).some((l) => l.includes('#12')));
+});
+
+test('AC10.1: while the folder is kept the words come from the checkpoint\'s editLeft.edits', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, ...WINDOWED, editLeft: { edits: ['close #13 as done', 'label #14 docs'], step: 'replied' } }, now(w));
+  editLeftIssue(w, 7);
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#7  close #13 as done; label #14 docs · open 2 days`]);
+});
+
+test('AC10.2: with no such issue the row reads none, whatever the setting line says', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\nengine-takes-wider: on\n']) {
+    const w = world(t);
+    paths_add(w);
+    if (policy) w.files.set('.claude-tweaks/policy.yml', { text: policy, sha7: 'abcdef0' });
+    assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}none`], String(policy));
+  }
+});
+
+test('AC11.1: closing the issue by hand removes it from yours to do on the next engine status', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  acceptComment(w, 12, ['close #13 as done']);
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done · open 2 days`]);
+  w.issues.get(12).state = 'CLOSED';
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}none`]);
+});
+
+test('an edit-left a person put on is not listed: nobody parks an item by hand', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12, { login: 'boss' });
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}none`]);
+});
+
+test('an issue with no kept checkpoint and no Left-for-you line (a stand-in accept after its window) says its words were not kept', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12, { days: 3 });
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  its words were not kept · open 3 days`]);
+});
+
+test('a label-events read that fails says could not be read in the section and the code is 1; another repository\'s section still prints', (t) => {
+  const w = world(t);
+  const repos = require(path.join(LIB, 'engine', 'paths'));
+  repos.addRepository(w.dir, SLUG);
+  repos.addRepository(w.dir, 'acme/gadgets');
+  editLeftIssue(w, 12);
+  const f = fake(w);
+  const empty = { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } }), failure: null, status: null };
+  const github = { ...f.github, api: (args, call) => {
+    if (/\/issues\/12\/events$/.test(String(args[0]))) return { stdout: null, failure: 'network-failure', status: null, error: 'boom' };
+    if (args[0] === 'graphql' && args.includes('name=gadgets')) return empty;
+    return f.github.api(args, call);
+  } };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  const split = r.lines.indexOf('not with the engine · acme/gadgets');
+  const rows = yoursOf(r.lines.slice(0, split));
+  assert.strictEqual(rows.length, 2);
+  assert.ok(rows[1].startsWith('  (could not be read: events of acme/widgets#12'), rows[1]);
+  assert.deepStrictEqual(yoursOf(r.lines.slice(split)), [YOURS, `${EDIT_LEAD}none`]);
 });
