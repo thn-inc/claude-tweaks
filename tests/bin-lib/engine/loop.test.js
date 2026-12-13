@@ -142,7 +142,7 @@ const at = (hhmm) => `2026-12-01T${hhmm}:00Z`;
 
 // A fake GitHub as in check.test.js: `fileAtMain` from a map of cards (an Error is thrown), `api` answering the open-issues
 // query (filtered by the query's labels) and the `timelineItems` query from in-memory issues and label events per repository.
-function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {} }) {
+function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {}, policies = {}, bodies = {}, merged = {}, failIssue = [] }) {
   const calls = [];
   const permissionCalls = [];
   const timelineCalls = [];
@@ -159,13 +159,34 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
     engineMatcher: () => (login) => login === 'engine-bot',
     fileAtMain: (slug, p) => {
       calls.push(['fileAtMain', slug, p]);
+      if (p === '.claude-tweaks/policy.yml' && policies[slug] instanceof Error) throw policies[slug];
+      if (p === '.claude-tweaks/policy.yml') return policies[slug] === undefined ? null : { text: policies[slug], sha7: 'bbbbbbb' };
       assert.strictEqual(p, CARD_PATH);
       const c = cards[slug];
       if (c instanceof Error) throw c;
       return c === undefined ? null : { text: c, sha7: 'aaaaaaa' };
     },
+    // what the door reads of one issue (#7026): the issue itself, its claim (none), its events and the merged state of a blocking issue
+    issue: (slug, n) => {
+      calls.push(['issue', slug, n]);
+      const i = (issues[slug] || []).find((x) => x.number === n);
+      if (failIssue.includes(n)) throw new GithubError(`issue ${slug}#${n}`, 'HTTP 502');
+      return { number: n, title: `Thing ${n}`, body: bodies[`${slug}#${n}`] || '', state: 'OPEN', labels: i.labels, parent: i.parent, subIssues: i.subIssues, blockedBy: { nodes: [], totalCount: 0 } };
+    },
     api: (args, call) => {
       calls.push(args);
+      const claimRead = /^repos\/([^/]+\/[^/]+)\/contents\/claims\/issue-(\d+)\.json/.exec(String(args[0]));
+      if (claimRead) return { stdout: null, failure: null, status: 404 };
+      const evRead = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/events$/.exec(String(args[0]));
+      if (evRead) {
+        const rows = rowsFor(evRead[1], Number(evRead[2]));
+        return { stdout: rows.map((e, k) => JSON.stringify({ id: k + 1, event: e.event === 'unlabeled' ? 'unlabeled' : 'labeled', label: { name: e.name }, actor: { login: e.by || 'maintainer', type: e.actorType || 'User' }, created_at: e.at })).join('\n'), failure: null, status: null };
+      }
+      if (args.some((a) => String(a).includes('closedByPullRequestsReferences'))) {
+        const f = Object.fromEntries(args.filter((a) => /^(owner|name|number)=/.test(String(a))).map((a) => String(a).split(/=(.*)/s).slice(0, 2)));
+        const done = merged[`${f.owner}/${f.name}#${f.number}`] === true;
+        return { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state: done ? 'CLOSED' : 'OPEN', stateReason: done ? 'COMPLETED' : null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } }), failure: null, status: null };
+      }
       const perm = /collaborators\/([^/]+)\/permission$/.exec(String(args[0]));
       if (perm) {
         const login = decodeURIComponent(perm[1]);
@@ -298,6 +319,120 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
   });
   const { items } = loop.listCandidates({ github, dir });
   assert.deepStrictEqual(items, [{ repo: A, number: 1, merge: false, grantedAt: at('00:00') }]);
+});
+
+// ---- engine-takes-wider (#7026): the parts of an order, decided by the door ----
+const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const WHO = () => ({ host: 'machine-a', machine: 'machine-id-a', now: () => new Date('2026-12-02T10:00:00Z') });
+const PART = (n, extra = {}) => iss(n, SHAPED, { parent: 40, ...extra });
+const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [] }) => {
+  const A = 'acme/widgets';
+  const dir = engineDir(t, [A]);
+  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue });
+  return { A, dir, f, list: (extra = {}) => loop.listCandidates({ github: f.github, dir, doorWho: WHO, ...extra }) };
+};
+const BLOCKED = 'Blocked by #5\n';
+
+test('with engine-takes-wider on, a small part whose blocking part is merged is a candidate', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], bodies: { 'acme/widgets#6': BLOCKED, 'acme/widgets#7': 'No blocker.\n' }, merged: { 'acme/widgets#5': true } });
+  const r = w.list();
+  assert.deepStrictEqual(r.items, [{ repo: w.A, number: 6, merge: false, grantedAt: at('00:00') }, { repo: w.A, number: 7, merge: false, grantedAt: at('00:00') }]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [6, 7]);
+});
+
+test('with engine-takes-wider on, a part carrying a merge grant is in the merge lane with its grant time, as a single issue is', (t) => {
+  const w = wideWorld(t, {
+    issues: [iss(2, [...SHAPED, 'auto:merge']), PART(6, { labels: [...SHAPED, 'auto:merge'] })],
+    history: { 2: [{ at: at('08:00'), name: 'auto:merge' }], 6: [{ at: at('09:00'), name: 'auto:merge' }] },
+  });
+  assert.deepStrictEqual(keys(w.list().items), [`${w.A}#2 merge ${at('08:00')}`, `${w.A}#6 merge ${at('09:00')}`]);
+});
+
+test('with engine-takes-wider on, a small part whose blocking part is not merged is not a candidate', (t) => {
+  const w = wideWorld(t, { issues: [PART(6)], bodies: { 'acme/widgets#6': BLOCKED }, merged: {} });
+  const r = w.list();
+  assert.deepStrictEqual(r.items, []);
+  const { facts } = r.lines.get(w.A);
+  assert.deepStrictEqual([facts.candidates, facts.waiting, facts.setAside, facts.unread], [[], [], [], []], 'a part that waits is in no list');
+});
+
+test('with engine-takes-wider on, a waiting part that also carries set-aside is in no list', (t) => {
+  const w = wideWorld(t, {
+    issues: [PART(6, { labels: [...SHAPED, 'set-aside'] })], bodies: { 'acme/widgets#6': BLOCKED },
+    history: { 6: [{ at: at('09:00'), name: 'set-aside' }] },
+  });
+  const { items, lines } = w.list();
+  assert.deepStrictEqual(items, []);
+  const { facts } = lines.get(w.A);
+  assert.deepStrictEqual([facts.candidates, facts.waiting, facts.setAside], [[], [], []], 'the wait is read before set-aside, so the part is in neither');
+  // the same part with its blocking part merged is the session's (set aside): in no list either
+  const merged = wideWorld(t, {
+    issues: [PART(6, { labels: [...SHAPED, 'set-aside'] })], bodies: { 'acme/widgets#6': BLOCKED }, merged: { 'acme/widgets#5': true },
+    history: { 6: [{ at: at('09:00'), name: 'set-aside' }] },
+  }).list();
+  assert.deepStrictEqual([merged.items, merged.lines.get('acme/widgets').facts.setAside], [[], []]);
+});
+
+test('with engine-takes-wider absent or off, a part is not listed and no door read is made for it', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\n', 'engine-takes-wider: on\n', 'engine-takes-small: on\nengine-takes-wider: off\n']) {
+    const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), PART(6)] });
+    assert.deepStrictEqual(keys(w.list().items), [`${w.A}#1 ${at('00:00')}`], String(policy));
+    assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'the door read no issue');
+  }
+  // no part in the repository: the policy file is not read at all
+  const none = wideWorld(t, { issues: [iss(1, SHAPED)] });
+  none.list();
+  assert.ok(!none.f.calls.some((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml'));
+});
+
+test('with engine-takes-wider on, a pass deciding two parts reads the policy file once', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7), PART(8)] });
+  assert.strictEqual(w.list().items.length, 3);
+  assert.strictEqual(w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml').length, 1);
+});
+
+test('an order parent is never a candidate, with the line on', (t) => {
+  const w = wideWorld(t, { issues: [iss(40, SHAPED, { subIssues: 2 }), PART(6, { subIssues: 1 }), PART(7)] });
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [7]);
+});
+
+test('with engine-takes-wider on, a part that is not small or not granted is not a candidate; a single issue is still listed as before', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), PART(6, { labels: ['ready', 'size:medium', 'auto:build'] }), PART(7, { labels: ['ready', 'size:low'] })] });
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [1]);
+});
+
+test('with engine-takes-wider on, a part whose door read fails is unread and the pass goes on', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], failIssue: [6] });
+  const r = w.list();
+  assert.deepStrictEqual(r.items.map((i) => i.number), [7]);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6; it is not taken this pass`);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
+});
+
+test('with engine-takes-wider on, a part held by this engine whose door read fails is unread and quiet', (t) => {
+  const w = wideWorld(t, { issues: [PART(6, { labels: [...SHAPED, 'bot:in-progress'] })], failIssue: [6] });
+  const r = w.list({ checkpointOf: (item) => (item === `${w.A}#6` ? { item, last: null } : null) });
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6]);
+  assert.strictEqual(r.unread.has(w.A), false, 'the pass does not say it is not taking an item it holds');
+});
+
+test('a policy file that cannot be read puts every part in unread: the parts do not vanish as if the line were absent', (t) => {
+  const w = wideWorld(t, { policy: new GithubError('.claude-tweaks/policy.yml at acme/widgets', 'HTTP 502'), issues: [iss(1, SHAPED), PART(6), PART(7)] });
+  const r = w.list();
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [6, 7]);
+  assert.strictEqual(r.unread.get(w.A), `${w.A}: could not read who granted #6, #7; they are not taken this pass`);
+  assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'no part is read');
+});
+
+test('with engine-takes-wider on, two parts blocked on the same issue read its merged state and the card once a pass; the next pass reads them again', (t) => {
+  const w = wideWorld(t, { issues: [PART(6), PART(7)], bodies: { 'acme/widgets#6': BLOCKED, 'acme/widgets#7': BLOCKED }, merged: { 'acme/widgets#5': true } });
+  const mergedReads = () => w.f.calls.filter((c) => c.some((a) => String(a).includes('closedByPullRequestsReferences'))).length;
+  const cardReads = () => w.f.calls.filter((c) => c[0] === 'fileAtMain' && c[2] === CARD_PATH).length;
+  assert.deepStrictEqual(w.list().items.map((i) => i.number), [6, 7]);
+  assert.deepStrictEqual([mergedReads(), cardReads()], [1, 2], 'one merged-state read; the card once for the list and once for both parts');
+  w.list();
+  assert.deepStrictEqual([mergedReads(), cardReads()], [2, 4], 'a new pass reads them again');
 });
 
 test('AC13.1: candidatesOf never lists an engine-settings issue that also carries auto:build, ready and small', (t) => {
@@ -1835,9 +1970,13 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
     // the gate's closure itself, or the token gate's skip set before it (#6457): `(repo) => !skip.has(repo) && gated(repo)`
     const composed = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
-    const gated = composed ? composed[1] : named[1];
+    // the failing-base guard (#7000) wraps the gate's closure once more: `(repo) => mayTake(repo) && !baseState.failingOf(...)`
+    const guarded = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => ([A-Za-z_$][\\w$]*)\\(repo\\) && !baseState\\.failingOf\\(`).exec(code);
+    const inner = guarded ? guarded[1] : named[1];
+    const innerComposed = new RegExp(`\\bconst ${inner} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
+    const gated = composed ? composed[1] : (innerComposed ? innerComposed[1] : inner);
     assert.match(code, new RegExp(`\\bconst ${gated} = gate\\.cycle\\(`), `${gated} is not assigned from gate.cycle(`);
-    closures.add(named[1]);
+    closures.add(inner); // the turn's loop.may is mayTake (token skip + gate); the picker's may adds the failing-base guard (#7000) on top. The bare gate closure is not accepted for loop.may.
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
   const picks = [...code.matchAll(/\.pick\b/g)];
@@ -3753,4 +3892,208 @@ test('engine run: both reads failing on every pass print each fault line once, a
   assert.ok(counted >= 3, 'the handed-in counted read ran at every pass');
   assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boomA\n').length, 1, textOf(c.out));
   assert.strictEqual(c.out.filter((l) => l === 'the count from your mark could not be worked out: boomB\n').length, 1, textOf(c.out));
+});
+
+// ---- A failing base (#7000): the loop admits nothing there, tests main again when it is due, and prints the block once ----
+
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
+const check = require(path.join(LIB, 'engine', 'check'));
+const { trunkCommit, failedOut } = require('./run-item-harness');
+const FAIL_TESTS = ['not ok 1 - x'];
+// the failing state as the Test step starts it: main's head as it is now, tried just now
+const failBase = (w, repo = W.SLUG) => baseState.recordFailing(w.dir, repo, {
+  base: w.remoteBranch('trunk'), mainHead: w.remoteBranch('trunk'), mainTestedAt: new Date(w.now).toISOString(), triedAt: new Date(w.now).toISOString(),
+  failure: 'tests', tests: FAIL_TESTS, changed: 'cannot-tell', lastPassed: null, machineThen: null, machineNow: null, lastPassedRun: null, rejudge: false,
+});
+const blockLines = (c) => c.out.filter((l) => l.startsWith('setup · ') && l.includes('fails 1 tests on this machine'));
+const stopAfter = (n) => (_c, k) => (k >= n ? 'stop' : null);
+
+test('AC5.3: a cycle over a failing repository admits no item and launches nothing', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.queue.push(edit());
+  const c = loopCli(w, { onSleep: stopAfter(2) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(planned(w), []);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(w.baseRuns.length, 0, 'main is not tested again: its head did not move and the hour has not passed');
+  assert.ok(c.state.slept.length >= 2, 'at least two cycles');
+});
+
+test('AC7.4: the loop runs the base once after a merge to main and once after an hour, and not between', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.baseQueue.push(failedOut('not ok 1 - x\n'), failedOut('not ok 1 - x\n'));
+  const runs = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      runs.push(w.baseRuns.length);
+      if (n === 1) trunkCommit(w); // a merge to main
+      if (n === 3) w.tick(61 * 60000); // an hour
+      return n >= 5 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // the count seen at each sleep: before the merge, after it (once, and still once on the next cycle), after the hour (once more, and still)
+  assert.deepStrictEqual(runs, [0, 1, 1, 2, 2], textOf(c.out));
+});
+
+test('AC8.2: once a base passes, the next cycle takes the item the repository was held back from', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.queue.push(edit());
+  let seenWait = null;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n === 1) { assert.deepStrictEqual(planned(w), []); seenWait = w.events().filter((e) => e.kind === 'waiting' && e.cause === 'base-failed').length; trunkCommit(w); } // base queue empty: the run passes
+      return n >= 3 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(seenWait, 1, 'one waiting event while it fails');
+  assert.strictEqual(baseState.failingOf(w.dir, W.SLUG), null);
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], textOf(c.out));
+  assert.ok(w.events().some((e) => e.kind === 'cleared' && e.cause === 'base-failed'), 'the wait ended with the cleared event');
+});
+
+test('AC8.2: a held item carrying baseRed is brought up to main by the next cycle after the base passes', async (t) => {
+  const w = loopWorld(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', '#7'], first.deps);
+  assert.ok(w.cp().baseRed, textOf(first.out));
+  assert.ok(baseState.failingOf(w.dir, W.SLUG), 'the repository state fails');
+  const trunk = trunkCommit(w, 't.txt', 'from main\n');
+  const c = loopCli(w, { onSleep: stopAfter(2) }); // base queue empty: the run on the new head passes
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(baseState.failingOf(w.dir, W.SLUG), null);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.baseRed, cp.base], [null, trunk], textOf(c.out));
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${cp.commit}^2`), trunk, 'main was merged into the item');
+});
+
+test('AC8.2: an item that waited on the failing base is not cooled down: the cycle after the base passes brings it up to main, in one process', async (t) => {
+  const w = loopWorld(t);
+  w.queue.push(edit('v1'));
+  w.testQueue.push(failedOut('not ok 1 - x\n'));
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  const first = W.cliDeps(w);
+  await engineCli.run(['once', '#7'], first.deps);
+  assert.ok(w.cp().baseRed, textOf(first.out));
+  trunkCommit(w, 't.txt', 'from main\n');
+  let head = null;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n === 1) { assert.ok(w.cp().baseRed, 'the first cycle only waited'); head = trunkCommit(w, 'u.txt', 'again\n'); } // main moves: the next cycle tests it (base queue empty: it passes)
+      return n >= 4 ? 'stop' : null;
+    },
+  });
+  w.baseQueue.push(failedOut('not ok 1 - x\n')); // the cycle that sees the first new head: still red
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(baseState.failingOf(w.dir, W.SLUG), null);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.baseRed, cp.base], [null, head], textOf(c.out));
+  assert.strictEqual(w.sh(w.bare, 'rev-parse', `${cp.commit}^2`), head, 'main was merged into the item');
+});
+
+test('an idle cycle over a failing repository reads no card; the cycle that tests main reads it once', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  const real = check.readCard;
+  let reads = 0;
+  check.readCard = (o) => { reads += 1; return real(o); };
+  t.after(() => { check.readCard = real; });
+  const c = loopCli(w, { onSleep: (_c, n) => { if (n === 2) trunkCommit(w); return n >= 3 ? 'stop' : null; } });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(reads, 1, textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 1);
+});
+
+test('a failing repository whose card does not read is said once and its retry skipped; a GithubError or NoCredentialError from the read is said once and the loop goes on', async (t) => {
+  // a card that is gone from main: the refusal is said once across cycles and no base run starts
+  const w = loopWorld(t);
+  failBase(w);
+  const stood = JSON.stringify(baseState.failingOf(w.dir, W.SLUG));
+  trunkCommit(w);
+  w.files.delete('.claude-tweaks/project-card.yml');
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const refusals = c.out.filter((l) => l.includes('there is no project card') && l.includes('the failing base is not tested again until it reads'));
+  assert.strictEqual(refusals.length, 1, textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.strictEqual(JSON.stringify(baseState.failingOf(w.dir, W.SLUG)), stood, 'the failing state is untouched: no try was made');
+  assert.ok(!c.out.some((l) => l.includes('could not be run on this machine')), textOf(c.out));
+
+  // a read that throws a GithubError or a NoCredentialError: said once, no run, the loop goes on to the next cycle
+  const real = check.readCard;
+  t.after(() => { check.readCard = real; });
+  for (const make of [() => new GithubError('read the card', 'HTTP 502'), () => Object.assign(new Error('the token was refused'), { name: 'NoCredentialError' })]) {
+    const v = loopWorld(t);
+    failBase(v);
+    trunkCommit(v);
+    check.readCard = (o) => { throw make(); };
+    const vc = loopCli(v, { onSleep: stopAfter(3) });
+    assert.strictEqual(await engineCli.run(['run'], vc.deps), 130, textOf(vc.out));
+    assert.strictEqual(vc.out.filter((l) => l.includes('the project card could not be read') && l.includes('the failing base is not tested again this cycle')).length, 1, textOf(vc.out));
+    assert.strictEqual(v.baseRuns.length, 0);
+    assert.ok(vc.state.slept.length >= 3, 'the loop went on past the fault');
+  }
+});
+
+test('AC4.1: the block is printed once when the state starts, not every cycle', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(c.state.slept.length >= 3);
+  assert.strictEqual(blockLines(c).length, 1, textOf(c.out));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting' && e.cause === 'base-failed').length, 1);
+});
+
+test('Review Focus 4: a repository taken off repositories.json loses its bases/ folder, and one on it keeps its own', async (t) => {
+  const w = loopWorld(t);
+  const gone = path.join(w.dir, 'bases', 'acme-gone');
+  const kept = path.join(baseState.baseDirOf(w.dir, W.SLUG));
+  fs.mkdirSync(gone, { recursive: true });
+  fs.mkdirSync(kept, { recursive: true });
+  const c = loopCli(w, { onSleep: stopAfter(1) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(!fs.existsSync(gone));
+  assert.ok(fs.existsSync(kept));
+});
+
+test('a failing repository the take gate refuses is still retried; no repository is retried while the engine is paused', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin'; // the fixed token's own login is an admin there: the loop takes nothing
+  failBase(w);
+  trunkCommit(w);
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  const c = loopCli(w, { onSleep: stopAfter(1) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 1, textOf(c.out));
+  assert.deepStrictEqual(planned(w), []);
+
+  const p = loopWorld(t);
+  failBase(p);
+  trunkCommit(p);
+  const pc = W.cliDeps(p);
+  assert.strictEqual(await engineCli.run(['pause'], pc.deps), 0, textOf(pc.out));
+  const pl = loopCli(p, { onSleep: stopAfter(2) });
+  assert.strictEqual(await engineCli.run(['run'], pl.deps), 130, textOf(pl.out));
+  assert.strictEqual(p.baseRuns.length, 0, 'nothing is retried while paused');
+});
+
+test('a signal during the base retry returns its code and releases the lock', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  trunkCommit(w);
+  let c = null;
+  w.baseQueue.push({ act: () => c.state.handler('SIGTERM'), hang: true });
+  c = loopCli(w);
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 143, textOf(c.out));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(c.state.slept.length, 0);
+  assert.ok(baseState.failingOf(w.dir, W.SLUG), 'the failing state stands');
 });

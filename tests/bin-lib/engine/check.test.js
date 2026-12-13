@@ -180,6 +180,75 @@ test('each open single issue lands in one count row', async (t) => {
   ]);
 });
 
+// ---- engine-takes-wider (#7026): a part of an order is counted with the singles unless the door says it waits ----
+
+const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const PARTS = [
+  issue(10, [...SHAPED, 'auto:build']),
+  issue(30, [...SHAPED, 'auto:build'], { parent: 40 }),
+  issue(31, [...SHAPED, 'auto:build'], { parent: 40, body: 'Blocked by #5\n' }),
+  issue(32, ['ready', 'size:medium', 'auto:build'], { parent: 40 }),
+  issue(33, [...SHAPED, 'auto:build'], { parent: 40, subIssues: 1 }),
+  issue(40, [...SHAPED, 'auto:build'], { subIssues: 4 }),
+];
+// the merged state of a blocking issue, as order.js reads it (a GraphQL answer the list fake does not know)
+function serveMerged(f, merged = []) {
+  const api = f.github.api;
+  f.github.for = () => f.github; // order.js reads another repository through for(slug); the world's own would bypass this fake
+  f.github.api = (args, call) => {
+    if (!args.some((a) => String(a).includes('closedByPullRequestsReferences'))) return api(args, call);
+    const number = Number(String(args.find((a) => String(a).startsWith('number='))).slice('number='.length));
+    const done = merged.includes(number);
+    return { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main' }, issue: { state: done ? 'CLOSED' : 'OPEN', stateReason: done ? 'COMPLETED' : null, closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } }), failure: null, status: null };
+  };
+}
+const partsFixture = (t, policy, merged = []) => {
+  const x = fixture(t, { policy, issues: PARTS, history: {}, bodyless: false });
+  serveMerged(x.f, merged);
+  return x;
+};
+const countOf = (lines) => ({ header: lines[0], granted: lines[1] });
+
+test('engine check counts a part that does not wait among the single issues under engine-takes-wider', (t) => {
+  const { w, f } = partsFixture(t, WIDER);
+  // #30 has no blocker, #31's blocking #5 is not merged (it waits), #32 is not small but is no wait, #33 and #40 are parents
+  assert.deepStrictEqual(countOf(direct(w, f).lines), { header: `${SLUG}: 3 open single issues and parts`, granted: row(2, 'small, ready and granted', '(each is checked in full when its turn comes)') });
+  const merged = partsFixture(t, WIDER, [5]);
+  assert.deepStrictEqual(countOf(direct(merged.w, merged.f).lines), { header: `${SLUG}: 4 open single issues and parts`, granted: row(3, 'small, ready and granted', '(each is checked in full when its turn comes)') });
+});
+
+test('engine check says "and parts" only when a part is counted: the line without parts is as it was', (t) => {
+  const { w, f } = partsFixture(t, WIDER);
+  assert.ok(direct(w, f).lines[0].includes('open single issues and parts'));
+  const none = fixture(t, { policy: WIDER, issues: [issue(10, [...SHAPED, 'auto:build'])], history: {}, bodyless: false });
+  serveMerged(none.f);
+  assert.strictEqual(direct(none.w, none.f).lines[0], `${SLUG}: 1 open single issues`);
+});
+
+test('engine check leaves out a part that waits, and every part with the setting line absent', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\n', 'engine-takes-wider: on\n', 'engine-takes-small: on\nengine-takes-wider: off\n']) {
+    const { w, f } = partsFixture(t, policy);
+    assert.deepStrictEqual(countOf(direct(w, f).lines), { header: `${SLUG}: 1 open single issues`, granted: row(1, 'small, ready and granted', '(each is checked in full when its turn comes)') }, String(policy));
+    assert.ok(!f.calls.some((a) => a.some((x) => String(x).includes('closedByPullRequestsReferences'))), 'the door read nothing');
+  }
+});
+
+test('engine check reads the policy file once for a backlog of parts, and the door reads none of its own', (t) => {
+  const { w, f } = partsFixture(t, WIDER, [5]);
+  let reads = 0;
+  const fileAtMain = f.github.fileAtMain;
+  f.github.fileAtMain = (slug, p) => { if (p === POLICY) reads += 1; return fileAtMain(slug, p); };
+  direct(w, f);
+  assert.strictEqual(reads, 1);
+});
+
+test('engine check leaves out a part the door cannot read and goes on with the others', (t) => {
+  const { w, f } = partsFixture(t, WIDER, [5]);
+  const issueOf = f.github.issue;
+  f.github.issue = (slug, n) => { if (n === 30) throw new claim.GithubError(`issue ${slug}#${n}`, 'HTTP 502'); return issueOf(slug, n); };
+  assert.strictEqual(direct(w, f).lines[0], `${SLUG}: 3 open single issues and parts`, '#30 is left out; #10, #31 (its blocking part merged) and #32 are counted');
+});
+
 test('AC13.2: engine check\'s rows count an engine-settings issue in no row and the singles count excludes it', async (t) => {
   const { w, f } = fixture(t, { issues: [...ISSUES, issue(30, [...SHAPED, 'auto:build', 'engine-settings'])] });
   const { lines } = direct(w, f);

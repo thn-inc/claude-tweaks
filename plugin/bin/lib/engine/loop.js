@@ -42,7 +42,10 @@ const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
-const { parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
+const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
+const door = require('./door');
+const { isPart } = require('./order');
+const baseState = require('./base-state');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
@@ -150,12 +153,12 @@ function entryOf(issue, states) {
 // is `unread` and in no list. Else: set-aside counted on -> `setAside`, granted or not; else a claimed one is dropped; else
 // `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
 // lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
-// pass's cache.
+// pass's cache. Behind `engine-takes-wider` a part of an order the door gives to the engine is asked and listed like a small single (engineParts).
 // -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
 // entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
 // numbers this engine holds a checkpoint for, labelled or not (in work, so the pass does not say it is not taking them); they stay in `unread`.
-function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null } = {}) {
+function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = () => null, doorWho = null } = {}) {
   const found = github.fileAtMain(repo, CARD_PATH);
   if (found === null) return { note: `${repo}: there is no project card at ${CARD_PATH} on the default branch; the engine takes nothing here` };
   let card;
@@ -171,13 +174,16 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
   const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
   const held = (i) => checkpointOf(`${repo}#${i.number}`);
-  const asked = single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))).sort((a, b) => a.number - b.number);
+  const unread = [];
+  const quiet = [];
+  // behind the setting line a part of an order (a parent, no sub-issues) is the door's to decide; one it gives to the engine is asked like a small single
+  const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isPart(i) && (!claimed(i) || held(i)));
+  const taken = engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet });
+  const asked = [...single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))), ...taken].sort((a, b) => a.number - b.number);
   const states = asked.length
     ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
   const items = [];
-  const unread = [];
-  const quiet = [];
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: more, unread };
   for (const i of asked) {
     const s = states.get(i.number);
@@ -193,7 +199,40 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
+  unread.sort((a, b) => a - b);
+  quiet.sort((a, b) => a - b);
   return { items, unread, quiet, facts };
+}
+
+// The parts of an order the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
+// once (the policy it parsed is handed to every part's door read), and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
+// A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
+// repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
+// A policy file that cannot be read is not "the line is absent": every part goes to `unread` likewise.
+// One pass reads each blocker's merged state once (`memo`) and the card and convention documents once (door.cachedFiles); the next
+// pass calls this again and reads them afresh.
+// `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
+function engineParts({ github: client, repo, parts, permissions, doorWho, held, unread, quiet }) {
+  if (parts.length === 0) return [];
+  const github = door.cachedFiles(client);
+  const notRead = (i) => { unread.push(i.number); if (held(i)) quiet.push(i.number); };
+  const read = door.readSetting(github, repo);
+  if (read.settingUnread) { parts.forEach(notRead); return []; }
+  if (!read.setting.wider) return [];
+  const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
+  const proc = who.process || loadProcess();
+  const memo = new Map();
+  const taken = [];
+  for (const i of parts) {
+    try {
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat, memo });
+      if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
+    } catch (err) {
+      if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;
+      notRead(i);
+    }
+  }
+  return taken;
 }
 
 // The line for a repository whose issues' grant states could not be read, up to ten numbers named.
@@ -219,7 +258,7 @@ function unreadLine(repo, numbers) {
 // so a repository added in between is not read before the gate has asked about it; absent, repositories.json is read here.
 // `credential(repo, err)`: asked for a NoCredentialError from the read; true means it wrote the repository's credential wait
 // (the token gate's refused), and the repository gets no note.
-function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false, settingsOf = () => false, checkpointOf = () => null, settingsNumbers = new Map() }) {
+function listCandidates({ github, dir, permissions = new Map(), skip = new Set(), repos = paths.readRepositories(dir), credential = () => false, settingsOf = () => false, checkpointOf = () => null, settingsNumbers = new Map(), doorWho = null }) {
   const all = [];
   const notes = new Map();
   const unread = new Map();
@@ -234,7 +273,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
     // by name, as run-item.js's failure tells it: a module loaded twice still matches
     const refused = (err) => err && err.name === 'NoCredentialError' && credential(repo, err);
     try {
-      r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf });
+      r = candidatesOf(github, repo, { permissions: permissions.get(repo), checkpointOf, doorWho });
     } catch (err) {
       if (refused(err)) continue;
       read = false;
@@ -278,7 +317,7 @@ function listCandidates({ github, dir, permissions = new Map(), skip = new Set()
 // The Engine settings issues of a repository are listed once, when its list is read: the numbers stay in `list.settingsNumbers`
 // for the settings upkeep, and readSettings reads the priority-first switch from them. A failed settings list leaves the
 // repository out of the map, and readSettings and the upkeep then list it themselves.
-function listPass({ github, dir, tokenGate, may = () => true }) {
+function listPass({ github, dir, tokenGate, may = () => true, doorWho = null }) {
   const permissions = new Map(); // one cache per pass: a login's permission in a repository is read once
   const settingsNumbers = new Map();
   const settingsReads = new Map(); // repo -> readSettings' result, for the upkeep: the comments are read and judged once a pass
@@ -303,7 +342,7 @@ function listPass({ github, dir, tokenGate, may = () => true }) {
   const held = new Map(checkpoint.readItems(dir).map((cp) => [cp.item, cp]));
   const checkpointOf = (item) => held.get(item) || null;
   let list;
-  try { list = listCandidates({ github, dir, permissions, skip, credential, settingsOf, checkpointOf, settingsNumbers, ...(listed ? { repos: listed } : {}) }); } catch (err) {
+  try { list = listCandidates({ github, dir, permissions, skip, credential, settingsOf, checkpointOf, settingsNumbers, doorWho, ...(listed ? { repos: listed } : {}) }); } catch (err) {
     // with the list in hand nothing reads it again: the throw is a wait write that failed, which ends `engine run`
     if (listed) throw err;
     list = { items: [], notes: new Map([['', `the engine's repositories.json could not be read (${collapse(err.message, 200)}); no new item is taken`]]), unread: new Map(), lines: new Map(), settingsNumbers: new Map() };
@@ -445,10 +484,12 @@ function makePicker({ items, cooldown, waited, strikes = new Map(), loginRetries
       // Its line was said once: a held item (picked or one the item folders hand the turn), or a picked or named item's wait,
       // stays quiet on later cycles, until it ends any other way.
       const login = result.login !== undefined;
-      if (login || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
+      // a wait on the repository's failing base (#7000) is no fault of the item: no cooldown and no strike, so the cycle after the base passes moves it on
+      const baseWait = result.end === 'waiting' && result.cause === 'base-failed';
+      if (login || baseWait || result.end === 'held' || (result.end === 'waiting' && (picked.has(key) || item.named))) waited.add(key);
       else waited.delete(key);
       if (!login) { loginRetries.delete(key); cooldown.delete(key); } // any other end, named or not: no count and no login cooldown left (a refusal or fault re-cools below)
-      const retried = (retryCredential && result.cause === 'credential') || login;
+      const retried = (retryCredential && result.cause === 'credential') || login || baseWait;
       if (picked.has(key)) {
         if (!retried && (result.end === 'refused' || result.end === 'faulted')) cool(key);
         else strikes.delete(key); // admitted: a later refusal starts at thirty minutes again
@@ -596,6 +637,8 @@ async function runLoop(args, deps, engine) {
     const account = events.accountName(deps.env).name;
     const gate = makeRepoGate({ dir, out, now: deps.now, account, tokenKind });
     const tokenGate = makeTokenGate({ dir, out, now: deps.now, account, host: HUB, tokenKind });
+    // the door's reads of a part of an order name this machine as the claim does (engine.js's turn); asked only once a part is decided
+    const doorWho = () => ({ host: deps.machine || os.hostname(), machine: lock.machineId(dir), now: deps.now, process: loadProcess() });
     // The one-time old merge check (old-check.js), asked after each unpaused turn until it settles: at once when it ran,
     // found its file written, or found a period that ended with nothing merged; after its third failure (a throw, or a
     // worker that did not end), so a broken check is not met again every cycle. A wait for the period, an item in flight
@@ -606,6 +649,52 @@ async function runLoop(args, deps, engine) {
     let allowanceSaid = false; // the old check's wait for the allowance is said once per wait, as the loop's other waits are
     let accountSaid = null; // the text of the account wait last said: said again only when it changes
     const sayScrub = pathScrubber(dir, { engineFolder: false }); // the account wait's line has no event, but its home still reads ~
+    // A failing base (#7000): the loop's own once-per-key line printer for the retries (the process-wide one would outlive a test's engine)
+    const baseSaid = new Set();
+    const baseSayLine = (line) => out(sayScrub(line)); // a block's lines keep their indent: no collapse
+    const baseSayOnce = (key, text) => { if (baseSaid.has(key)) return; baseSaid.add(key); out(collapse(sayScrub(text), 300)); };
+    let baseProc = null;
+    // One cycle of the failing repositories: the waits brought in line with bases.json (the block printed for each new one), then
+    // each failing repository on the list not in `skip` tests main again when it is due, whatever the take gate says (a base run is
+    // not a visit) -> the signal's name that stopped a retry | null.
+    const retryBases = async (list, skip) => {
+      if (list.repos) baseState.sweepCopies(dir, list.repos);
+      const printBlock = (repo) => {
+        const failing = baseState.failingOf(dir, repo, { say: baseSayLine });
+        if (failing) for (const l of baseState.failingBlock(repo, failing, baseState.itemsHeld(dir, repo))) out(sayScrub(l));
+      };
+      for (const repo of baseState.syncWaits({ dir, now: deps.now(), account, say: baseSayLine })) printBlock(repo);
+      for (const repo of list.repos || []) {
+        if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
+        let card;
+        let own;
+        let due;
+        const ctxOf = (signal) => ({
+          dir, github: own, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal, now: deps.now, scrub: eventScrub, account,
+          runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
+        });
+        try {
+          own = deps.createGithub({ host: HUB, slug: repo, dir }); // the router has no working copy: the base run needs the repository's own client
+          due = baseState.baseRunDue(ctxOf(undefined), { repo, say: baseSayLine }); // main's head is read here, once; an idle cycle reads no card
+          if (!due.due) continue;
+          const r = check.readCard({ github: own, slug: repo });
+          if (r.refusal) { baseSayOnce(`${dir}:${repo}:base-card:${r.refusal}`, `${r.refusal}; the failing base is not tested again until it reads`); continue; }
+          card = r.card;
+        } catch (err) {
+          if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+          baseSayOnce(`${dir}:${repo}:base-card-read:${err.message}`, `${repo}: the project card could not be read (${collapse(err.message, 200)}); the failing base is not tested again this cycle`);
+          continue;
+        }
+        const controller = new AbortController();
+        let by = null;
+        const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+        try {
+          await baseState.retryFailing(ctxOf(controller.signal), { repo, card, due, say: baseSayLine }); // it prints the new block itself when the verdict changed
+        } finally { off(); }
+        if (by) return by;
+      }
+      return null;
+    };
     let loginSaid = null; // the text of the login wait last said: said again only when it changes
     const sayLogin = (may) => {
       const wait = loginWaitOf(dir, may);
@@ -701,7 +790,7 @@ async function runLoop(args, deps, engine) {
       const gateMay = gate.cycle(github);
       // the repositories with no usable token this pass, or whose token GitHub refused: not read, not picked, no held item
       // resumed there (listPass)
-      const { skip, list } = listPass({ github, dir, tokenGate, may: gateMay });
+      const { skip, list } = listPass({ github, dir, tokenGate, may: gateMay, doorWho });
       const mayTake = (repo) => !skip.has(repo) && gateMay(repo);
       for (const repo of [...noted.keys()]) if (!list.notes.has(repo)) noted.delete(repo);
       for (const [repo, note] of list.notes) if (noted.get(repo) !== note) { noted.set(repo, note); out(note); }
@@ -720,6 +809,10 @@ async function runLoop(args, deps, engine) {
         } else if (v.facts) cappedSaid.delete(repo);
       }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
+      {
+        const by = await retryBases(list, skip);
+        if (by) return engine.SIGNAL_CODES[by] || 130;
+      }
       // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
       for (const repo of list.repos || []) {
         // a note means the repository's card or backlog does not let the engine act there this pass (the rule sweepLoopWaits applies too): no upkeep
@@ -756,7 +849,9 @@ async function runLoop(args, deps, engine) {
       });
       if (measured.worked && !measureFaulted) measuredSaid.clear(); // a clean pass: the next fault is news again
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
+      // a failing repository (#7000) admits nothing: the picker leaves it out, while the turn's `loop.may` stays mayTake so a held item there still gets its turn
+      const mayAdmit = (repo) => mayTake(repo) && !baseState.failingOf(dir, repo, { say: baseSayLine });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayAdmit, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,
