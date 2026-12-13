@@ -289,9 +289,18 @@ function releaseClaimedThisRun(deps, repoSlug, runId, issues) {
   const releaseFailed = [];
   for (const issue of issues) {
     const fresh = claimStore.readClaimBlob(deps, repoSlug, issue);
-    if (fresh.failure || fresh.absent) {
-      releaseFailed.push({ issue, error: fresh.failure || 'absent' });
+    if (fresh.failure) {
+      releaseFailed.push({ issue, error: fresh.failure });
       continue; // nothing we can safely overwrite
+    }
+    // #4265: tombstone only a blob live under THIS run's runId. An unverified
+    // write may have lost the race, so the blob can be a competing run's live
+    // claim — leave it untouched (and keep its label) and name it instead.
+    const state = classifyClaimBlob(fresh.absent ? null : fresh.content, deps.now()).state;
+    const identity = state === 'live' ? parseJsonOrNull(fresh.content) : null;
+    if (!(identity && identity.runId === runId)) {
+      releaseFailed.push({ issue, error: `not this run's live claim (${state})` });
+      continue;
     }
     const payload = releasePayload({
       issueNumber: issue, runId, reason: ABORT_REASON, now: deps.now(),
