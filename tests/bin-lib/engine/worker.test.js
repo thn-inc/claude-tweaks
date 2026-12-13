@@ -1861,6 +1861,9 @@ test('a test command is refused as a launch is, with nothing started and nothing
   // The profile refuses it, and that comes before the output directory is made.
   await refuse('a read path that re-opens a closed directory', /re-open a closed directory|cannot be resolved/, {}, { readPaths: ['/Volumes'] });
   await refuse('a silence of zero', RangeError, {}, { silence: 0 });
+  const onlyCopy = testRig();
+  await assertRefused(onlyCopy, /PATH names no directory outside the working copy/, 'a PATH naming the working copy alone',
+    (_o, deps) => runTestCommand({ ...onlyCopy.base(), env: { ...onlyCopy.opts.env, PATH: onlyCopy.workingCopy } }, deps));
   const inside = testRig();
   await assertRefused(inside, /must lie outside/, 'outDir in the working copy',
     (_o, deps) => runTestCommand({ ...inside.base(), outDir: path.join(inside.workingCopy, 'out') }, deps));

@@ -445,6 +445,8 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     runTestCommand: tracked, runInstallCommand: (opts) => deps.runInstallCommand({ ...opts, env: deps.env }), openPackages: deps.openPackages,
   });
   state.output = result.output;
+  // On disk before any rerun, so a job cancelled during the reruns still leaves the test output.
+  state.logOutput();
 
   if (result.setupFault) {
     const detail = flat(result.detail || result.reason || 'no detail');
@@ -452,7 +454,8 @@ async function cloneAndRun({ lastGreen, command }, deps, state, say) {
     else say(`engine sandbox: the tests could not be run: ${detail}`);
     return 2;
   }
-  if (result.outcome === 'interrupted') {
+  // A signal (engine-restart, pause) stops the run; the silence limit is a ceiling, so a quiet test is a failed run.
+  if (result.outcome === 'interrupted' && result.reason !== 'silence') {
     say(`engine sandbox: the run was interrupted: ${result.reason || 'unknown'}`);
     return 1;
   }
@@ -489,9 +492,16 @@ async function runSandboxCheck({ lastGreen = null, command = null, log = null } 
     printed.push(text);
     deps.stdout(`${text}\n`);
   };
+  const hasLog = log !== null && log !== undefined;
+  const outputText = () => (state.output ? `${state.output}\n` : '');
   const state = {
     root: null, output: '', scrub: (text) => scrub(text),
     rescrub: (clone) => { scrub = edgeScrubber({ clone, checkout: deps.source, home }); },
+    // A failure here is not reported: the closing write below rewrites the whole log, and its failure is the one that counts.
+    logOutput: () => {
+      if (!hasLog) return;
+      try { deps.writeFile(log, outputText()); } catch { /* the closing write decides */ }
+    },
   };
   let code;
   if (deps.platform !== 'darwin') {
@@ -514,9 +524,9 @@ async function runSandboxCheck({ lastGreen = null, command = null, log = null } 
       }
     }
   }
-  if (log !== null && log !== undefined) {
+  if (hasLog) {
     try {
-      deps.writeFile(log, `${state.output ? `${state.output}\n` : ''}${printed.map((l) => `${l}\n`).join('')}`);
+      deps.writeFile(log, `${outputText()}${printed.map((l) => `${l}\n`).join('')}`);
     } catch (err) {
       say(`engine sandbox: the log file could not be written: ${err.code || flat(describe(err))}`);
       if (code === 0) code = 2;

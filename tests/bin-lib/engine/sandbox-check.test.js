@@ -270,10 +270,25 @@ test('AC11.3: failed with no failing line exits 1', async () => {
   assert.deepEqual(lines().slice(0, 2), [FAILED, NO_EARLIER]);
 });
 
-test('AC11.4: interrupted exits 1 with the interrupted line', async () => {
-  const { deps, lines } = world({ runTestCommand: runner({ result: { outcome: 'interrupted', reason: 'silence', code: null } }) });
+test('AC11.4: interrupted by a signal exits 1 with the interrupted line', async () => {
+  for (const reason of ['engine-restart', 'pause']) {
+    const { deps, lines } = world({ runTestCommand: runner({ result: { outcome: 'interrupted', reason, code: null } }) });
+    assert.equal(await check(deps), 1);
+    assert.deepEqual(lines(), [`engine sandbox: the run was interrupted: ${reason}`]);
+  }
+});
+
+test('AC11.4: a test stopped by the silence limit (a ceiling) is a failed run: header, release line, lists, hint', async () => {
+  const quiet = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+  const { deps, lines } = world({
+    runTestCommand: runner({ result: { outcome: 'interrupted', reason: 'silence', code: null, output: specOut([quiet]) } }),
+    runPlainTestCommand: recorder(() => ({ outcome: 'failed', reason: null, code: 1, output: specOut([quiet]), cut: false })),
+  });
   assert.equal(await check(deps), 1);
-  assert.deepEqual(lines(), ['engine sandbox: the run was interrupted: silence']);
+  assert.deepEqual(lines(), [FAILED, NO_EARLIER, FAIL_OUTSIDE(1), listed(quiet.file, quiet.name, quiet.line), ...HINT_REFUSED]);
+  const bare = world({ runTestCommand: runner({ result: { outcome: 'interrupted', reason: 'silence', code: null, output: '' } }) });
+  assert.equal(await check(bare.deps), 1);
+  assert.deepEqual(bare.lines().slice(0, 3), [FAILED, NO_EARLIER, UNNAMED]);
 });
 
 test('AC18.1: platform linux or win32 exits 2 with the macOS-only line and starts nothing', async () => {
@@ -416,7 +431,10 @@ test('--command replaces the card baseline', async () => {
 test('--log writes the test output, then every printed line; an unwritable log turns a pass into exit 2', async () => {
   const { deps, calls, lines } = world({ runTestCommand: runner({ result: { output: 'ok 1 - x\n# fail 0' } }) });
   assert.equal(await check(deps, { log: 'out.log' }), 0);
-  assert.deepEqual(calls.logs, [{ file: 'out.log', text: `ok 1 - x\n# fail 0\n${PASSED}\n${NO_EARLIER}\n` }]);
+  assert.deepEqual(calls.logs, [
+    { file: 'out.log', text: 'ok 1 - x\n# fail 0\n' },
+    { file: 'out.log', text: `ok 1 - x\n# fail 0\n${PASSED}\n${NO_EARLIER}\n` },
+  ]);
   assert.deepEqual(lines(), [PASSED, NO_EARLIER]);
 
   const unwritable = () => { throw Object.assign(new Error('no dir'), { code: 'ENOENT' }); };
@@ -863,4 +881,20 @@ test('a node --test rerun that fails naming no test lists its tests as failing o
   const { deps, lines } = world({ runTestCommand: failedWith(specOut([t])), runPlainTestCommand: rerun });
   assert.equal(await check(deps), 1);
   assert.deepEqual(lines().slice(2, 4), [FAIL_OUTSIDE(1), listed(t.file, t.name, t.line)]);
+});
+
+test('--log holds the test output before the reruns start, so a job cancelled during them still has it', async () => {
+  const t = { file: 'tests/a.test.js', name: 'x', line: 'boom' };
+  const out = specOut([t]);
+  const logFile = path.join(scratchDir('sbx-log-'), 'out.log');
+  let seen = null;
+  const rerun = recorder(() => {
+    seen = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : null;
+    return { outcome: 'failed', reason: null, code: 1, output: out, cut: false };
+  });
+  const { deps, lines } = world({ runTestCommand: failedWith(out), runPlainTestCommand: rerun, writeFile: (file, text) => fs.writeFileSync(file, text) });
+  assert.equal(await check(deps, { log: logFile }), 1);
+  assert.equal(rerun.calls.length, 1);
+  assert.equal(seen, `${out}\n`);
+  assert.equal(fs.readFileSync(logFile, 'utf8'), `${out}\n${lines().map((l) => `${l}\n`).join('')}`);
 });
