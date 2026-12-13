@@ -53,6 +53,28 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.197.0](https://github.com/thn-inc/claude-tweaks/compare/v6.196.0...v6.197.0) (2026-12-13)
+
+
+### Features
+
+* Engine check command ([#7003](https://github.com/thn-inc/claude-tweaks/issues/7003)) ([bda7a7c](https://github.com/thn-inc/claude-tweaks/commit/bda7a7ca5bfe7f217d68067bd5eddd750cb1b3c4))
+* Failing base detection and no visit ([#7000](https://github.com/thn-inc/claude-tweaks/issues/7000)) ([d45228b](https://github.com/thn-inc/claude-tweaks/commit/d45228bf3360f532a9fd0ccb5f6a7b857f3921f9))
+* Limits table and the builder's Needs line ([#7016](https://github.com/thn-inc/claude-tweaks/issues/7016)) ([ff49aa7](https://github.com/thn-inc/claude-tweaks/commit/ff49aa7d06937916c68231aca46247bd0674bede))
+* One stamp for each route ([#7009](https://github.com/thn-inc/claude-tweaks/issues/7009)) ([26bac46](https://github.com/thn-inc/claude-tweaks/commit/26bac460f194cc488fab01cce983d41afbbce326))
+* Parts of an order ([#7026](https://github.com/thn-inc/claude-tweaks/issues/7026)) ([d0e4812](https://github.com/thn-inc/claude-tweaks/commit/d0e48126172c98defbf6ee8444640cd204a8eca2))
+* session lane baseline for a medium item ([#7006](https://github.com/thn-inc/claude-tweaks/issues/7006)) ([756263d](https://github.com/thn-inc/claude-tweaks/commit/756263d45e432bd2e5c151860528f66a9ab1aaa6))
+* twelve medium items for the replay set ([#7007](https://github.com/thn-inc/claude-tweaks/issues/7007)) ([f5923a8](https://github.com/thn-inc/claude-tweaks/commit/f5923a8140e1d3b028d8468cda6f42faf364fae9))
+
+
+### Bug Fixes
+
+* Engine stops on every start after a red base that named no failing test ([#7101](https://github.com/thn-inc/claude-tweaks/issues/7101)) ([0144c55](https://github.com/thn-inc/claude-tweaks/commit/0144c55dddf0d25542ce7ba3165830636866fef7))
+* Sandbox check tests on Windows paths ([#7087](https://github.com/thn-inc/claude-tweaks/issues/7087)) ([c7e1e27](https://github.com/thn-inc/claude-tweaks/commit/c7e1e272cf5029564fb2469ef7af03bf11a49306))
+
+### Highlights
+* When main fails its tests on the engine's machine, the engine now tells whether main or the machine changed (or says it cannot tell yet), stops all work in that repository without asking anything, retests main after every merge and every hour, and carries on by itself once a base passes.
+
 ## [6.196.0](https://github.com/thn-inc/claude-tweaks/compare/v6.195.0...v6.196.0) (2026-12-12)
 
 

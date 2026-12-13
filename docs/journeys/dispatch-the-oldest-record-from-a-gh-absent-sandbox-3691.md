@@ -35,7 +35,7 @@ files:
 - **URL:** `plugin/bin/queue-pull.js --rank` (`rankNext`, `plugin/bin/lib/dispatch/queue-pull.js`); `plugin/bin/lib/issues/grouping.js` (`bundleFastLaneSingletons`)
 - **Action:** `queue-pull.js --rank` (`rankNext`) sorts groups by priority band, then by `new Date(rep.createdAt)`. It picks the older record even when `list_issues` returned the newer one first. Fast-lane bundling also chunks oldest-first.
 - **Should feel:** Predictable. The maintainer finds the longest-waiting record built, the same as on a `gh` firing.
-- **Should understand:** Without the alias every same-band comparison is `NaN`, which the sort treats as a tie, so the pick silently follows array order. `list_issues` returns newest-first, so that order is the opposite of what the ranking intends.
+- **Should understand:** Without the alias every same-band comparison is `NaN`, which the sort treats as a tie, so the pick silently follows array order. `list_issues` returns newest-first, so that order is the opposite of what the ranking intends. Once `engine-takes-small` is on and the project card says `engine: on`, this firing cannot ask the engine's door (its reads are GitHub reads), so every ready, granted singleton record waits as `unread`, `--rank` skips it, and the pull prints `Warning: the door could not read {n} items this pull; they wait and neither lane takes them` (#7013). The firing then picks the oldest record among the rest, which can differ from a `gh`-present firing's pick; a cloud routine drains none of those records by the maintainer's decision.
 - **Red flags:** A firing that builds the newest of several same-priority records. A `dispatch-next-pick.json` whose representative has no `createdAt`.
 
 ### 4. The next firing sees changed records as changed
@@ -48,4 +48,5 @@ files:
 ## Origin
 - Created during `/claude-tweaks:build` of record #3691 (2026-10-20). The queue pull now aliases the MCP transport's snake_case issue timestamps unconditionally, so `next`-ranking's oldest-first tie-break and the queue-order cache work on a `gh`-absent firing.
 - Updated during #5230 (the dispatch queue-pull cutover): steps 1-4 follow `bin/queue-pull.js`. The agent writes the inputs and runs `--transport files`, the CLI aliases the timestamps and runs the cache check, and `--rank` (`rankNext`) ranks. The agent no longer runs the embedded scripts or re-defines `alias_mcp_timestamps`.
+- Updated during the build of #7013 (run `2026-12-12T194222-spec-7013`): step 3 says that under `engine-takes-small: on` this firing leaves every ready, granted singleton unread and picks among the rest.
 - Related specs: #3137 (`list_issues` label truncation), #3392 (neighbour-in-flight on the MCP transport), #1571 (queue-order cache)

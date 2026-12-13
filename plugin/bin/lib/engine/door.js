@@ -363,7 +363,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   // a screen path is refused before any convention document is read (a missing document is then no setup fault of this item)
   const onScreen = keyFiles.some((f) => matchesAny(f, card.screens));
   if (!onScreen) total = 0;
-  for (const c of onScreen ? [] : conventionsFor(keyFiles, card.conventions)) {
+  for (const c of onScreen ? [] : conventionsFor(keyFiles, card.conventions || [])) {
     const got = readMain(github, slug, c.read);
     if (got.bad) throw new DoorSetupError(`the convention document ${got.bad}`);
     const doc = got.file;
@@ -371,7 +371,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     conventions.push({ read: c.read, text: doc.text });
     total += doc.text.length;
   }
-  facts.card = { screens: [...card.screens], conventions: card.conventions.map((c) => ({ paths: c.paths, read: c.read })) };
+  facts.card = { screens: [...card.screens], conventions: (card.conventions || []).map((c) => ({ paths: c.paths, read: c.read })) };
   facts.keyFiles = keyFiles;
   facts.conventionChars = total;
   out.card = card;
