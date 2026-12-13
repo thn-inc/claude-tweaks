@@ -49,7 +49,7 @@ function fake({ issues = {}, parts = {}, prs = {}, base = 'main', fail = null, h
   return { calls, for: (repo) => { if (!clients.has(repo)) clients.set(repo, clientFor(repo)); return clients.get(repo); }, api: clientFor(home).api };
 }
 const REF = { repo: 'acme/widgets', number: 5 };
-const pr = (number, merged, baseRefName = 'main') => ({ number, merged, baseRefName });
+const pr = (number, merged, baseRefName = 'main', repo = 'acme/widgets') => ({ number, merged, baseRefName, repository: { nameWithOwner: repo } });
 
 test('AC1.1: a blocking issue still open with a merged closing pull request into main is merged', () => {
   const g = fake({ issues: { 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true)]] } } });
@@ -271,4 +271,18 @@ test('with a memo a blocker is read once however many items wait on it, its repo
 
 test('isPart: a parent and no sub-issues of its own', () => {
   assert.deepEqual([{ parent: 3, subIssues: 0 }, { parent: null, subIssues: 0 }, { parent: 3, subIssues: 2 }, { parent: null, subIssues: 2 }].map(order.isPart), [true, false, false, false]);
+});
+
+test('#7027: mergedClosing names the merged closing pull request and its repository, null for a hand close, and mergedState still answers a string', () => {
+  const at = (issues) => order.mergedClosing({ github: fake({ issues }), ref: REF });
+  const W = 'acme/widgets';
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[pr(8, false), pr(9, true)]] } }), { state: 'merged', pr: 9, prRepo: W });
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[pr(8, false)], [pr(12, true)]] } }), { state: 'merged', pr: 12, prRepo: W }, 'a later page');
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[pr(14, true, 'main', 'acme/other')]] } }), { state: 'merged', pr: 14, prRepo: 'acme/other' }, 'a closing pull request in another repository');
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'CLOSED', stateReason: 'COMPLETED', pages: [[]] } }), { state: 'merged', pr: null, prRepo: null });
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'CLOSED', stateReason: 'NOT_PLANNED', pages: [[]] } }), { state: 'not-merged', pr: null, prRepo: null });
+  assert.deepEqual(at({ 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true, 'other')]] } }), { state: 'not-merged', pr: null, prRepo: null });
+  assert.deepEqual(order.mergedClosing({ github: fake({ fail: 'throw' }), ref: REF }), { state: 'unreadable', pr: null, prRepo: null });
+  assert.deepEqual(order.mergedClosing({ github: fake({ prs: { 'acme/widgets#5': { merged: true, base: { ref: 'main', repo: { default_branch: 'main' } } } } }), ref: REF }), { state: 'merged', pr: 5, prRepo: W });
+  assert.strictEqual(order.mergedState({ github: fake({ issues: { 'acme/widgets#5': { state: 'OPEN', pages: [[pr(9, true)]] } } }), ref: REF }), 'merged');
 });

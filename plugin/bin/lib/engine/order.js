@@ -4,6 +4,8 @@
 //    issue is merged when a pull request that closes it was merged into the repository's default branch (the issue may still be
 //    open: GitHub closes it later), or when it was closed by hand as completed, whatever references it. A close as not
 //    planned is not merged, and when the issue is not closed as completed a merged pull request into another branch is not merged. Any failure to read it is 'unreadable', never 'merged'.
+//  - mergedClosing({ github, ref }) -> { state, pr, prRepo }: the same read; `pr` is the merged closing pull request's number and `prRepo` its own
+//    repository (nameWithOwner; it may differ from the part's), both null for a hand close as completed and for any state but merged.
 //  - blockingEntries(issue, slug) -> every blocking line and link as parsed, before any state is read: the one parser behind
 //    blockingRefs and door.js's blockers. blockingRefs(issue, slug) -> every reference that blocks an item: body lines,
 //    cross-repository lines, symbolic lines (`symbolic: true`: a part not filed yet), native links. waitsOn({ github, slug, issue, memo })
@@ -37,7 +39,7 @@ const UNREADABLE = ' (state unreadable)';
 const OWNER_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_PAGES = 50; // a cursor that never ends is an unreadable answer, not a loop
 
-const MERGED_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$cursor:String){ repository(owner:$owner,name:$name){ defaultBranchRef{ name } issue(number:$number){ state stateReason closedByPullRequestsReferences(first:100, after:$cursor, includeClosedPrs:true){ pageInfo{ hasNextPage endCursor } nodes{ number merged baseRefName } } } } }';
+const MERGED_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$cursor:String){ repository(owner:$owner,name:$name){ defaultBranchRef{ name } issue(number:$number){ state stateReason closedByPullRequestsReferences(first:100, after:$cursor, includeClosedPrs:true){ pageInfo{ hasNextPage endCursor } nodes{ number merged baseRefName repository{ nameWithOwner } } } } } }';
 const PARTS_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$cursor:String){ repository(owner:$owner,name:$name){ issue(number:$number){ subIssues(first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ number state repository{ nameWithOwner } } } } } }';
 
 const isGithubFault = (err) => err && (err.name === 'GithubError' || err.name === 'NoCredentialError');
@@ -67,15 +69,20 @@ const argsOf = (query, owner, name, number, cursor) => [
 
 // `memo`: one read per blocker per pass (keyed repo#number, the repository lowercased); a new pass hands a new Map.
 function mergedState({ github, ref, memo }) {
-  if (!(memo instanceof Map) || !ref || typeof ref.repo !== 'string') return readMergedState(github, ref);
+  if (!(memo instanceof Map) || !ref || typeof ref.repo !== 'string') return readMerged(github, ref).state;
   const key = `${ref.repo.toLowerCase()}#${ref.number}`;
-  if (!memo.has(key)) memo.set(key, readMergedState(github, ref));
+  if (!memo.has(key)) memo.set(key, readMerged(github, ref).state);
   return memo.get(key);
 }
 
-function readMergedState(github, ref) {
+// The same read, naming the merged closing pull request: { state, pr, prRepo } (pr and prRepo null for a hand close and for any state but merged).
+const mergedClosing = ({ github, ref }) => readMerged(github, ref);
+
+const verdict = (state, pr = null, prRepo = null) => ({ state, pr, prRepo });
+
+function readMerged(github, ref) {
   const { GRAPHQL_INT_MAX } = lib();
-  if (!ref || typeof ref.repo !== 'string' || !OWNER_NAME.test(ref.repo) || /(^|\/)\.\.?(\/|$)/.test(ref.repo) || !Number.isInteger(ref.number) || ref.number < 1 || ref.number > GRAPHQL_INT_MAX) return 'unreadable';
+  if (!ref || typeof ref.repo !== 'string' || !OWNER_NAME.test(ref.repo) || /(^|\/)\.\.?(\/|$)/.test(ref.repo) || !Number.isInteger(ref.number) || ref.number < 1 || ref.number > GRAPHQL_INT_MAX) return verdict('unreadable');
   const [owner, name] = ref.repo.split('/');
   let cursor = null;
   for (let page = 0; page < MAX_PAGES; page++) {
@@ -85,29 +92,30 @@ function readMergedState(github, ref) {
       client = typeof github.for === 'function' ? github.for(ref.repo) : github;
       r = client.api(argsOf(MERGED_QUERY, owner, name, ref.number, cursor), 'read whether a blocking part is merged');
     } catch (err) {
-      if (isGithubFault(err)) return 'unreadable';
+      if (isGithubFault(err)) return verdict('unreadable');
       throw err;
     }
     if (r && (r.failure || r.status) && page === 0 && notFoundAtIssue(r)) return pullMergedState(client, ref); // a number that is no issue may be a pull request
-    if (!r || r.failure || r.status) return 'unreadable';
+    if (!r || r.failure || r.status) return verdict('unreadable');
     let repository;
-    try { repository = JSON.parse(r.stdout).data.repository; } catch { return 'unreadable'; }
+    try { repository = JSON.parse(r.stdout).data.repository; } catch { return verdict('unreadable'); }
     const issue = repository && repository.issue;
     const base = repository && repository.defaultBranchRef && repository.defaultBranchRef.name;
-    if (!issue || typeof base !== 'string' || base === '') return 'unreadable';
+    if (!issue || typeof base !== 'string' || base === '') return verdict('unreadable');
     const closing = issue.closedByPullRequestsReferences;
-    if (!closing || !Array.isArray(closing.nodes)) return 'unreadable';
-    if (closing.nodes.some((n) => n && n.merged === true && n.baseRefName === base)) return 'merged';
+    if (!closing || !Array.isArray(closing.nodes)) return verdict('unreadable');
+    const hit = closing.nodes.find((n) => n && n.merged === true && n.baseRefName === base);
+    if (hit) return verdict('merged', Number.isInteger(hit.number) ? hit.number : null, hit.repository && typeof hit.repository.nameWithOwner === 'string' ? hit.repository.nameWithOwner : null);
     const info = closing.pageInfo;
     if (info && info.hasNextPage === true) {
-      if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) return 'unreadable';
+      if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) return verdict('unreadable');
       cursor = info.endCursor;
       continue;
     }
     // closed as completed is merged whatever pull requests reference it: a reference may be an abandoned pull request
-    return issue.state === 'CLOSED' && issue.stateReason === 'COMPLETED' ? 'merged' : 'not-merged';
+    return issue.state === 'CLOSED' && issue.stateReason === 'COMPLETED' ? verdict('merged') : verdict('not-merged');
   }
-  return 'unreadable';
+  return verdict('unreadable');
 }
 
 // A number that is no issue, read as a pull request (door.js's localState falls back the same way): merged into the default
@@ -115,16 +123,16 @@ function readMergedState(github, ref) {
 function pullMergedState(client, ref) {
   let r;
   try { r = client.api([`repos/${ref.repo}/pulls/${ref.number}`], 'read a pull request'); } catch (err) {
-    if (isGithubFault(err)) return 'unreadable';
+    if (isGithubFault(err)) return verdict('unreadable');
     throw err;
   }
-  if (!r || r.failure || r.status) return 'unreadable';
+  if (!r || r.failure || r.status) return verdict('unreadable');
   let pr;
-  try { pr = JSON.parse(r.stdout); } catch { return 'unreadable'; }
+  try { pr = JSON.parse(r.stdout); } catch { return verdict('unreadable'); }
   const base = pr && pr.base;
   const main = base && base.repo && base.repo.default_branch;
-  if (!pr || typeof pr.merged !== 'boolean' || !base || typeof base.ref !== 'string' || typeof main !== 'string' || main === '') return 'unreadable';
-  return pr.merged && base.ref === main ? 'merged' : 'not-merged';
+  if (!pr || typeof pr.merged !== 'boolean' || !base || typeof base.ref !== 'string' || typeof main !== 'string' || main === '') return verdict('unreadable');
+  return pr.merged && base.ref === main ? verdict('merged', ref.number, ref.repo) : verdict('not-merged');
 }
 
 // Every blocking line and link of an item as parsed, in reading order, before any state is read: { kind: 'body', number } |
@@ -221,4 +229,4 @@ function listParts({ github, slug, number }) {
   throw new GithubError(what, 'GitHub paged past the limit');
 }
 
-module.exports = { mergedState, blockingEntries, blockingRefs, waitsOn, listParts, isPart, NATIVE_UNREADABLE, UNREADABLE };
+module.exports = { mergedState, mergedClosing, blockingEntries, blockingRefs, waitsOn, listParts, isPart, NATIVE_UNREADABLE, UNREADABLE };
