@@ -24,6 +24,7 @@ const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
 const { pendingAccepts, ageText, leftForYouOf, keptEditsByItem } = require('./accept');
+const { forTerminal } = require('./holds');
 const pulls = require('./pulls');
 const { engineLabelState } = require('./admin-labels');
 
@@ -171,16 +172,12 @@ function doorCountLines(items, words = door.REASON_WORDS) {
   return lines;
 }
 
-// The words as the engine cleaned them for a GitHub comment, for a terminal: exactly the escapes the engine applies undone, nothing
-// else (holds.modelWordsKeepingRefs: `<` to `&lt;`; the driver's neutralize: a zero-width space after every @, `<!--` to `<\!--`).
-// Nothing escapes `&` or `>`, so a literal `&amp;` in the words prints as it is.
-const forTerminal = (words) => String(words).replace(/@\u200B/g, '@').replace(/&lt;/g, '<').replace(/<\\!--/g, '<!--');
 const KEPT_FILE = 'edits-left.jsonl';
 
 // The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
 // issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest line of
 // edits-left.jsonl for the item (kept when its folder was removed; the file is read once per run, at the first issue that needs it), else
-// the newest engine comment that holds Left-for-you lines, else none kept; each printed for a terminal (forTerminal). A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
+// the newest engine comment that holds Left-for-you lines, else none kept; each printed for a terminal (holds.forTerminal). A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
 function yoursRows({ github, dir, repos, now, checkpoints }) {
   const ms = files.msOf(now);
   let keptFile = null; // edits-left.jsonl as read once for every repository: { byItem } or the read's { err }, thrown again at each use
