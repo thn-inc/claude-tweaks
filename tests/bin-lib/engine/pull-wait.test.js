@@ -102,6 +102,18 @@ test('an item whose given-back comment no longer reads is "given back"', () => {
   assert.equal(pw.reasonText({ reason: 'screen-path' }), 'a screen path');
 });
 
+// the fake answers the list's projected lines (newest first) and each claim read by sha
+function claimsApi(list) {
+  const calls = [];
+  const good = (s) => ({ stdout: s, stderr: '', failure: null, status: null });
+  return { calls, api(a, call) {
+    calls.push([a, call]);
+    if (call === 'read the claims branch') return good(list.map((b, i) => JSON.stringify({ sha: `sha${i}`, message: `Claim issue #${100 + i}`, date: NOW })).join('\n'));
+    const i = Number(/ref=sha(\d+)/.exec(a[0])[1]);
+    return good(JSON.stringify({ content: JSON.stringify({ runId: 'r' + i, ...list[i] }), sha: 'b' }));
+  } };
+}
+
 test('the newest claimedAt wins over commit order', () => {
   const blobs = [
     { claimedAt: hoursAgo(50), release: '6.1.0' },
@@ -109,32 +121,16 @@ test('the newest claimedAt wins over commit order', () => {
     { claimedAt: hoursAgo(20), release: '6.3.0' },
     { claimedAt: 'not a date', release: '6.4.0' },
   ];
-  const mk = (list) => {
-    const calls = [];
-    return { calls, api(a, call) {
-      calls.push([a, call]);
-      const good = (s) => ({ stdout: s, stderr: '', failure: null, status: null });
-      if (call === 'read the claims branch') return good(list.map((b, i) => JSON.stringify({ sha: `sha${i}`, message: `Claim issue #${100 + i}`, date: NOW })).join('\n'));
-      const i = Number(/ref=sha(\d+)/.exec(a[0])[1]);
-      return good(JSON.stringify({ content: JSON.stringify({ runId: 'r' + i, ...list[i] }), sha: 'b' }));
-    } };
-  };
-  const g = mk(blobs);
+  const g = claimsApi(blobs);
   assert.deepEqual(pw.lastSessionClaim(g, 'o/n', { now: NOW }), { issue: 101, claimedAt: blobs[1].claimedAt, release: '6.2.0' });
   assert.equal(g.calls.length, 5);
   assert.ok(g.calls[0][0][0].includes(`since=${encodeURIComponent('2026-12-06T12:00:00.000Z')}`));
-  assert.equal(pw.lastSessionClaim(mk([blobs[3]]), 'o/n', { now: NOW }), null);
+  assert.equal(pw.lastSessionClaim(claimsApi([blobs[3]]), 'o/n', { now: NOW }), null);
 });
 
 test('two claims with the same claimedAt: the newer commit, the first listed, wins', () => {
-  const same = hoursAgo(5);
-  const g = { api(a, call) {
-    const good = (s) => ({ stdout: s, stderr: '', failure: null, status: null });
-    if (call === 'read the claims branch') return good([0, 1].map((i) => JSON.stringify({ sha: `sha${i}`, message: `Claim issue #${200 + i}`, date: NOW })).join('\n'));
-    const i = Number(/ref=sha(\d+)/.exec(a[0])[1]);
-    return good(JSON.stringify({ content: JSON.stringify({ runId: 'r' + i, claimedAt: same, release: '6.2.0' }), sha: 'b' }));
-  } };
-  assert.equal(pw.lastSessionClaim(g, 'o/n', { now: NOW }).issue, 200);
+  const same = { claimedAt: hoursAgo(5), release: '6.2.0' };
+  assert.equal(pw.lastSessionClaim(claimsApi([same, same]), 'o/n', { now: NOW }).issue, 100);
 });
 
 test('AC9 (plan review decision 1): a claims read failure leaves the heading and one could-not-be-read line', () => {

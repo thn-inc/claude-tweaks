@@ -143,8 +143,11 @@ function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.re
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
         const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc });
         const v = door.verdict(got.facts, { process: proc });
-        if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason, givenBack: got.facts.givenBack ? got.facts.givenBack.body : undefined, since: pullWait.sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt: v.reason === 'given-back' && got.facts.givenBack ? got.facts.givenBack.at : null }) });
-        else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
+        if (v.verdict === 'session') {
+          const givenBackAt = v.reason === 'given-back' && got.facts.givenBack ? got.facts.givenBack.at : null;
+          const since = pullWait.sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt });
+          items.push({ number: issue.number, reason: v.reason, givenBack: got.facts.givenBack ? got.facts.givenBack.body : undefined, since });
+        } else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
       }
       return { repo, items, waits, more: listed.more };
     } catch (err) {
