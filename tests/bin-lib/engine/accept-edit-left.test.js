@@ -396,6 +396,20 @@ test('the window\'s close keeps the edits in edits-left.jsonl before the folder 
   assert.deepStrictEqual(accept.keptEditsLeft(w.dir, SLUG, 7), [EDIT_WORDS]);
 });
 
+test('keptEditsLeft reads edits-left.jsonl in file order: the later line for an item wins, whatever its at says', (t) => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'edits-kept-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const line = (o) => `${JSON.stringify(o)}\n`;
+  fs.writeFileSync(path.join(dir, 'edits-left.jsonl'), [
+    line({ repo: SLUG, item: 7, edits: ['the first words'], at: '2026-12-20T00:00:00.000Z' }),
+    line({ repo: SLUG, item: 8, edits: ['another item'], at: '2026-12-10T00:00:00.000Z' }),
+    line({ repo: SLUG, item: 7, edits: ['the later words'], at: '2026-12-01T00:00:00.000Z' }),
+  ].join(''));
+  assert.deepStrictEqual(accept.keptEditsLeft(dir, SLUG, 7), ['the later words']);
+  assert.deepStrictEqual(accept.keptEditsLeft(dir, SLUG, 9), []);
+  assert.deepStrictEqual([...accept.keptEditsByItem(dir)], [[`${SLUG}#7`, ['the later words']], [`${SLUG}#8`, ['another item']]]);
+});
+
 test('a plain accept\'s window close keeps no line', async (t) => {
   const { w } = await toAccept(t);
   await run(w);

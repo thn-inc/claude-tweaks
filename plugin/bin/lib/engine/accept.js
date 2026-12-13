@@ -526,19 +526,25 @@ function keepEditsLeft(s) {
   if (edits.length === 0) return;
   files.appendLine(editsLeftFile(s.dir), JSON.stringify({ repo: s.slug, item: s.number, edits, at: new Date(s.now()).toISOString() }));
 }
-// The newest kept edits of one item ([] when none): a line that does not parse, or is not of that shape, is skipped.
-// No file, or a directory in its place, is none kept; a link or any other failed read throws (its code says which).
-function keptEditsLeft(dir, repo, item) {
+// Every item's newest kept edits, keyed `{repo}#{item}` (an item with none kept has no key). The file is append-only, so the last
+// line written for an item is its newest: a later line wins, in file order, whatever its `at` says. A line that does not parse, or
+// is not of that shape, is skipped. No file, or a directory in its place, is none kept; a link or any other failed read throws (its
+// code says which). `engine status` reads it once per run.
+function keptEditsByItem(dir) {
+  const kept = new Map();
   const type = files.refuseLink(editsLeftFile(dir));
-  if (type === 'missing' || type === 'directory') return [];
+  if (type === 'missing' || type === 'directory') return kept;
   const text = files.readText(editsLeftFile(dir));
-  let found = [];
   for (const line of (text || '').split(/\r?\n/)) {
     let o;
     try { o = JSON.parse(line); } catch { continue; }
-    if (o && o.repo === repo && o.item === item && Array.isArray(o.edits) && o.edits.length > 0 && o.edits.every((e) => typeof e === 'string')) found = o.edits;
+    if (o && typeof o.repo === 'string' && Number.isInteger(o.item) && Array.isArray(o.edits) && o.edits.length > 0 && o.edits.every((e) => typeof e === 'string')) kept.set(`${o.repo}#${o.item}`, o.edits);
   }
-  return found;
+  return kept;
+}
+// The newest kept edits of one item ([] when none), as keptEditsByItem reads them.
+function keptEditsLeft(dir, repo, item) {
+  return keptEditsByItem(dir).get(`${repo}#${item}`) || [];
 }
 
 // The item's end at Accept: its waits ended and its folder removed. Reached by a changes-requested verdict and by the closing
@@ -923,5 +929,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, keptEditsLeft, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, keptEditsByItem, keptEditsLeft, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };

@@ -1453,6 +1453,21 @@ test('a stand-in accept after its window shows its words from edits-left.jsonl: 
   assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done; label #14 docs · open 3 days`]);
 });
 
+test('yours to do reads edits-left.jsonl once per engine status, however many listed issues look for their words in it', (t) => {
+  const w = world(t);
+  paths_add(w);
+  editLeftIssue(w, 12);
+  editLeftIssue(w, 13);
+  keepLine(w, { repo: SLUG, item: 12, edits: ['close #13 as done'], at: new Date(w.now).toISOString() });
+  keepLine(w, { repo: SLUG, item: 13, edits: ['label #14 docs'], at: new Date(w.now).toISOString() });
+  const files = require(path.join(LIB, 'engine', 'files'));
+  const real = files.readText;
+  let reads = 0;
+  t.mock.method(files, 'readText', (...args) => { if (String(args[0]).endsWith('edits-left.jsonl')) reads += 1; return real(...args); });
+  assert.deepStrictEqual(yoursOf(ask(w).lines), [YOURS, `${EDIT_LEAD}#12  close #13 as done · open 2 days`, `${EDIT_LEAD}#13  label #14 docs · open 2 days`]);
+  assert.strictEqual(reads, 1);
+});
+
 test('yours to do prints the words for a terminal: exactly the escapes the engine applied are undone, on the checkpoint, kept-file and comment paths', async (t) => {
   const said = 'ask @boss to merge <b> a > b & keep &amp; here <!-- x -->';
   const escaped = holds.modelWordsKeepingRefs(said); // what the engine records and posts

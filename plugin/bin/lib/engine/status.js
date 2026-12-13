@@ -23,7 +23,7 @@ const { LABELS } = require('../issues/record-vocabulary');
 const { resolveValue } = require('../policy-schema');
 const { atMerge } = require('./merge');
 const { SETUP_REMEDIES, loginWaitOf } = require('./loop-setup');
-const { pendingAccepts, ageText, leftForYouOf, keptEditsLeft } = require('./accept');
+const { pendingAccepts, ageText, leftForYouOf, keptEditsByItem } = require('./accept');
 const pulls = require('./pulls');
 const { engineLabelState } = require('./admin-labels');
 
@@ -179,10 +179,16 @@ const KEPT_FILE = 'edits-left.jsonl';
 
 // The open issues the engine left an edit on, per repository -> [{ repo, rows, more } | { repo, error }]. The list asks for the label; the
 // issue's history decides whether it is the engine's own (engineLabelState). The words: the kept checkpoint's, else the newest line of
-// edits-left.jsonl for the item (kept when its folder was removed), else the newest engine comment that holds Left-for-you lines, else
-// none kept; each printed for a terminal (forTerminal). A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
+// edits-left.jsonl for the item (kept when its folder was removed; the file is read once per run, at the first issue that needs it), else
+// the newest engine comment that holds Left-for-you lines, else none kept; each printed for a terminal (forTerminal). A failed read (one of READ_FAULTS) stops that repository's block; anything else propagates.
 function yoursRows({ github, dir, repos, now, checkpoints }) {
   const ms = files.msOf(now);
+  let keptFile = null; // edits-left.jsonl as read once for every repository: { byItem } or the read's { err }, thrown again at each use
+  const keptOf = (repo, number) => {
+    if (keptFile === null) { try { keptFile = { byItem: keptEditsByItem(dir) }; } catch (err) { keptFile = { err }; } }
+    if (keptFile.err) throw keptFile.err;
+    return keptFile.byItem.get(`${repo}#${number}`) || [];
+  };
   return repos.map((repo) => {
     try {
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.EDIT_LEFT], limit: FETCH_LIMIT });
@@ -197,7 +203,7 @@ function yoursRows({ github, dir, repos, now, checkpoints }) {
         let edits = kept && kept.editLeft && Array.isArray(kept.editLeft.edits) ? kept.editLeft.edits : [];
         // no kept file, or a directory in its place, is no kept words; any other failed read is said once, and the comment is read next
         if (edits.length === 0) {
-          try { edits = keptEditsLeft(dir, repo, issue.number); } catch (err) {
+          try { edits = keptOf(repo, issue.number); } catch (err) {
             if (!err || typeof err.code !== 'string') throw err;
             if (err.code !== 'ENOENT' && err.code !== 'EISDIR') keptFault = err.code;
           }
