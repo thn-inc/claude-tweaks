@@ -25,14 +25,14 @@ files:
 
 ### 2. Read the card on the issue — the engine's card comment
 - **URL:** the item's GitHub issue, the engine's comment after the closing comment
-- **Action:** the **next owner** reads the comment: its first line `The last card a worker handed on before this item was stopped (the worker's own words, not checked by the engine):`, then the card's lines (`CARD {n}`, `Item:`, `Did:`, `Changed:`, `Decided:`, `For the next step:`, `Open:`, `STATUS:`), then the marker line.
+- **Action:** the **next owner** reads the comment: its first line `The last card a worker handed on before this item was stopped (the worker's own words, not checked by the engine):`, then the card's lines (`CARD {n}`, `Item:`, `Did:`, `Changed:`, `Decided:`, `For the next step:`, `Open:`, a `Needs:` line when the worker wrote one, `STATUS:`), then the marker line.
 - **Should feel:** like reading a colleague's handover note, clearly marked as the worker's own words and not the engine's verdict.
 - **Should understand:** the text is neutralized. A `Fixes #12` or `closes owner/repo#3` in the card links and closes nothing, an `@name` notifies no one, a link or image renders as plain text, a secret reads `[redacted]` (a line the credential screen still flags reads `(text withheld: credential-shaped)` whole), and a path of the engine's machine reads `~/…` (one inside the engine's folder reads `<engine folder>/…`). A `/answer` or `/set` line in the card does nothing: the engine never reads its own comments as answers or settings.
 - **Red flags:** a live issue link, a notification sent to someone named in the card, a token in the comment, or a card line that opens a code fence and swallows the marker.
 
 ### 3. Finish the item — a person or a session works from the `Open:` line
 - **URL:** the item's branch (kept, named in the closing comment) and the issue
-- **Action:** the **next owner** (or a **Claude Code session** they start on the issue) picks up from the card's `Open:` line and the kept branch; the unpushed work, when there was any, is on the engine's machine in `kept-streams/`.
+- **Action:** the **next owner** (or a **Claude Code session** they start on the issue) picks up from the card's `Open:` line, and its `Needs:` line when it has one (what the item needs that the engine's working copy did not let the worker do, in the worker's own words, #7016), and the kept branch; the unpushed work, when there was any, is on the engine's machine in `kept-streams/`.
 - **Should feel:** like resuming, not restarting: the decisions the worker took are on the page.
 - **Should understand:** the card is the last one a worker of this admission handed on; its age is not checked. A worker stopped before it wrote a card leaves the earlier card, or none, and with none no card comment is posted.
 - **Red flags:** a card comment holding a card from an earlier admission presented as the newest (only the folder's card at the stop is posted).
@@ -49,3 +49,4 @@ files:
 - Steps 1-4 built in this session.
 - Related specs: #6898 (keeps the card and unpushed work on the engine's machine), #6386 (the end without a merge).
 - Updated during the build of #6988 (run `2026-12-12T095807-spec-6988`): step 4's could-not-be-posted line keeps the kept folder whole and shortens the refusal detail first.
+- Updated at wrap-up of #7016 (run `2026-12-12T194326-spec-7016`): steps 2 and 3 name the card's optional `Needs:` line, which the card comment carries like any other line.

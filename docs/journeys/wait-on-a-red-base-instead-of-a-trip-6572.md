@@ -6,6 +6,8 @@ files:
   - plugin/bin/lib/engine/step-start.js
   - plugin/bin/lib/engine/item-state.js
   - plugin/bin/lib/engine/base-state.js
+  - plugin/bin/lib/engine/limits.js
+  - plugin/engine/limits.json
   - docs/engine-files.md
 ---
 
@@ -28,7 +30,21 @@ files:
 - **Red flags:**
   - An item admitted although its card's `tests.baseline` holds a character outside the rule.
 
-### 2. Read an item's failed Test whose base is red too
+### 2. See a refused test go back before any base run
+- **URL:** the item's events and `engine status`
+- **Action:** let an item change a test file whose test the sandbox refuses (for example one that runs `ps`), so its Test output holds `ps: operation not permitted` in that file's failure block.
+- **Should feel:** like the engine knowing a limit of its own sandbox and saying so, instead of asking the maintainer or running a base it does not need.
+- **Should understand:**
+  - The check comes first, before the base comparison below. It reads the refusals the limits table (`plugin/engine/limits.json`, `sandbox` line) names, as plain substrings of the output.
+  - A failure block whose file is a test file the item changed, and which holds a table refusal, sends the item back to Build as `tests-failed` with the table's own note as material kind `limit-note` (`A test you changed needs ps, which the test sandbox refuses: write the test without it.` with the table's own backticks). The `sent-back` event carries `note` naming the refusal (`ps`). It counts as an ordinary trip, and no base is run.
+  - A block of a file the item did not change, or a block with no file, takes today's path: the base comparison in step 3. After the trips are used the item is held as before.
+  - The note is for the next Build visit only; the maintainer's `/answer change` note is never overwritten.
+- **Red flags:**
+  - A base run for an item whose changed test file holds the refusal.
+  - A `sent-back` event with a `note` for a block of an unchanged file.
+  - The `limit-note` still in the material of a later trip.
+
+### 3. Read an item's failed Test whose base is red too
 - **URL:** the engine's printed line for the item, `engine status`, and the hub's waiting item
 - **Action:** let an item's Test fail on a cause this machine has on main too (for example a sandbox or path fault).
 - **Should feel:** like the engine saying "this is your machine, not the item", with the evidence in `engine status`.
@@ -42,7 +58,7 @@ files:
   - An item line that tells the maintainer to remove an entry by hand.
   - Two open `base:` waits for one repository.
 
-### 3. See a later failure on the same base answered from the cache
+### 4. See a later failure on the same base answered from the cache
 - **URL:** `engine status` for the repository, and `bases.json`
 - **Action:** let the item, or another item of the same repository on the same base, fail Test again before main moves.
 - **Should feel:** quick. No second wait and no second base run.
@@ -56,7 +72,7 @@ files:
   - A new item admitted, or a Build, Test or Review step started, in a repository whose base fails.
   - A failing state still open after main's head moved to a commit whose base passes on this machine.
 
-### 4. Let main's fix reach the waiting item
+### 5. Let main's fix reach the waiting item
 - **URL:** the engine's `test · affected` line on the next pass
 - **Action:** mend the cause on main (merge the fix), then let the engine run the item again.
 - **Should feel:** hands-off. The item catches up with main on its own.
@@ -76,7 +92,7 @@ files:
   - `engine status` or the hub still showing the failing-base wait after a later pass ended in a different wait, or after the base passed.
   - The engine pausing itself for two restarts or two silences in `test · affected` that a red-base wait separated.
 
-### 5. See a failure main does not have trip back as before
+### 6. See a failure main does not have trip back as before
 - **URL:** the item's events and `engine status`
 - **Action:** let an item's Test fail on a cause the item introduced.
 - **Should feel:** unchanged from before this feature.
@@ -87,5 +103,6 @@ files:
 ## Origin
 - Created during the build of #6572 (run `2026-12-04T164418-spec-6572`). #4271 was held four times by Test failures that were the environment's (#6453, #6564, #6570); the engine charged each one to the item.
 - Related: `keep-loopback-suites-out-of-the-engines-test-step-6453.md` (the card's `tests.affected`, which `tests.baseline` mirrors), `run-one-named-item-with-engine-once-6384.md` (the `test · affected` line) and `pause-resume-and-read-the-engine-6388.md` (`engine status`).
-- Rewritten during the build of #7000 (run `2026-12-12T193720-spec-7000`): the wait is the repository's (`base:{owner/name}`, `bases.json`), the item's text points at `engine status`, and nothing is removed by hand. Wrap-up added to step 3 that no visit starts in a failing repository (`engine once #N` included), the retry after a merge or each hour, and the `engine status` block's lines.
-- Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 4 says the update moves the base, that a `merge` answer shares the same update, and that a hand push or deletion on GitHub is never overwritten.
+- Rewritten during the build of #7000 (run `2026-12-12T193720-spec-7000`): the wait is the repository's (`base:{owner/name}`, `bases.json`), the item's text points at `engine status`, and nothing is removed by hand. Wrap-up added to step 4 that no visit starts in a failing repository (`engine once #N` included), the retry after a merge or each hour, and the `engine status` block's lines.
+- Updated during the build of #7016 (run `2026-12-12T194326-spec-7016`): step 2 is the sandbox-refusal trip, which comes before the base comparison; steps 3 to 6 are the former 2 to 5.
+- Updated during the build of #6614 (run `2026-12-05T022645-record-6614`): step 5 says the update moves the base, that a `merge` answer shares the same update, and that a hand push or deletion on GitHub is never overwritten.
