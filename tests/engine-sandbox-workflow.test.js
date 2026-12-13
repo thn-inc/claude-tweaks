@@ -198,8 +198,13 @@ test('AC5.1: a green run\'s first line gives the uploaded release, and a run wit
   const green = take('engine sandbox (macOS) \u00b7 engine 6.196.0 - passed\n  main has no earlier green run of this check\n');
   assert.equal(green.r.status, 0, green.r.stderr);
   assert.equal(green.got, '6.196.0\n');
-  assert.notEqual(take('noise\nengine sandbox (macOS) \u00b7 engine 6.196.0 - passed\n').r.status, 0);
-  assert.notEqual(take('engine sandbox (macOS) \u00b7 engine 6.196.0 - failed\n').r.status, 0);
+  const NOT_VERDICT = 'is not an engine sandbox (macOS) verdict';
+  const noise = take('noise\nengine sandbox (macOS) \u00b7 engine 6.196.0 - passed\n');
+  assert.notEqual(noise.r.status, 0);
+  assert.ok(noise.r.stderr.includes(NOT_VERDICT), noise.r.stderr);
+  const failed = take('engine sandbox (macOS) \u00b7 engine 6.196.0 - failed\n');
+  assert.notEqual(failed.r.status, 0);
+  assert.ok(failed.r.stderr.includes(NOT_VERDICT), failed.r.stderr);
 
   const runWith = (lastGreen) => {
     const dir = tmp();
@@ -215,6 +220,35 @@ test('AC5.1: a green run\'s first line gives the uploaded release, and a run wit
   const without = runWith('');
   assert.equal(without.r.status, 0, without.r.stderr);
   assert.ok(!without.out.includes('--last-green'), without.out);
+});
+
+// The step's own block (name line to the next step), for its keys outside run.
+function stepBlock(src, name) {
+  const at = src.indexOf(`- name: ${name}`);
+  assert.ok(at >= 0, `step ${name} exists`);
+  const next = src.indexOf('\n      - ', at + 1);
+  return src.slice(at, next < 0 ? undefined : next);
+}
+
+test('the run step fails the job when the command exits non-zero: it declares shell: bash, and the failure reaches it only through pipefail', { skip: WIN }, () => {
+  assert.match(stepBlock(text, RUN), /^ {8}shell: bash$/m);
+  const failing = (flags) => {
+    const dir = tmp();
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'node'), '#!/usr/bin/env bash\necho "engine sandbox (macOS) \u00b7 engine 6.1.0 - failed"\nexit 1\n', { mode: 0o755 });
+    return spawnSync('bash', [...flags, '-c', stepRun(text, RUN)], { env: { PATH: bin + path.delimiter + process.env.PATH, RUNNER_TEMP: dir, LAST_GREEN: '' }, cwd: dir, encoding: 'utf8' });
+  };
+  // GitHub's explicit bash shell runs bash --noprofile --norc -eo pipefail {0}
+  assert.notEqual(failing(['--noprofile', '--norc', '-eo', 'pipefail']).status, 0);
+  // control: without pipefail the tee masks the failure, so pipefail is what carries it
+  assert.equal(failing(['--noprofile', '--norc', '-e']).status, 0);
+});
+
+test('the release step\'s sed pins against the emitter: sandbox-check.js prints engine sandbox (macOS) \u00b7 engine {release} - {verdict} as its verdict line', () => {
+  const src = readText(path.join(__dirname, '..', 'plugin', 'bin', 'lib', 'engine', 'sandbox-check.js'));
+  assert.ok(src.includes('say(`engine sandbox (macOS) \u00b7 engine ${release} - ${'), 'the emitter prints the line the sed parses');
+  assert.ok(stepBlock(text, TAKE).includes('^engine sandbox \\(macOS\\) \u00b7 engine ([^ ]+) - passed$'), 'the sed matches the same prefix and the passed verdict');
 });
 
 test('retired: nothing names tools/engine-test-step-ci.js, and the registry row still names the workflow', () => {
