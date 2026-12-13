@@ -54,6 +54,8 @@ test('RF3: parts edge cases', () => {
   assert.throws(() => sizeVisit({ ...base, parts: 'x' }), /parts must be an array/);
   assert.throws(() => sizeVisit({ ...base, parts: [{ chars: 1 }] }), /part 0 has no kind/);
   assert.throws(() => sizeVisit({ ...base, parts: [{ kind: '', chars: 1 }] }), /part 0 has no kind/);
+  assert.throws(() => sizeVisit({ ...base, parts: [null] }), /part 0 has no kind/);
+  assert.throws(() => sizeVisit({ ...base, parts: [{ kind: 'brief', chars: '10' }] }), /chars must be a non-negative integer, got "10"/);
 });
 
 test('routeLimits returns the block and throws for a route with none', () => {
