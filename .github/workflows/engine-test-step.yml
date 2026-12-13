@@ -1,5 +1,5 @@
 # engine sandbox (macOS) (#7004): runs the command's test set (the card's baseline under the engine's sandbox) the way the
-# engine's Test step runs it: on every pull request, on every push to main, daily and on dispatch.
+# engine's Test step runs it, on every pull request, every push to main, daily and on dispatch.
 #
 # What it proves: `engine sandbox` passes under the engine's macOS Seatbelt profile and reduced environment, in a standalone
 # clone at an engine-length item folder. This workflow only calls the command: it holds no test list and no sandbox rule, and
@@ -82,7 +82,6 @@ jobs:
           fi
           node plugin/bin/engine.js sandbox --log "$RUNNER_TEMP/engine-test-step.log" "${args[@]}" | tee "$RUNNER_TEMP/engine-sandbox.out"
       - name: Take the release this run used
-        id: release
         if: success() && github.ref == 'refs/heads/main'
         shell: bash
         run: |
