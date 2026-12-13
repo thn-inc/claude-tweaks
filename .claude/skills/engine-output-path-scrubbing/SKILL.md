@@ -85,6 +85,12 @@ or footnote definition (`[a]: url`, `[^1]: text`, after any quote or list marker
 definition on one line makes `[x][a]` on another render as a link or image. `holds.quiet` runs over the whole, and the
 marker goes last. Pin: `end.test.js` AC1.4, AC4.3 and AC4.4.
 
+The scrub, `redactOrWithhold` and `modelWords` steps are one helper, `holds.publicWords(scrub, text, between)` in
+`plugin/bin/lib/engine/holds.js`; `between` is the caller's own cut of the redacted text before `modelWords` (the card passes
+`cutFences`). Accept's `modelLine`, `cardComment` and the given-back comment's `wordsOf` (`plugin/bin/lib/engine/give-back.js`)
+all call it. A new comment that carries a model's words calls it too and does not chain the three by hand: #7017's review
+found `wordsOf` was the third hand-written copy of the chain and folded all three into `publicWords`.
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### A maintainer tool that runs engine steps scrubs at its own edge
