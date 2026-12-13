@@ -17,3 +17,22 @@
 | 13 | review | 3e low: status.js:172 status.js now does GitHub work (placeOf, orderLines); fetching and formatting are tangled | accepted | Don't fix inline: a module-level depth theme, routed to /claude-tweaks:deepen through flow's depth survey |
 | 14 | review | 3f low: admit.js:187 the subIssues === 0 guard keeping a parent out of plan.order has no test that makes it decide | accepted | Don't fix: unreachable defensive guard — under the setting line door.js refuses any item with sub-issues before admit builds a plan; the test now asserts that refusal (fixed under the admit.test.js:798 finding) |
 | 15 | review | 3a info: status.js:26 the status reader loads the end.js module graph only for cardMarker | accepted | Don't fix: an in-process module load for a CLI run, negligible |
+| 16 | review | medium Convention: docs/plans/2026-12-12-parts-of-an-order-ledger.md:6 — ledger row 2 had no Defer-reason for the known-red scored-stamp test | fixed | fixed in 0c945d5e3 |
+| 17 | review | low Convention: plugin/bin/lib/engine/status.js:501 — orderLines local label shadowed the module-level label helper | fixed | fixed in 466708700 |
+| 18 | review | low Error: plugin/bin/lib/engine/loop.js:213 — engineParts dropped every part silently when the policy file could not be read | fixed | fixed in 466708700 |
+| 19 | review | medium Performance: plugin/bin/lib/engine/loop.js:219 — each pass door-read every ready part with no per-pass sharing of merged state or project files | fixed | fixed in 466708700 |
+| 20 | review | low Performance: plugin/bin/lib/engine/door.js:295 — waitsOn re-queried a shared blocker for every part and pass | fixed | fixed in 466708700 |
+| 21 | review | low Architecture: plugin/bin/lib/engine/order.js:107 — blockingRefs re-implemented door.blockers list building (two parsers) | fixed | fixed in 466708700 |
+| 22 | review | low Architecture: plugin/bin/lib/engine/loop.js:179 — the part predicate was written out three times | fixed | fixed in 466708700 |
+| 23 | review | low Test: plugin/bin/lib/engine/door.js:105 — no door-level test of an unreadable blocker under the setting line | fixed | fixed in 466708700 |
+| 24 | review | low Test: tests/bin-lib/engine/admit.test.js:798 — the parent-with-sub-issues assertion passed on any refusal | fixed | fixed in 466708700 |
+| 25 | review | low Test: tests/bin-lib/engine/door.test.js:51 — AC3.1 expectations behind the setting line were chosen by fixture identity | fixed | fixed in 466708700 |
+| 26 | review | low Test: tests/bin-lib/engine/status.test.js:1477 — the failed-blocker-read test failed only comment reads | fixed | fixed in 466708700 |
+| 27 | review | low Performance: plugin/bin/lib/engine/loop.js:179 — contested 3d/3e: per-pass door reads of every ready part (fixed by the per-pass memo and file cache) | fixed | fixed in 466708700 |
+| 28 | review | low Correctness: plugin/bin/lib/engine/status.js:495 — --order shared one permission cache across repositories | fixed | fixed in 466708700 |
+| 29 | review | low Correctness: plugin/bin/lib/engine/order.js:60 — a Blocked by line naming a pull request held the item forever as unreadable | fixed | fixed in 466708700 |
+| 30 | review | low Correctness: plugin/bin/lib/engine/order.js:147 — listParts missing branch unreachable with the real client (NOT_FOUND now read from the real failure shape) | fixed | fixed in 466708700 |
+| 31 | review | low Correctness: plugin/bin/lib/engine/status.js:461 — a symbolic (unfiled) blocker made status and --order exit 1 | fixed | fixed in 466708700 |
+| 32 | review | low Correctness: plugin/bin/lib/engine/status.js:204 — the stop date used the first stop, not the latest | fixed | fixed in 466708700 |
+| 33 | review | low Correctness (re-review): order.js:127 pullMergedState threw a TypeError on a pull request reply with no base | fixed | fixed in 2bc18472d |
+| 34 | review/hindsight | [skill: engine-github-call-naming] GraphQL NOT_FOUND through claim.js api() is an exit-1 failure with the JSON answer at the end of error; detect it there and fake it with the real shape in test worlds | observation | staged/reflect-1.md (skill edit for the Review Console) |
