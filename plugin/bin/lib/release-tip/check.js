@@ -113,7 +113,10 @@ function readBound(r) {
 // unmoved). `arrived` rides alongside every verdict as information, never as a
 // hold: the bump part of the last delta's arrived commits, read before the
 // fetch so a git failure stops first; null under `asGiven` or with no delta
-// since Step 3. The skill gates a major on it once per delta. A run-dir-only
+// since Step 3. The skill gates a major on it once per delta. The CLI holds no
+// acceptance state by design: an accepted major is not persisted, so a resume
+// before the next delta verdict line asks again (#4300, human-approved
+// 2026-10-30; revisit if `arrived` ever becomes a CLI-level hold). A run-dir-only
 // advance is logged through `appendLog` before the loop re-compares, so a
 // resume reads the advanced tip. `resolveBound()` is the resolve-policy.js core's object
 // ({ code, result, message }) for `release-tip-moves` under the run; a throw from it is a `failed`

@@ -136,11 +136,12 @@ test('the Step 4 temp paths come from session-tmp-resolve', () => {
   assert.ok(step4().includes('session-tmp-resolve.js" FACTS=packet-facts-{N}.json NARRATIVE=packet-narrative-{N}.json PACKET=packet-{N}.md DROPPED=packet-dropped-{N}.json'));
 });
 
-test('no literal /tmp/ path outside the timing block', () => {
+// #4269: the timing body path now comes from session-tmp-resolve too, so no literal /tmp/ path remains.
+test('no literal /tmp/ path in the file; the timing block resolves its body path', () => {
   const doc = brief();
   const timing = between(doc, "Then post the run's Timing table", 'the events and manifest travel with the archive');
-  assert.ok(timing.includes('/tmp/pr-timing-{issue}.md'), 'the timing block stays as it was');
-  assert.ok(!doc.replace(timing, '').includes('/tmp/'), 'the rest of the file holds no literal /tmp/ path');
+  assert.ok(timing.includes('session-tmp-resolve.js" PR_TIMING=pr-timing-{issue}.md'), 'the timing block resolves its body path');
+  assert.ok(!doc.includes('/tmp/'), 'the file holds no literal /tmp/ path');
 });
 
 test('gather call names every flag', () => {

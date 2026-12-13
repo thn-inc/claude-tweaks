@@ -150,8 +150,22 @@ function resolvePendingCommit(fields, sha) {
   return { ...fields, resolutionCommits: next };
 }
 
+// Rewrite the second line of a readable marker body to `close-out-update:
+// cleared ({reason})`, keeping every other byte (line endings, fields,
+// paragraph). Null when the body does not parse (status unreadable); throws
+// when `reason` is empty or holds a line break, since it would split the line.
+function clearMarker(body, reason) {
+  if (typeof reason !== 'string' || reason === '' || /[\r\n]/.test(reason)) {
+    throw new TypeError('clear reason must be a non-empty single line');
+  }
+  if (parseMarker(body).status === 'unreadable') return null;
+  const m = /^([^\r\n]*\r?\n)[^\r\n]*/.exec(body);
+  return `${m[1]}close-out-update: cleared (${reason})${body.slice(m[0].length)}`;
+}
+
 module.exports = {
   MARKER_LINE,
+  clearMarker,
   UPDATE_METHODS,
   SHA_RE,
   parseMarker,
