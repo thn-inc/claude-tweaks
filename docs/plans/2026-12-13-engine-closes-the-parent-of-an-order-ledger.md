@@ -24,3 +24,4 @@
 | 20 | review | Coverage plugin/bin/lib/engine/order-close.js:151 | accepted | don't fix: no multi-page open-issue fixture — covered: listOpenIssues paging is exercised in loop.test.js |
 | 21 | review | Test quality tests/bin-lib/engine/order-close.test.js:257 | accepted | don't fix: test pins events read only after a marker — intended: saving that API call is the behaviour |
 | 22 | review | Correctness plugin/bin/lib/engine/merge.js:381: after-land look assumes the parent is in the part's repository | accepted | below the materiality floor — digested at https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7674315664 |
+| 23 | review/hindsight | [skill: engine-output-path-scrubbing] a step module's own say helper wired into a library say callback uses the event scrubber | deferred | staged staged/reflect-1.md (Destination: edit the skill's Anti-Patterns table) |
