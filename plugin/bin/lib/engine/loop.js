@@ -42,7 +42,8 @@ const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
 const { CARD_PATH } = require('./admit');
-const { parseProjectCard, validateProjectCard, parseEventLines } = require('./shapes');
+const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
+const baseState = require('./base-state');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
 const { SMALL } = require('./small-route');
 const { grantStates, grantVerdict } = require('./admin-labels');
@@ -606,6 +607,50 @@ async function runLoop(args, deps, engine) {
     let allowanceSaid = false; // the old check's wait for the allowance is said once per wait, as the loop's other waits are
     let accountSaid = null; // the text of the account wait last said: said again only when it changes
     const sayScrub = pathScrubber(dir, { engineFolder: false }); // the account wait's line has no event, but its home still reads ~
+    // A failing base (#7000): the loop's own once-per-key line printer for the retries (the process-wide one would outlive a test's engine)
+    const baseSaid = new Set();
+    const baseSayLine = (line) => out(sayScrub(line)); // a block's lines keep their indent: no collapse
+    const baseSayOnce = (key, text) => { if (baseSaid.has(key)) return; baseSaid.add(key); out(collapse(sayScrub(text), 300)); };
+    let baseProc = null;
+    // One cycle of the failing repositories: the waits brought in line with bases.json (the block printed for each new one), then
+    // each failing repository on the list not in `skip` tests main again when it is due, whatever the take gate says (a base run is
+    // not a visit) -> the signal's name that stopped a retry | null.
+    const retryBases = async (list, skip) => {
+      if (list.repos) baseState.sweepCopies(dir, list.repos);
+      const printBlock = (repo) => {
+        const failing = baseState.failingOf(dir, repo, { say: baseSayLine });
+        if (failing) for (const l of baseState.failingBlock(repo, failing, baseState.itemsHeld(dir, repo))) out(sayScrub(l));
+      };
+      for (const repo of baseState.syncWaits({ dir, now: deps.now(), account, say: baseSayLine })) printBlock(repo);
+      for (const repo of list.repos || []) {
+        if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
+        let card;
+        let own;
+        try {
+          own = deps.createGithub({ host: HUB, slug: repo, dir }); // the router has no working copy: the base run needs the repository's own client
+          const r = check.readCard({ github: own, slug: repo });
+          if (r.refusal) { baseSayOnce(`${dir}:${repo}:base-card:${r.refusal}`, `${r.refusal}; the failing base is not tested again until it reads`); continue; }
+          card = r.card;
+        } catch (err) {
+          if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+          baseSayOnce(`${dir}:${repo}:base-card-read:${err.message}`, `${repo}: the project card could not be read (${collapse(err.message, 200)}); the failing base is not tested again this cycle`);
+          continue;
+        }
+        const controller = new AbortController();
+        let by = null;
+        const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+        try {
+          if (baseProc === null) baseProc = loadProcess();
+          const ctx = {
+            dir, github: own, exec: deps.exec, proc: baseProc, signal: controller.signal, now: deps.now, scrub: eventScrub, account,
+            runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
+          };
+          await baseState.retryFailing(ctx, { repo, card, say: baseSayLine }); // it prints the new block itself when the verdict changed
+        } finally { off(); }
+        if (by) return by;
+      }
+      return null;
+    };
     let loginSaid = null; // the text of the login wait last said: said again only when it changes
     const sayLogin = (may) => {
       const wait = loginWaitOf(dir, may);
@@ -720,6 +765,10 @@ async function runLoop(args, deps, engine) {
         } else if (v.facts) cappedSaid.delete(repo);
       }
       if (list.repos) sweepLoopWaits({ dir, gate, may: gateMay, repos: list.repos, notes: list.notes });
+      {
+        const by = await retryBases(list, skip);
+        if (by) return engine.SIGNAL_CODES[by] || 130;
+      }
       // the Engine settings issue of each repository the loop may take: opened, kept current, its lines answered and published
       for (const repo of list.repos || []) {
         // a note means the repository's card or backlog does not let the engine act there this pass (the rule sweepLoopWaits applies too): no upkeep
@@ -756,7 +805,9 @@ async function runLoop(args, deps, engine) {
       });
       if (measured.worked && !measureFaulted) measuredSaid.clear(); // a clean pass: the next fault is news again
 
-      const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayTake, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
+      // a failing repository (#7000) admits nothing: the picker leaves it out, while the turn's `loop.may` stays mayTake so a held item there still gets its turn
+      const mayAdmit = (repo) => mayTake(repo) && !baseState.failingOf(dir, repo, { say: baseSayLine });
+      const picker = makePicker({ items: list.items, cooldown, waited, strikes, loginRetries, stayUp, now: deps.now, may: mayAdmit, retryCredential: tokenKind === 'hub', admitting: () => loginWaitOf(dir, mayTake) === null });
       sayLogin(mayTake);
       const turn = await engine.engineMain({
         deps, out, dir, slug: null, host: HUB, numbers: [], boot, said: true,

@@ -1835,9 +1835,15 @@ test('AC9.1: every picker the loop module builds is built with the gate', () => 
     assert.ok(named, `makePicker's may is not a named closure: ${argsText}`);
     // the gate's closure itself, or the token gate's skip set before it (#6457): `(repo) => !skip.has(repo) && gated(repo)`
     const composed = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
-    const gated = composed ? composed[1] : named[1];
+    // the failing-base guard (#7000) wraps the gate's closure once more: `(repo) => mayTake(repo) && !baseState.failingOf(...)`
+    const guarded = new RegExp(`\\bconst ${named[1]} = \\(repo\\) => ([A-Za-z_$][\\w$]*)\\(repo\\) && !baseState\\.failingOf\\(`).exec(code);
+    const inner = guarded ? guarded[1] : named[1];
+    const innerComposed = new RegExp(`\\bconst ${inner} = \\(repo\\) => !skip\\.has\\(repo\\) && ([A-Za-z_$][\\w$]*)\\(repo\\);`).exec(code);
+    const gated = composed ? composed[1] : (innerComposed ? innerComposed[1] : inner);
     assert.match(code, new RegExp(`\\bconst ${gated} = gate\\.cycle\\(`), `${gated} is not assigned from gate.cycle(`);
     closures.add(named[1]);
+    closures.add(inner);
+    closures.add(gated); // the turn's loop.may is the gate's own closure; the picker's may adds the failing-base guard (#7000) on top
     assert.ok(/\bconst picker = $/.test(code.slice(0, m.index)), 'a picker is held as `picker`');
   }
   const picks = [...code.matchAll(/\.pick\b/g)];
@@ -3753,4 +3759,127 @@ test('engine run: both reads failing on every pass print each fault line once, a
   assert.ok(counted >= 3, 'the handed-in counted read ran at every pass');
   assert.strictEqual(c.out.filter((l) => l === 'the stand-ins measure could not be worked out: boomA\n').length, 1, textOf(c.out));
   assert.strictEqual(c.out.filter((l) => l === 'the count from your mark could not be worked out: boomB\n').length, 1, textOf(c.out));
+});
+
+// ---- A failing base (#7000): the loop admits nothing there, tests main again when it is due, and prints the block once ----
+
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
+const { trunkCommit, failedOut } = require('./run-item-harness');
+const FAIL_TESTS = ['not ok 1 - x'];
+// the failing state as the Test step starts it: main's head as it is now, tried just now
+const failBase = (w, repo = W.SLUG) => baseState.recordFailing(w.dir, repo, {
+  base: w.remoteBranch('trunk'), mainHead: w.remoteBranch('trunk'), mainTestedAt: new Date(w.now).toISOString(), triedAt: new Date(w.now).toISOString(),
+  failure: 'tests', tests: FAIL_TESTS, changed: 'cannot-tell', lastPassed: null, machineThen: null, machineNow: null, lastPassedRun: null, rejudge: false,
+});
+const blockLines = (c) => c.out.filter((l) => l.startsWith('setup · ') && l.includes('fails 1 tests on this machine'));
+const stopAfter = (n) => (_c, k) => (k >= n ? 'stop' : null);
+
+test('AC5.3: a cycle over a failing repository admits no item and launches nothing', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.queue.push(edit());
+  const c = loopCli(w, { onSleep: stopAfter(2) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(planned(w), []);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(w.baseRuns.length, 0, 'main is not tested again: its head did not move and the hour has not passed');
+  assert.ok(c.state.slept.length >= 2, 'at least two cycles');
+});
+
+test('AC7.4: the loop runs the base once after a merge to main and once after an hour, and not between', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.baseQueue.push(failedOut('not ok 1 - x\n'), failedOut('not ok 1 - x\n'));
+  const runs = [];
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      runs.push(w.baseRuns.length);
+      if (n === 1) trunkCommit(w); // a merge to main
+      if (n === 3) w.tick(61 * 60000); // an hour
+      return n >= 5 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  // the count seen at each sleep: before the merge, after it (once, and still once on the next cycle), after the hour (once more, and still)
+  assert.deepStrictEqual(runs, [0, 1, 1, 2, 2], textOf(c.out));
+});
+
+test('AC8.2: once a base passes, the next cycle takes the item the repository was held back from', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  w.queue.push(edit());
+  let seenWait = null;
+  const c = loopCli(w, {
+    onSleep: (_c, n) => {
+      if (n === 1) { assert.deepStrictEqual(planned(w), []); seenWait = w.events().filter((e) => e.kind === 'waiting' && e.cause === 'base-failed').length; trunkCommit(w); } // base queue empty: the run passes
+      return n >= 3 ? 'stop' : null;
+    },
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(seenWait, 1, 'one waiting event while it fails');
+  assert.strictEqual(baseState.failingOf(w.dir, W.SLUG), null);
+  assert.deepStrictEqual(planned(w).map((e) => e.item), [7], textOf(c.out));
+  assert.ok(w.events().some((e) => e.kind === 'cleared' && e.cause === 'base-failed'), 'the wait ended with the cleared event');
+});
+
+test('the block is printed once when the state starts, not every cycle', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(c.state.slept.length >= 3);
+  assert.strictEqual(blockLines(c).length, 1, textOf(c.out));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting' && e.cause === 'base-failed').length, 1);
+});
+
+test('Review Focus 4: a repository taken off repositories.json loses its bases/ folder, and one on it keeps its own', async (t) => {
+  const w = loopWorld(t);
+  const gone = path.join(w.dir, 'bases', 'acme-gone');
+  const kept = path.join(baseState.baseDirOf(w.dir, W.SLUG));
+  fs.mkdirSync(gone, { recursive: true });
+  fs.mkdirSync(kept, { recursive: true });
+  const c = loopCli(w, { onSleep: stopAfter(1) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(!fs.existsSync(gone));
+  assert.ok(fs.existsSync(kept));
+});
+
+test('a failing repository the take gate refuses is still retried; no repository is retried while the engine is paused', async (t) => {
+  const w = loopWorld(t);
+  w.permissions['engine-bot'] = 'admin'; // the fixed token's own login is an admin there: the loop takes nothing
+  failBase(w);
+  trunkCommit(w);
+  w.baseQueue.push(failedOut('not ok 1 - x\n'));
+  const c = loopCli(w, { onSleep: stopAfter(1) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 1, textOf(c.out));
+  assert.deepStrictEqual(planned(w), []);
+
+  const p = loopWorld(t);
+  failBase(p);
+  trunkCommit(p);
+  const pc = W.cliDeps(p);
+  assert.strictEqual(await engineCli.run(['pause'], pc.deps), 0, textOf(pc.out));
+  const pl = loopCli(p, { onSleep: stopAfter(2) });
+  assert.strictEqual(await engineCli.run(['run'], pl.deps), 130, textOf(pl.out));
+  assert.strictEqual(p.baseRuns.length, 0, 'nothing is retried while paused');
+});
+
+test('a signal during the base retry returns its code and releases the lock', async (t) => {
+  const w = loopWorld(t);
+  failBase(w);
+  trunkCommit(w);
+  let c = null;
+  w.baseQueue.push({ act: () => c.state.handler('SIGTERM'), hang: true });
+  c = loopCli(w);
+  // the hung run ends when the signal aborts it: the test runner stand-in does not watch the signal, so it answers interrupted itself
+  const run = w.testRunner;
+  w.testRunner = async (o) => { const p = run(o); const stop = new Promise((resolve) => o.signal && (o.signal.aborted ? resolve : (fn) => o.signal.addEventListener('abort', fn))(() => resolve({ outcome: 'interrupted', reason: 'signal', code: null, signal: 'SIGTERM', output: '', cut: false, detail: null }))); return Promise.race([p, stop]); };
+  c.deps.runTestCommand = async (o) => (/head -c 1|find-generic-password/.test(o.command)
+    ? { outcome: 'failed', reason: null, code: 44, signal: null, output: 'Operation not permitted', cut: false, detail: null }
+    : w.testRunner(o));
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 143, textOf(c.out));
+  assert.ok(!fs.existsSync(path.join(w.dir, 'lock')), 'the lock is released');
+  assert.strictEqual(c.state.slept.length, 0);
+  assert.ok(baseState.failingOf(w.dir, W.SLUG), 'the failing state stands');
 });
