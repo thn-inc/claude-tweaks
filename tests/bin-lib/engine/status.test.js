@@ -1503,6 +1503,16 @@ test('AC9.1: a claims read that fails prints (could not be read: …) in place o
   assert.strictEqual(r.code, 1);
 });
 
+test('a repository with no claims-registry branch yet reads as no session claim, not as a failed read', (t) => {
+  const w = twoWaiting(t);
+  w.claimCommitsMissing = true;
+  const r = ask(w);
+  const pull = pullBlockOf(r.lines, SLUG);
+  assert.ok(pull.includes('  no session has claimed an item here in the last 7 days'), pull.join('\n'));
+  assert.ok(!pull.some((l) => l.includes('could not be read')));
+  assert.strictEqual(r.code, 0);
+});
+
 test('AC9.2: nothing is waited for', (t) => {
   const w = twoWaiting(t);
   w.claimCommitsDown = true;

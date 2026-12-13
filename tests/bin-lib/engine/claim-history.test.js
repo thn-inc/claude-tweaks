@@ -2,23 +2,26 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sessionClaims, CLAIM_MESSAGE } = require('../../../plugin/bin/lib/engine/claim-history');
+const { CLAIM_COMMIT_MESSAGE } = require('../../../plugin/bin/lib/issues/claims');
 const { GithubError } = require('../../../plugin/bin/lib/engine/claim');
 
 const SLUG = 'o/n';
 const SINCE = '2026-12-12T10:00:00Z';
 const blobOf = (o) => (typeof o === 'string' ? o : JSON.stringify(o));
 // commits: [{ message, blob? }] newest first; the fake answers the list's projected lines and each claim read by sha.
-function fake(commits, { listFails = false, readFails = false } = {}) {
+function fake(commits, { listFails = false, readFails = false, listStatus = 502, tip = { released: true, runId: 'tip' } } = {}) {
   const calls = [];
   const sha = (i) => `sha${i}`;
   return {
     calls,
     api(args, call) {
       calls.push([args, call]);
-      const bad = { stdout: '', stderr: 'gh: Server Error (HTTP 502)', error: 'exited with 1', failure: null, status: 502 };
+      const bad = { stdout: '', stderr: `gh: HTTP ${listStatus}`, error: 'exited with 1', failure: null, status: listStatus };
       const good = (s) => ({ stdout: s, stderr: '', failure: null, status: null });
       if (call === 'read the claims branch') return listFails ? bad : good(commits.map((c, i) => JSON.stringify({ sha: sha(i), message: c.message, date: '2026-12-13T10:00:00Z' })).join('\n'));
       if (readFails) return bad;
+      // a claim read at a commit sha is the blob that commit wrote; at the branch tip it is the file's current state (`tip`, when given)
+      if (!/ref=sha\d+/.test(args[0])) return good(JSON.stringify({ content: blobOf(tip), sha: 'tip' }));
       const i = Number(/ref=sha(\d+)/.exec(args[0])[1]);
       return good(JSON.stringify({ content: blobOf(commits[i].blob), sha: 'b' }));
     },
@@ -77,4 +80,21 @@ test('the list asks for the branch and the window', () => {
   sessionClaims(g, SLUG, { since: SINCE });
   assert.ok(g.calls[0][0][0].includes('sha=claims-registry'));
   assert.ok(g.calls[0][0][0].includes('since=' + encodeURIComponent(SINCE)));
+});
+
+test('a missing claims branch (a 404 on the list) is no claims; any other failure still throws', () => {
+  assert.deepEqual(sessionClaims(fake([], { listFails: true, listStatus: 404 }), SLUG, { since: SINCE }), []);
+  for (const listStatus of [403, 500, 502]) assert.throws(() => sessionClaims(fake([], { listFails: true, listStatus }), SLUG, { since: SINCE }), GithubError);
+});
+
+test('a claim since released is still reported: it is read at its claim commit, not at the branch tip', () => {
+  // the tip's blob is the tombstone the release wrote; the claim commit's own blob is the claim
+  const g = fake([{ message: 'Release claim on issue #7', blob: { released: true, runId: 'r' } }, claim(7)]);
+  const r = sessionClaims(g, SLUG, { since: SINCE });
+  assert.deepEqual(r.map((c) => c.issue), [7]);
+  assert.ok(g.calls[1][0][0].includes('ref=sha1'));
+});
+
+test('the reader pattern is the writers: the engine reader keeps the shared pattern', () => {
+  assert.equal(CLAIM_MESSAGE, CLAIM_COMMIT_MESSAGE);
 });

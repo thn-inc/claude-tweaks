@@ -197,10 +197,11 @@ function world(t, opts = {}) {
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
       if (m && w.privateFails === true && a.includes('.private')) return bad('gh: Server Error (HTTP 502)');
       if (m) return ok(a.includes('.private') ? `${w.private === true}\n` : 'trunk\n');
-      // the claims branch's history (claim-history.js): one {sha, message, date} per line, newest first, from `since`; claimCommitsDown makes the list a 502
+      // the claims branch's history (claim-history.js): one {sha, message, date} per line, newest first, from `since`; claimCommitsDown makes the list a 502, claimCommitsMissing a 404
       m = /^repos\/[^/]+\/[^/]+\/commits\?sha=claims-registry(?:&since=([^&]*))?/.exec(p);
       if (m && method === 'GET') {
         if (w.claimCommitsDown) return bad('gh: Server Error (HTTP 502)');
+        if (w.claimCommitsMissing) return bad('gh: Not Found (HTTP 404)'); // a repository whose claims-registry branch was never made
         const since = m[1] ? Date.parse(decodeURIComponent(m[1])) : -Infinity;
         return ok(w.claimCommits.filter((c) => Date.parse(c.date) >= since).reverse().map((c) => JSON.stringify({ sha: c.sha, message: c.message, date: c.date })).join('\n'));
       }
