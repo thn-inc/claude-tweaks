@@ -446,3 +446,20 @@ test('AC6.1 AC6.2: merge.js still opens its pull request with Closes #{n}.; the 
   assert.ok(at > start, 'editLeftSteps reopens the issue');
   assert.ok(src.slice(Math.max(start, at - 4), at).some((l) => l.trim().startsWith('//') && l.includes('Parts of an order')), src.slice(at - 4, at + 1).join('\n'));
 });
+
+test('the label catalog carries edit-left, LABEL_BOOTSTRAP_VERSION was bumped past 14 with it, and work-record.md gives it a taxonomy row, so a repository stamped at 14 creates the label', () => {
+  const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+  const shared = path.join(__dirname, '..', '..', '..', 'plugin', 'skills', '_shared');
+  const bootstrap = readText(path.join(shared, 'label-bootstrap.md'));
+  const fence = bootstrap.match(/## Canonical LABELS_JSON[\s\S]*?```js\n([\s\S]*?)\n```/);
+  assert.ok(fence, 'the canonical LABELS_JSON fence must resolve');
+  const row = JSON.parse(fence[1]).find(([name]) => name === LABELS.EDIT_LEFT);
+  assert.ok(row, 'label-bootstrap.md must carry edit-left in LABELS_JSON');
+  assert.ok(row[1].length <= 100, row[1]);
+  const m = bootstrap.match(/current value: `(\d+)`/);
+  assert.ok(m, 'LABEL_BOOTSTRAP_VERSION current-value literal not found');
+  assert.ok(Number(m[1]) >= 15, `expected LABEL_BOOTSTRAP_VERSION >= 15, got ${m[1]}`);
+  const taxonomy = readText(path.join(shared, 'work-record.md')).split('\n').find((l) => l.startsWith('| ') && l.includes('| `edit-left` |'));
+  assert.ok(taxonomy, 'work-record.md must carry an edit-left taxonomy row');
+  assert.ok(taxonomy.includes('| `' + row[2] + '` |'), 'the taxonomy row names the catalog colour');
+});
