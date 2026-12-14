@@ -11,6 +11,8 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
 const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
 const planMod = require(path.join(LIB, 'engine', 'plan'));
+const review = require(path.join(LIB, 'engine', 'review'));
+const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
 const { go } = require('./run-item-harness');
 
@@ -144,6 +146,86 @@ test('a plan over limits.medium.plan is not sized: the read is refused, and no r
   const waiting = w.events().filter((e) => e.kind === 'waiting');
   assert.ok(waiting.some((e) => /over its limit \(plan\)/.test(e.text)), JSON.stringify(waiting));
   validAll(w);
+});
+
+test('a sizing failure that is not the limit refusal is a fault of the setup at review · read, and no reviewer starts', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 1000 });
+  const noPlanLimit = JSON.parse(JSON.stringify(proc));
+  delete noPlanLimit.limits.medium.plan;
+  const r = await go(w, { ctx: { process: noPlanLimit } });
+  assert.strictEqual(r.end, 'waiting');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  assert.strictEqual(reviewRead(w).filter((e) => e.kind === 'started').length, 0, 'never an unsized launch');
+  const waiting = w.events().filter((e) => e.kind === 'waiting');
+  assert.ok(waiting.some((e) => e.station === 'review' && e.step === 'read' && /no limits\.medium\.plan/.test(e.text)), JSON.stringify(waiting));
+});
+
+test('a review brief that cannot be read is a fault of the setup at review · read, before any worker starts', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 1000 });
+  const noBrief = JSON.parse(JSON.stringify(proc));
+  noBrief.stations.review.find((st) => st.step === 'read').brief = 'no-such-brief';
+  const r = await go(w, { ctx: { process: noBrief } });
+  assert.strictEqual(r.end, 'waiting');
+  assert.strictEqual(reviewRead(w).filter((e) => e.kind === 'started').length, 0);
+  const waiting = w.events().filter((e) => e.kind === 'waiting');
+  assert.ok(waiting.some((e) => e.station === 'review' && e.step === 'read' && /no-such-brief/.test(e.text)), JSON.stringify(waiting));
+});
+
+test('a continued try sizes its earlier-try: a change that fits exactly without it is cut on the second try', async (t) => {
+  const w = world(t);
+  const atWorkspace = (s, cp) => (cp.last.station === 'schedule' && cp.last.step === 'workspace' ? { end: 'at-workspace', reason: null } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atWorkspace } })).end, 'at-workspace');
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY }, keyFiles: ['src/a.js'] });
+  planMod.writePlan(w.itemDir, ONE_TASK);
+  const cp0 = checkpointMod.readCheckpoint(w.itemDir);
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp0, { route: 'medium', models: modelsFor(proc, {}, 'medium'), planState: 'written', last: AT_CHECK, ends: [] }), new Date(w.now));
+  const card = cardText('done');
+  // the diff's characters that fill the read's room to the last token beside the brief, the card and the plan
+  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8');
+  const plan = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
+  const { sizes } = review.reviewInput({ proc, brief, card, material: { diff: '', plan }, route: 'medium' });
+  const fixed = [sizes.brief, sizes.card, sizes.material.plan].reduce((n, chars) => n + shapes.tokensFor(chars, proc.fit.charsPerToken), 0);
+  const { may } = sizeVisit({ proc, route: 'medium', step: 'review.read', parts: [] });
+  const target = (may - fixed) * proc.fit.charsPerToken;
+  w.queue.push({ card, act: ({ workDir }) => {
+    fs.writeFileSync(path.join(workDir, 'a.txt'), 'a\nchanged\n');
+    const file = path.join(workDir, 'src', 'a.js');
+    const base = fs.readFileSync(file, 'utf8');
+    const measure = (n) => { fs.writeFileSync(file, `${base}// ${'y'.repeat(n)}\n`); return w.sh(workDir, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', 'HEAD').length + 1; };
+    const first = measure(target);
+    assert.strictEqual(measure(target + target - first), target);
+  } });
+  assert.deepStrictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  w.reviewQueue.push({ outcome: 'ceiling', reason: 'turns' }); // the first try reaches its ceiling: the second continues it
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const [one, two] = w.reviewLaunches.map((l) => diffOf(l.input));
+  assert.ok(one.includes('diff --git a/a.txt b/a.txt') && one.includes('diff --git a/src/a.js b/src/a.js'), 'the first try is read whole, to the last token');
+  assert.ok(w.reviewLaunches[1].input.includes('### earlier-try\n'), 'the second try is sent its earlier try');
+  assert.ok(two.startsWith('diff --git a/a.txt b/a.txt') && !two.includes('src/a.js'), two.slice(0, 200));
+  assert.deepStrictEqual(reviewRead(w).filter((e) => e.kind === 'finished').map((e) => e.left), [undefined, ['src/a.js']]);
+  assert.deepStrictEqual(w.cp().reviewLeft, ['src/a.js']);
+});
+
+test('the cut line is said once, when the launch is certain: a stop before the launch says none', async (t) => {
+  const w = await mediumAtReview(t, { 'src/b1.js': 45000, 'src/b2.js': 45000, 'src/b3.js': 45000 });
+  const ac = new AbortController();
+  // the engine is stopped while the change is read, so the read is sized and cut, then the stop is asked before the launch
+  const exec = (file, args, o) => {
+    if (file === 'git' && args.includes('diff') && args.includes('--no-textconv')) ac.abort('pause');
+    return w.exec(file, args, o);
+  };
+  const cutLine = (l) => /2 of 3 files read in one read; not read: src\/b3\.js/.test(l);
+  const stoppedRun = await go(w, { deps: { exec }, signal: ac.signal });
+  assert.strictEqual(stoppedRun.end, 'interrupted');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  assert.strictEqual(w.lines.filter(cutLine).length, 0, w.lines.join('\n'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 1);
+  assert.strictEqual(w.lines.filter(cutLine).length, 1, w.lines.join('\n'));
 });
 
 test('AC11.1: a small item of 60,001 diff characters is still held diff-too-large', async (t) => {

@@ -1344,7 +1344,8 @@ function changePieces(s, { base, commit }) {
 // sizing counts what is sent. Whole when it fits; else whole files in order while they fit, the rest `left`. `card` null is
 // the `#{n} {title}` slot; `earlierTry` (a continued try's earlier account) is sent, so it is sized too. A material kind
 // reviewInput refuses as over its limit (a plan over limits.medium.plan) is not sized: the read goes on whole and runReview
-// refuses it, as for any read that sends it. Any other failure of the sizing throws.
+// refuses it, as for any read that sends it. Any other failure of the sizing is a
+// fault of the setup at review · read.
 // -> { material, left, files } | { none: true, left, files } (no room for the first file)
 function mediumRead(s, cp, { base, commit, card, finding, earlierTry }) {
   const step = readStep(s.proc);
@@ -1352,13 +1353,15 @@ function mediumRead(s, cp, { base, commit, card, finding, earlierTry }) {
   const plan = readText(path.join(s.itemDir, 'plan.json'));
   const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }), ...(earlierTry === undefined ? {} : { 'earlier-try': earlierTry }) };
   const { pieces, over, files } = changePieces(s, { base, commit });
-  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-  const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card;
+  const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card; // a missing admit.json is a damaged checkpoint
   let sizes = null;
   try {
+    const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
     ({ sizes } = reviewInput({ proc: s.proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
   } catch (err) {
-    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw err; // only the refusal is runReview's to say
+    // the refusal is runReview's to say; any other failure (a brief that cannot be read, process data without the plan's
+    // limit) is a fault of the setup at review · read, before any worker starts
+    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw new SetupFault(messageOf(err), READ);
   }
   const all = pieces.map((p) => p.text).join('');
   if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };
