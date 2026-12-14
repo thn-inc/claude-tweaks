@@ -232,20 +232,29 @@ function fakeWorld({ prs = [], filesAt = {}, parents = {}, pullsState = {}, prFi
         const blob = { runId: 'session-' + i, ...(c.claimedAt ? { claimedAt: c.claimedAt } : {}), ...(c.release ? { release: c.release } : {}) };
         return reply(JSON.stringify({ content: JSON.stringify(blob), sha: 'b' + i }));
       }
+      if (call === 'read the repository') return reply(JSON.stringify({ default_branch: 'main' }));
+      if (call === 'read a file on a branch') {
+        const m = /^repos\/([^/]+\/[^/]+)\/contents\/(.+)\?ref=main$/.exec(p);
+        if (!m || m[2] !== POLICY || w.mains[m[1]] === undefined) return { stdout: '', failure: null, status: 404, error: 'Not Found' };
+        return reply(JSON.stringify({ text: w.mains[m[1]] }));
+      }
       throw new Error('unexpected call: ' + call);
     },
+    // as claim.js's client: the default branch ('read the repository'), then the file on it ('read a file on a branch')
     fileAtMain(slug, p) {
-      w.calls.push('file at main');
-      w.paths.push(slug + ':' + p);
-      if (p !== POLICY) return null;
-      return w.mains[slug] === undefined ? null : { text: w.mains[slug], sha7: 'abc1234' };
+      const branch = JSON.parse(w.github.api([`repos/${slug}`], 'read the repository').stdout).default_branch;
+      const r = w.github.api([`repos/${slug}/contents/${p}?ref=${branch}`], 'read a file on a branch');
+      if (r.status === 404) return null;
+      if (r.status !== null || r.failure !== null) throw new claim.GithubError(p, 'down', { status: r.status });
+      return { text: JSON.parse(r.stdout).text, sha7: 'abc1234' };
     },
     engineMatcher: () => (actor) => claim.isEngineLogin(ENGINE, actor, 'fixed'),
   };
   w.gather = (args) => {
     const i = w.items[args.number];
     if (unread.includes(args.number)) throw new claim.GithubError('issue', 'down');
-    return { facts: doorFacts(args.number, i.keyFiles, args.policy, i.labels), card: CARD };
+    const facts = doorFacts(args.number, i.keyFiles, args.policy, i.labels);
+    return { facts: i.claimed ? { ...facts, claim: 'foreign', claimDetail: 'another session holds it' } : facts, card: CARD };
   };
   return w;
 }
@@ -491,7 +500,8 @@ test('(15) Proof(auth): every call is a read of CALL_PERMISSIONS except the one 
   Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
   run(w, dir);
   assert.strictEqual(w.posts.length, 2);
-  const named = [...new Set(w.calls.filter((c) => c !== 'file at main'))].sort();
+  const named = [...new Set(w.calls)].sort();
+  for (const c of ['read the repository', 'read a file on a branch']) assert.ok(named.includes(c), `the other repository's setting is read through ${c}`);
   for (const c of named) {
     assert.ok(Object.prototype.hasOwnProperty.call(claim.CALL_PERMISSIONS, c), c);
     if (c !== 'comment on an issue') assert.strictEqual(claim.CALL_PERMISSIONS[c].level, 'read', c);
@@ -531,8 +541,74 @@ test('a failed read ends the pass with one line, a NoCredentialError is rethrown
   r.down['comment on an issue'] = true;
   const d3 = passDir(t);
   run(r, d3);
-  assert.strictEqual(r.said.length, 1);
+  assert.deepStrictEqual(r.said, [`${SLUG}#7200: the comment could not be posted (comment: gh: Bad Gateway (HTTP 502)); tried again next cycle`]);
   assert.deepStrictEqual(sp.readState(d3).prs, []);
+});
+
+test('(review 5) a refused reply has its own line and leaves the row unreplied', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  w.down['comment on an issue'] = true;
+  run(w, dir);
+  assert.deepStrictEqual(w.said, [`${SLUG}#7200: the comment could not be posted (comment: gh: Bad Gateway (HTTP 502)); tried again next cycle`]);
+  assert.strictEqual(sp.readState(dir).prs[0].replied, false);
+});
+
+test('(review 1) an ungranted item another session claimed is not counted', (t) => {
+  const items = { ...acItems(), 7003: { labels: ['ready', 'size:medium'], keyFiles: ['src/a.js'], claimed: true } };
+  const w = acWorld({ items });
+  run(w, passDir(t));
+  assert.strictEqual(w.posts[0].body, SPEC_BLOCK + '\n' + MARKER);
+});
+
+test('(review 2) merged with no merge commit: one line, no reply, the row marked replied', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  w.pullsState[7200].mergeCommit = null;
+  run(w, dir);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.deepStrictEqual(w.said, [`${SLUG}#7200: merged with no merge commit to read; no reply`]);
+  assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+});
+
+test('(review 3) an unparseable base: no comment, one line per base sha, read again next cycle', (t) => {
+  const w = acWorld({ filesAt: { b1: 'garbage line', h1: WIDE_ON } });
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(w.said, [`${SLUG}#7200: the settings file at the pull request's base does not parse; read again next cycle`]);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  w.filesAt.b1 = SMALL_ON; // not memoed quiet: the same shas are read again
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 1);
+});
+
+test('(review 3) an unparseable file at the merge or its first parent: one line, no reply, the row marked replied', (t) => {
+  for (const files of [{ m1: 'garbage line', p1: SMALL_ON }, { m1: WIDE_ON, p1: 'garbage line' }]) {
+    const w = acWorld();
+    const dir = mergeAfterComment(t, w);
+    Object.assign(w.filesAt, files);
+    run(w, dir);
+    run(w, dir);
+    assert.strictEqual(w.posts.length, 1, JSON.stringify(files));
+    assert.deepStrictEqual(w.said, [`${SLUG}#7200: the settings file at the merge does not parse; no reply`], JSON.stringify(files));
+    assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+  }
+});
+
+test('(review 6) a pull request no longer open leaves the memo; another repository\'s entries stay', (t) => {
+  const w = acWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }, { number: 7201, head: 'h2', base: 'b2' }], prFiles: { 7201: ['src/a.js'] }, filesAt: { b1: SMALL_ON, h1: 'garbage line' } });
+  const dir = passDir(t);
+  const memo = new Map([['other/repo#7201', { headSha: 'x', baseSha: 'y' }]]);
+  run(w, dir, { memo });
+  assert.deepStrictEqual([...memo.keys()].sort(), ['other/repo#7201', `${SLUG}#7200 head h1`, `${SLUG}#7201`].sort());
+  w.prs = [];
+  run(w, dir, { memo });
+  assert.deepStrictEqual([...memo.keys()], ['other/repo#7201']);
 });
 
 test('readState: missing, unparseable or another version gives no rows', (t) => {

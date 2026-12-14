@@ -201,8 +201,10 @@ function writeState(dir, state) {
   files.writeJsonAtomic(path.join(dir, STATE_FILE), { v: 1, prs: state.prs });
 }
 
-// A failure of the pass that is not GitHub's refusal of a read (a refused post, an own release that is not X.Y.Z): one line, tried next cycle.
+// A failure of the pass that is not GitHub's refusal of a read (an own release that is not X.Y.Z): one line, tried next cycle.
 const passFailure = (detail) => Object.assign(new Error(detail), { passFailure: true });
+// A post GitHub refused: its own line, naming the pull request, tried next cycle.
+const postFailure = (key, detail) => Object.assign(new Error(detail), { postFailure: key });
 
 const lastLine = (body) => {
   const kept = String(body).split('\n').map((l) => l.trim()).filter((l) => l !== '');
@@ -244,9 +246,10 @@ function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir
       if (err instanceof GithubError || err instanceof door.DoorSetupError) { tally.total += 1; tally.unread += 1; continue; }
       throw err;
     }
+    // the grant is the door's fact (the last change an admin made to auto:build, admin-labels.js): an item with none is not
+    // counted, whatever its verdict (a claimed one is outside 'claimed' before the grant is asked)
+    if (out.facts.granted === false) continue;
     const v = door.verdict(out.facts, rel);
-    // the grant is the door's (the last change an admin made to auto:build, admin-labels.js): an item with none is not counted
-    if (v.verdict === null && v.outside === 'not-in-line' && v.why === 'not-granted') continue;
     tally.total += 1;
     if (v.verdict === 'engine') {
       const keys = out.facts.keyFiles || [];
@@ -291,6 +294,10 @@ function settingPrPass({ github, slug, dir, now, doorWho, say, scrub, memo, repo
   try {
     passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
   } catch (err) {
+    if (err && typeof err.postFailure === 'string') {
+      say(`${err.postFailure}: the comment could not be posted (${files.oneLine(err.message)}); tried again next cycle`);
+      return;
+    }
     if (err instanceof GithubError || (err && err.passFailure === true)) {
       say(`${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`);
       return;
@@ -305,6 +312,12 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
   const open = pulls.openPulls(github, slug);
   const openNumbers = new Set(open.map((p) => p.number));
   const known = (n) => state.prs.some((r) => r.repo === slug && r.pr === n);
+  // a pull request no longer open leaves the memo (its quiet entry and its printed-line keys)
+  for (const k of [...memo.keys()]) {
+    const m = typeof k === 'string' && k.startsWith(`${slug}#`) ? /^(\d+)(?: |$)/.exec(k.slice(slug.length + 1)) : null;
+    if (m && !openNumbers.has(Number(m[1]))) memo.delete(k);
+  }
+  const sayOnce = (k, line) => { if (memo.has(k)) return; memo.set(k, true); say(line); };
 
   for (const p of open) {
     if (known(p.number) || !p.headSha || !p.baseSha) continue;
@@ -316,11 +329,11 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     const base = flatAt(github, slug, p.baseSha);
     const head = flatAt(github, slug, p.headSha); // a fork's head commit is readable on this repository
     if (head === null) {
-      const said = `${key} head ${p.headSha}`;
-      if (!memo.has(said)) {
-        memo.set(said, true);
-        say(`${key}: the settings file at the pull request's head does not parse; read again next cycle`);
-      }
+      sayOnce(`${key} head ${p.headSha}`, `${key}: the settings file at the pull request's head does not parse; read again next cycle`);
+      continue;
+    }
+    if (base === null) {
+      sayOnce(`${key} base ${p.baseSha}`, `${key}: the settings file at the pull request's base does not parse; read again next cycle`);
       continue;
     }
     if (lineOn(base) === lineOn(head)) { quiet(); continue; }
@@ -329,7 +342,7 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
       const who = doorWho();
       const f = gatherComment({ github, slug, pr: p.number, direction, head, now, nowMs, who, dir, gather, version });
       const posted = pulls.postComment(github, slug, p.number, publish(beforeText(f), scrub));
-      if (!posted.ok) throw passFailure(posted.detail);
+      if (!posted.ok) throw postFailure(key, posted.detail);
     }
     state.prs.push({ repo: slug, pr: p.number, direction, commentedAt: new Date(nowMs).toISOString(), replied: false });
     writeState(dir, state);
@@ -343,11 +356,22 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
       writeState(dir, state);
       continue;
     }
-    if (pr.mergeCommit === null) continue;
+    const done = () => { row.replied = true; writeState(dir, state); };
+    const rowKey = `${slug}#${row.pr}`;
+    if (pr.mergeCommit === null) {
+      say(`${rowKey}: merged with no merge commit to read; no reply`);
+      done();
+      continue;
+    }
     const target = row.direction === 'on';
     const at = flatAt(github, slug, pr.mergeCommit);
     const parent = pulls.commitParent(github, slug, pr.mergeCommit); // the merge commit's first parent, never the pull's base.sha
     const before = parent === null ? {} : flatAt(github, slug, parent);
+    if (at === null || before === null) {
+      say(`${rowKey}: the settings file at the merge does not parse; no reply`);
+      done();
+      continue;
+    }
     if (lineOn(at) === target && lineOn(before) !== target && !engineMarked(github, slug, row.pr, afterMarker(slug, row.pr))) {
       const list = repos === undefined ? paths.readRepositories(dir) : repos;
       const missing = list.filter((other) => other !== slug).filter((other) => {
@@ -356,10 +380,9 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
       });
       const text = afterText({ slug, pr: row.pr, direction: row.direction, missing, mergedAt: pr.mergedAt || new Date(nowMs).toISOString() });
       const posted = pulls.postComment(github, slug, row.pr, publish(text, scrub));
-      if (!posted.ok) throw passFailure(posted.detail);
+      if (!posted.ok) throw postFailure(rowKey, posted.detail);
     }
-    row.replied = true;
-    writeState(dir, state);
+    done();
   }
 }
 
