@@ -63,6 +63,26 @@ test('AC11.1: a file starting with -, holding .., or absent at the head is not p
   assert.ok(!r.command.includes('-x/dash'));
 });
 
+test('AC11.1: a present file whose operand holds a .. segment is refused by that rule alone', () => {
+  const dir = workDir(['tests/bin-lib/run-liveness.test.js']);
+  const dotted = 'tests/bin-lib/../bin-lib/run-liveness.test.js';
+  assert.ok(fs.lstatSync(path.join(dir, dotted)).isFile());
+  const r = fixRun.commandFor(CARD, failing(dotted + ' › a', 'tests/bin-lib/run-liveness.test.js › b'), dir);
+  assert.ok(r.command.endsWith(' tests/bin-lib/run-liveness.test.js'));
+  assert.ok(!r.command.includes('..'));
+  assert.deepStrictEqual(r.notRun, [dotted]);
+});
+
+test('AC11.1: a present file whose operand starts with - is refused by that rule alone', () => {
+  const dir = workDir(['tests/bin-lib/run-liveness.test.js']);
+  fs.mkdirSync(path.join(dir, '-x'));
+  fs.writeFileSync(path.join(dir, '-x', 'dash.test.js'), '');
+  const r = fixRun.commandFor(CARD, failing('-x/dash.test.js › a', 'tests/bin-lib/run-liveness.test.js › b'), dir);
+  assert.ok(r.command.endsWith(' tests/bin-lib/run-liveness.test.js'));
+  assert.ok(!r.command.includes('-x/dash'));
+  assert.deepStrictEqual(r.notRun, ['-x/dash.test.js']);
+});
+
 test('a name with a space is never passed: keyFiles reads only its leading token, which is no test file', () => {
   const dir = workDir(['tests/bin-lib/with space.test.js']);
   const r = fixRun.chooseFiles(failing('tests/bin-lib/with space.test.js › a'), dir, new Set());
