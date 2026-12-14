@@ -800,3 +800,15 @@ test('closingPulls pages through every closing pull request, one named call per 
   const stuck = { api: () => good({ data: { repository: { issue: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } } }) };
   assert.throws(() => pulls.closingPulls(stuck, SLUG, 7), (e) => e instanceof GithubError);
 });
+
+test('closingPulls through the fake world: 60 closing pull requests come back in order, over two pages', (t) => {
+  const world = require('./engine-world');
+  const w = world.world(t);
+  const rows = Array.from({ length: 60 }, (_, i) => ({ number: 100 + i, headRefName: `b${i}`, headSha: `s${i}`, headRepo: world.SLUG }));
+  w.closingPulls = { 7: rows };
+  const calls = [];
+  const gh = { api: (args, call) => { calls.push(args); return w.github.api(args, call); } };
+  assert.deepStrictEqual(pulls.closingPulls(gh, world.SLUG, 7), rows);
+  assert.strictEqual(calls.length, 2);
+  assert.deepStrictEqual(pulls.closingPulls(w.github, world.SLUG, 8), []);
+});
