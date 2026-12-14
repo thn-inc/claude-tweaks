@@ -163,6 +163,7 @@ const readingLine = (reading) => {
 // run-again names the step it runs again: Test's text at Test, else CI's.
 const effectFor = (pr, station) => (w) => {
   if (w === 'run-again') return WORDS[w][runAgainStep(station)];
+  if (w === 'change' && station === 'plan') return WORDS[w].plan; // a change at a Plan hold runs the planner again (run-item.js planAgain)
   return (pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
 };
 
@@ -178,8 +179,20 @@ function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
   });
 }
 
+// The way to a session that every hold's question names behind the setting line (#7015): the label stops the item and keeps `ready`.
+const SET_ASIDE_LINES = [
+  'For a session instead: put the label `set-aside` on this issue. The engine takes that as a stop that keeps',
+  '`ready`: it closes this question, removes its branch and releases its claim. The session lane\'s queue takes',
+  'the item at its next pull, from main. Take the label off and the item is the engine\'s again, from the start.',
+].join('\n');
+
+// The setting line as recorded when the item was admitted decides it; an admit file that cannot be read counts as off.
+function widerAtAdmission(s) {
+  try { return (checkpoint.readAdmit(s.itemDir) || {}).wider === true; } catch { return false; }
+}
+
 // `passage`: the worker's account (about.passageLines), lines already made safe one each; the deputy's call passes none (#6954 AC9).
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], builderSays = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null }) {
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], builderSays = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null, wider = false }) {
   const { title } = rowOf(reason);
   const rule = ruleOf(reason, ruleOver, cause);
   const effectOf = effectFor(pr, station);
@@ -203,6 +216,7 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     'Answer as the first line of a comment on this issue:',
     ...answerLines,
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
+    ...(wider ? [SET_ASIDE_LINES] : []),
   ].join('\n');
   return `${quiet(body)}\n${draft ? `${deputyRule.draftMarkerLine(repoName, number, ask, reason)}\n` : ''}${markerLine(repoName, number, ask, reason)}`;
 }
@@ -245,7 +259,7 @@ function ask(s, cp, desc) {
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
   const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft }));
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft, wider: widerAtAdmission(s) }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -270,4 +284,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
+module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };

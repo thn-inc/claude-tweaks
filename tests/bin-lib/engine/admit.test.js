@@ -18,7 +18,8 @@ const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is th
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
-const { world, goodIssue, liveClaim, serveMergedState, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { world, goodIssue, liveClaim, serveMergedState, tinyIssueLimit, NOW, SLUG, HOST, CARD, ACCOUNT } = require('./door-world');
 // admit, and what its caller does with a refusal.
 const run = (w, extra = {}) => {
   const r = admit({ github: w.github, slug: SLUG, number: 7, host: HOST, dir: w.dir, process: proc, account: ACCOUNT, now: () => NOW, policy: {}, named: true, ...extra });
@@ -91,6 +92,12 @@ test('a label that refuses reads no file and writes nothing, and a repeat of a r
   w.issues.set(7, goodIssue({ labels: ['ready', SMALL] }));
   assert.strictEqual(run(w).refused, 'not-granted');
   assert.strictEqual(readText(path.join(w.dir, 'events.jsonl')).split('\n').filter((l) => l.includes('"refused"')).length, 2);
+});
+
+test('#7015: admit hands the door the release it is given', () => {
+  const r = run(withIssue(world(), { body: 'x'.repeat(11) }), { release: loadRelease({ process: tinyIssueLimit }) });
+  assert.strictEqual(r.refused, 'body-too-long');
+  assert.strictEqual(run(withIssue(world(), { body: 'x'.repeat(11) })).ok, true, 'control: the shipped limit lets the same body through');
 });
 
 test('body-too-long names the limit from the process data and the size', () => {
@@ -812,4 +819,34 @@ test('AC5: with the setting line on, a part\'s plan carries its order; a single 
   const parent = run(withIssue(world(), { parent: 3, subIssues: 2, order }), { policy: WIDER_POLICY });
   assert.deepStrictEqual([parent.ok, parent.refused, parent.plan], [false, 'part-of-an-order', undefined], 'a parent that has sub-issues of its own is no part: refused, so no plan carries an order');
   assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
+});
+
+test('#7015: a size:high item behind the line, in a repository whose tests.affected is unusable, waits on setup like a screen-path item and writes no refused event', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:high', LABELS.AUTO_BUILD] });
+  w.files.set('.claude-tweaks/project-card.yml', { text: CARD.replace('affected: npm test', 'affected: "npm test && ls"'), sha7: '3fa9c02' });
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual([r.ok, r.waiting], [false, 'setup']);
+  assert.deepStrictEqual(eventLines(w), []);
+});
+
+test('#7015: a size:high item behind the line is refused large, and the refused event carries the text; a not-small refusal\'s event carries none', () => {
+  const w = withIssue(world(), { labels: ['ready', 'size:high', LABELS.AUTO_BUILD] });
+  const r = run(w, { policy: WIDER_POLICY });
+  assert.deepStrictEqual(refusedOf(r), [false, 'large']);
+  assert.strictEqual(r.text, 'acme/widgets#7 is labelled size:high');
+  assert.strictEqual(eventLines(w)[0].text, 'acme/widgets#7 is labelled size:high', 'the written event carries it');
+  assert.deepStrictEqual(r.event, { kind: 'refused', repo: SLUG, item: 7, station: 'schedule', step: 'admit', reason: 'large', text: 'acme/widgets#7 is labelled size:high' });
+  const plain = run(withIssue(world(), { labels: ['ready', 'size:medium', LABELS.AUTO_BUILD] }));
+  assert.deepStrictEqual(refusedOf(plain), [false, 'not-small']);
+  assert.ok(!('text' in plain.event), JSON.stringify(plain.event));
+});
+
+test('#7021 AC13: modelsFor names the medium route\'s worker steps, and the planned event validates', () => {
+  const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {}, 'medium')).sort(), ['read', 'split', 'task', 'write']);
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {})).sort(), ['implement', 'read']);
+  const { plan } = run(world());
+  const medium = { ...plan, route: 'medium', stations: [...proc.routes.medium], models: modelsFor(proc, {}, 'medium') };
+  const ev = events.completeEvent({ event: plannedEvent({ plan: medium, slug: SLUG, number: 7 }), now: NOW, account: 'primary' });
+  assert.deepStrictEqual(shapes.validateEvent(ev), { ok: true, errors: [] });
 });

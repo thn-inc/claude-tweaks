@@ -351,7 +351,7 @@ const EVENT_KIND_REQUIRED = Object.freeze({
 // Closed vocabularies for the reasons and actors the engine writes.
 const REFUSED_REASONS = Object.freeze([
   'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-  'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left',
+  'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left', 'large', 'no-write-path', 'scored-file',
 ]);
 const WAITING_REASONS = Object.freeze(['tokens', 'no-allowance', 'questions', 'setup']);
 // A `waiting` event may name why (`cause`) and what the agent said (`agent`); both optional, `agent` only beside `cause`.
@@ -391,6 +391,9 @@ const QUESTION_ANSWER_REQUIRED = Object.freeze(['word', 'usage', 'effect']);
 const NEED_GITHUB = 'github';
 const NEED_SANDBOX = 'sandbox';
 const NEED_OTHER = 'other';
+// A trip back is a sent-back event to Build; one to plan (a change at a Plan hold, #7021) restarts the plan visit and, as the
+// checkpoint's roundTrips, counts no trip. The report and Accept's route line count trips back by it.
+const isTripBack = (e) => e !== null && typeof e === 'object' && e.kind === 'sent-back' && e.to !== 'plan';
 const SENT_BACK_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'finding', 'ci-red', 'conflict', 'change']);
 // The closed set of needs a planned task can name, the ones the engine gives an item back for (docs/engine-files.md).
 // Read by the planner's task need, the plan check, the Limits table and Give-back act; the `given-back` event's `need` reads it too, through GIVEN_BACK_NEEDS.
@@ -1116,6 +1119,64 @@ function validateFindings(obj) {
   return result(errors);
 }
 
+// The plan the plan station writes (#7021): { v: 1, tasks: [...] }. Task count, empty files and done-when coverage are the Plan check's, not the shape's.
+const PLAN_TITLE_MAX = 120;
+const PLAN_WORDS_MAX = 300;
+const PLAN_TASK_KEYS = Object.freeze(['n', 'title', 'files', 'doneWhen', 'tests', 'after', 'needs']);
+const PLAN_KEYS = Object.freeze(['v', 'tasks']);
+const PLAN_NEED_KEYS = Object.freeze(['word', 'words', 'doneWhen']);
+
+// no absolute form of either platform (a leading slash or backslash, a drive), as plan.js's key-file read refuses, and no `..` segment
+const isRepoRelative = (f) => isNonEmptyString(f) && !/^[\\/]|^[A-Za-z]:/.test(f) && !f.split(/[\\/]/).includes('..');
+const intListErrors = (at, list, ok, what) => (!Array.isArray(list) ? [`${at} must be an array`]
+  : list.flatMap((x, i) => (isInt(x) && ok(x) ? [] : [`${at}[${i}] must be ${what}`])));
+
+function validatePlan(plan, { doneWhenCount, planLimit } = {}) {
+  if (!isObject(plan)) return result(['plan must be an object']);
+  const errors = [];
+  if (!('v' in plan)) errors.push('v is required');
+  else if (plan.v !== 1) errors.push('v must be 1');
+  for (const key of Object.keys(plan)) if (!PLAN_KEYS.includes(key)) errors.push(`${key} is not a plan field`);
+  if (!('tasks' in plan)) errors.push('tasks is required');
+  else if (!Array.isArray(plan.tasks)) errors.push('tasks must be an array');
+  const countKnown = isInt(doneWhenCount) && doneWhenCount >= 0;
+  if (!countKnown) errors.push('doneWhenCount must be a non-negative integer');
+  if (isInt(planLimit) && JSON.stringify(plan).length > planLimit) errors.push(`plan is longer than ${planLimit} characters`);
+  const inDoneWhen = (x) => !countKnown || (x >= 1 && x <= doneWhenCount);
+  const doneWhenWhat = `an integer from 1 to ${doneWhenCount}`;
+  (Array.isArray(plan.tasks) ? plan.tasks : []).forEach((t, i) => {
+    const at = `tasks[${i}]`;
+    if (!isObject(t)) { errors.push(`${at} must be an object`); return; }
+    for (const key of PLAN_TASK_KEYS) if (!(key in t)) errors.push(`${at}.${key} is required`);
+    for (const key of Object.keys(t)) if (!PLAN_TASK_KEYS.includes(key)) errors.push(`${at}.${key} is not a task field`);
+    if ('n' in t && t.n !== i + 1) errors.push(`${at}.n must be ${i + 1}, the task's position`);
+    if ('title' in t && !(isNonEmptyString(t.title) && t.title.length <= PLAN_TITLE_MAX)) errors.push(`${at}.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters`);
+    if ('files' in t) {
+      if (!Array.isArray(t.files)) errors.push(`${at}.files must be an array`);
+      else t.files.forEach((f, j) => { if (!isRepoRelative(f)) errors.push(`${at}.files[${j}] must be a repository-relative path`); });
+    }
+    if ('doneWhen' in t) errors.push(...intListErrors(`${at}.doneWhen`, t.doneWhen, inDoneWhen, doneWhenWhat));
+    if ('tests' in t) {
+      if (!Array.isArray(t.tests)) errors.push(`${at}.tests must be an array`);
+      else t.tests.forEach((x, j) => { if (typeof x !== 'string') errors.push(`${at}.tests[${j}] must be a string`); });
+    }
+    if ('after' in t) errors.push(...intListErrors(`${at}.after`, t.after, (x) => x >= 1 && x < t.n, `a task number from 1 to ${isInt(t.n) ? t.n - 1 : 'n - 1'}`));
+    if ('needs' in t) {
+      if (!Array.isArray(t.needs)) { errors.push(`${at}.needs must be an array`); return; }
+      t.needs.forEach((need, j) => {
+        const nat = `${at}.needs[${j}]`;
+        if (!isObject(need)) { errors.push(`${nat} must be an object`); return; }
+        for (const key of PLAN_NEED_KEYS) if (!(key in need)) errors.push(`${nat}.${key} is required`);
+        for (const key of Object.keys(need)) if (!PLAN_NEED_KEYS.includes(key)) errors.push(`${nat}.${key} is not a need field`);
+        if ('word' in need && !NEEDS_WORDS.includes(need.word)) errors.push(`${nat}.word "${need.word}" is not one of ${NEEDS_WORDS.join(', ')}`);
+        if ('words' in need && !(isNonEmptyString(need.words) && need.words.length <= PLAN_WORDS_MAX)) errors.push(`${nat}.words must be a non-empty string of at most ${PLAN_WORDS_MAX} characters`);
+        if ('doneWhen' in need) errors.push(...intListErrors(`${nat}.doneWhen`, need.doneWhen, inDoneWhen, doneWhenWhat));
+      });
+    }
+  });
+  return result(errors);
+}
+
 const isWeight = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 function validateWeights(obj) {
@@ -1457,14 +1518,14 @@ module.exports = {
   loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
-  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,
+  BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, isTripBack, isRepoRelative, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,
   MARK_REASONS, STAND_IN_REASONS, DECIDED_BY, DEPUTY_OUTCOMES, DRAFT_USES, DRAFT_OUTCOMES, QUESTION_REQUIRED, QUESTION_ANSWER_REQUIRED, validateQuestion,
   FINISHED_WORKER_REQUIRED, TOKEN_KINDS, READINGS_REQUIRED, CHECKPOINT_REQUIRED, LAST_REQUIRED, FIELD_TYPES,
   ABOUT_KEYS, ABOUT_CARD_KEYS, aboutErrors,
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardNeed, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
-  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validateWeights, validateAllowance,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
   TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
   REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,

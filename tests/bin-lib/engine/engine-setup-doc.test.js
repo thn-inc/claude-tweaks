@@ -148,3 +148,10 @@ test("#7028: the setup steps say what engine status shows about the session lane
   }
   for (const l of PULL_SAMPLE) assert.ok(body.includes(l), `the pull section lacks the sample line ${l}`);
 });
+
+test('#7015: the setup doc says set-aside has no effect on a held item only where engine-takes-wider is absent, and what it does with the line on', () => {
+  const text = readText(DOC);
+  assert.match(text, /once the engine holds the item, the label has no effect where `engine-takes-wider` is absent; where it is on, an admin's `set-aside` on a held item is a stop that keeps `ready`/);
+  assert.match(text, /removes the item's branch, releases its claim and replies once/);
+  assert.doesNotMatch(text, /once the engine holds the item the label has no effect\./);
+});

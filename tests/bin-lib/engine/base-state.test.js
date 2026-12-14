@@ -141,6 +141,15 @@ test('verdictKey ignores order, duplicates and durations', () => {
   assert.strictEqual(bs.failingCount([]), 0);
 });
 
+test('splitVerdictKey is verdictKey\'s inverse, for a tests key and an install key', () => {
+  const bv = require(path.join(LIB, 'base-verdict'));
+  for (const k of [bs.verdictKey('tests', [...TESTS, 'not ok 12 - tests/x2.test.js (1.5ms)']), bs.verdictKey('install', [])]) {
+    const { failure, tests } = bv.splitVerdictKey(k);
+    assert.strictEqual(bv.verdictKey(failure, tests), k);
+  }
+  assert.deepStrictEqual(bv.splitVerdictKey(bs.verdictKey('install', [])), { failure: 'install', tests: [] });
+});
+
 test('Review Focus 5: a v 2 file reads as empty, is not written over, and is said once', () => {
   const dir = tmp();
   const text = JSON.stringify({ v: 2, repos: { x: 1 } });
@@ -275,11 +284,13 @@ function world(t, { card = CARD } = {}) {
   });
   const dir = path.join(root, 'engine');
   fs.mkdirSync(dir);
-  const w = { root, sh, bare, seed, commit, dir, runs: [], head: { value: null, fail: false }, clock: { now: T0 }, interrupt: { on: false }, said: [], card };
+  const issueCalls = {};
+  for (const name of ['onFailing', 'onRetried', 'onPassed']) issueCalls[name] = async (_ctx, args) => { w.calls.push({ name, args }); };
+  const w = { calls: [], issueCalls, root, sh, bare, seed, commit, dir, runs: [], head: { value: null, fail: false }, clock: { now: T0 }, interrupt: { on: false }, said: [], card };
   const read = (workDir, name) => fs.readFileSync(path.join(workDir, name), 'utf8').trim().split('\n');
   w.ctx = {
     dir, exec, github: { ...github, defaultBranch: () => 'trunk' }, proc: { worker: { commandOutput: null, silence: null } }, account: 'a1',
-    now: () => w.clock.now, scrub: (x) => x, machineFacts: () => FACTS,
+    now: () => w.clock.now, scrub: (x) => x, machineFacts: () => FACTS, baseIssue: w.issueCalls,
     runTestCommand: async ({ workingCopy }) => {
       w.runs.push(sh(workingCopy, 'rev-parse', 'HEAD'));
       if (w.interrupt.on) return { outcome: 'interrupted', reason: 'pause' };
@@ -363,6 +374,43 @@ test('AC2.2: no recorded lastPass is cannot-tell with lastPassed null and no run
   await x.enter(xc, 'tests', ls);
   assert.strictEqual(x.failing().changed, 'cannot-tell');
   assert.deepStrictEqual(x.runs, []);
+});
+
+test('an install failure keeps the install\'s last 20 lines', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  const out = Array.from({ length: 25 }, (_, n) => 'line ' + (n + 1)).join('\n');
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: out });
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  assert.deepStrictEqual([r.outcome, r.failure, r.tests], ['failed', 'install', []]);
+  assert.deepStrictEqual(r.installTail, Array.from({ length: 20 }, (_, n) => 'line ' + (n + 6)));
+});
+
+test('an install tail line is scrubbed, redacted, then cut: a secret across character 300 leaves no prefix', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  w.ctx.scrub = (x) => x.split(w.root).join('<root>');
+  // after the scrub, the secret starts at character 290 and runs past 300
+  const line = w.root + '/x ' + 'a'.repeat(280) + ' ghp_' + 'A'.repeat(36);
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: line });
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  const tail = r.installTail[r.installTail.length - 1];
+  assert.ok(tail.startsWith('<root>/x '), tail);
+  assert.ok(!tail.includes(w.root) && !tail.includes('ghp_'), tail);
+  assert.ok(tail.length <= 300);
+});
+
+test('the verdict key ignores installTail: a retry that fails the same way refreshes the stored tail', async (t) => {
+  const w = world(t, { card: CARD_INSTALL });
+  const c1 = w.commit('pass', 'broken');
+  w.head.value = c1;
+  let n = 0;
+  w.ctx.runInstallCommand = async () => ({ outcome: 'failed', code: 1, output: 'run ' + (++n) });
+  await w.enter(c1, 'install', [], { installTail: ['run 0'] });
+  assert.deepStrictEqual(w.failing().installTail, ['run 0']);
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await bs.retryFailing(w.ctx, { repo: SLUG, card: w.card }), 'same');
+  assert.deepStrictEqual(w.failing().installTail, ['run 1']);
 });
 
 test('AC3.1: an install failure whose lastPass installs is main, failure install, failingTests 0', async (t) => {
@@ -852,4 +900,254 @@ test('an unrunnable base keeps its detail unscrubbed: the item\'s wait and the p
   const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
   assert.strictEqual(r.outcome, 'unrunnable');
   assert.ok(r.detail.includes('no sandbox in /Users/someone/engine'), r.detail);
+});
+
+// ---- the failing-base issue (#7001): the three block forms and the three calls ----
+
+test('the issue line: main form third line, machine form prefixes the detection, cannot-tell form after the second', () => {
+  assert.deepStrictEqual(bs.failingBlock(REPO, failing({ issue: 6990 }), 7), [FIRST, '  the last base that passed here, f3c2d10, still passes: main changed',
+    '  issue #6990 is filed · add `ready` and the grant, and the session lane builds the fix at its next pull', ...TAIL_MAIN]);
+  const machine = bs.failingBlock(REPO, failing({ issue: 6991, changed: 'machine', lastPassedRun: { tests: 11, same: true }, machineThen: THEN, machineNow: facts('2.48.0', '27.3', '22.1.0') }), 7);
+  assert.deepStrictEqual(machine, [FIRST, '  the last base that passed here, f3c2d10, fails the same 11 now: this machine changed, not main',
+    '  issue #6991 is filed · differs from the last pass, on 2026-12-14: git 2.47.1 → 2.48.0 · the system 27.2 → 27.3', TAIL_MACHINE]);
+  const same = bs.failingBlock(REPO, failing({ issue: 6991, changed: 'machine', lastPassedRun: { tests: 11, same: true }, machineThen: THEN, machineNow: THEN }), 7);
+  assert.strictEqual(same[2], '  issue #6991 is filed · no recorded fact differs from the last pass, on 2026-12-14');
+  assert.deepStrictEqual(bs.failingBlock(REPO, failing({ issue: 6992, changed: 'cannot-tell', lastPassed: null }), 7),
+    [FIRST, '  no base has passed on this machine yet: the engine cannot tell whether main or this machine changed',
+      '  issue #6992 is filed · add `ready` and the grant, or repair the machine', ...TAIL_MAIN]);
+  assert.strictEqual(bs.failingBlock(REPO, failing({ issue: 'x' }), 7).length, 4, 'a non-integer issue prints no line');
+  assert.strictEqual(bs.waitingText(failing({ issue: 6990 })), bs.waitingText(failing()), 'the event text carries no issue line');
+});
+
+test('recordIssue sets the fields on the failing entry, and is false with none', async (t) => {
+  const w = world(t);
+  assert.strictEqual(bs.recordIssue(w.dir, SLUG, { issue: 5 }), false);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  assert.strictEqual(bs.recordIssue(w.dir, SLUG, { issue: 5, filedTests: 'k', filedChanged: 'main' }), true);
+  const f = w.failing();
+  assert.deepStrictEqual([f.issue, f.filedTests, f.filedChanged], [5, 'k', 'main']);
+});
+
+test('enterFailing calls onFailing once, before the block prints, and record writes the issue onto the entry', async (t) => {
+  const w = world(t);
+  w.issueCalls.onFailing = async (ctx, args) => {
+    w.calls.push({ name: 'onFailing', args });
+    assert.deepStrictEqual(w.said, [], 'the block is not printed yet');
+    assert.strictEqual(args.record({ issue: 6990, filedTests: 'k', filedChanged: 'main' }), true);
+  };
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing']);
+  const a = w.calls[0].args;
+  assert.deepStrictEqual([a.repo, a.held, a.failing.base, typeof a.say], [SLUG, 0, c2, 'function']);
+  assert.ok(w.said.includes('  issue #6990 is filed · add `ready` and the grant, or repair the machine'), w.said.join('\n'));
+  await w.enter(c2, 'tests', ls);
+  assert.strictEqual(w.calls.length, 1, 'the same verdict calls nothing');
+});
+
+test('an enterFailing whose rerun of the last pass is interrupted calls no issue; the retry that settles it files it in the settled form', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  w.pass(c1);
+  w.interrupt.on = true;
+  await w.enter(c2, 'tests', ls);
+  assert.strictEqual(w.failing().rejudge, true);
+  assert.deepStrictEqual(w.calls, [], 'a provisional verdict files nothing');
+  w.interrupt.on = false;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'changed');
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing']);
+  assert.deepStrictEqual([w.calls[0].args.failing.changed, w.calls[0].args.failing.rejudge], ['main', false]);
+});
+
+test('a changed verdict found by a retry keeps the issue the earlier failing state filed', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit(failStatus(lines(3, 'b')));
+  w.head.value = c3;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'changed');
+  assert.deepStrictEqual([w.failing().issue, w.failing().filedTests], [8, 'k']);
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing', 'onFailing']);
+  assert.strictEqual(w.calls[1].args.failing.issue, 8);
+});
+
+test('retryFailing routes same to onRetried, changed to onFailing, a pass to onPassed before the entry goes, and an interrupted run to none', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  w.calls.length = 0;
+  w.clock.now += 61 * MIN;
+  w.interrupt.on = true;
+  assert.strictEqual(await w.retry(), 'interrupted');
+  assert.deepStrictEqual(w.calls, [], 'an interrupted run calls nothing');
+  w.interrupt.on = false;
+  assert.strictEqual(await w.retry(), 'same');
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onRetried']);
+  const c3 = w.commit(failStatus(lines(3, 'b')));
+  w.head.value = c3;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'changed');
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onRetried', 'onFailing']);
+  const c4 = w.commit('pass');
+  w.head.value = c4;
+  w.clock.now += MIN;
+  let atCall = null;
+  w.issueCalls.onPassed = async (ctx, args) => { atCall = { failing: w.failing(), args }; w.calls.push({ name: 'onPassed', args }); };
+  assert.strictEqual(await w.retry(), 'cleared');
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onRetried', 'onFailing', 'onPassed']);
+  assert.ok(atCall.failing, 'the failing entry is still there when onPassed runs');
+  assert.strictEqual(atCall.args.failing.base, c4, 'onPassed gets the base that passed');
+});
+
+test('a passed base whose issue could not be closed clears failing, keeps closePending, and a later cycle closes it', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  w.clock.now += MIN;
+  w.issueCalls.onPassed = async () => false;
+  assert.strictEqual(await w.retry(), 'cleared');
+  assert.strictEqual(w.failing(), null);
+  assert.deepStrictEqual(bs.readBases(w.dir).repos[SLUG].closePending, { issue: 8, base: c3, filedTests: 'k', filedChanged: 'main', triedAt: isoAt(w.clock.now) });
+  const seen = [];
+  w.issueCalls.onPassed = async (_ctx, args) => { seen.push(args.failing); return true; };
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'pending', 'not before the hour is out');
+  assert.deepStrictEqual(seen, [], 'no call inside the hour');
+  w.clock.now += 61 * MIN;
+  w.issueCalls.onPassed = async (_ctx, args) => { seen.push(args.failing); return false; };
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'pending');
+  assert.ok(bs.closePendingOf(w.dir, SLUG), 'still held');
+  w.clock.now += 61 * MIN;
+  assert.deepStrictEqual([seen[0].issue, seen[0].base], [8, c3]);
+  w.issueCalls.onPassed = async () => true;
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'closed');
+  assert.strictEqual(bs.closePendingOf(w.dir, SLUG), null);
+  assert.strictEqual('closePending' in bs.readBases(w.dir).repos[SLUG], false);
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'none');
+});
+
+test('a new failure while closePending is held follows its issue and clears it', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  w.clock.now += MIN;
+  w.issueCalls.onPassed = async () => false;
+  await w.retry();
+  w.calls.length = 0;
+  const other = lines(3, 'b');
+  const c4 = w.commit(failStatus(other));
+  w.head.value = c4;
+  assert.deepStrictEqual(await w.enter(c4, 'tests', other), { started: true });
+  assert.deepStrictEqual([w.failing().issue, w.failing().filedTests, w.failing().filedChanged], [8, undefined, undefined], 'only the number: follow must tell the issue this failure');
+  assert.strictEqual(bs.closePendingOf(w.dir, SLUG), null);
+  assert.deepStrictEqual(w.calls.map((c) => [c.name, c.args.failing.issue]), [['onFailing', 8]]);
+});
+
+test('a close that stays pending is stamped again, and a pass with no issue number records no closePending', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  const c3 = w.commit('pass');
+  w.head.value = c3;
+  w.clock.now += MIN;
+  w.issueCalls.onPassed = async () => false;
+  await w.retry();
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await bs.retryPendingClose(w.ctx, { repo: SLUG, say: w.say }), 'pending');
+  assert.strictEqual(bs.readBases(w.dir).repos[SLUG].closePending.triedAt, isoAt(w.clock.now));
+
+  const v = world(t);
+  const d2 = v.commit(failStatus(lines(2)));
+  v.head.value = d2;
+  await v.enter(d2, 'tests', lines(2));
+  const d3 = v.commit('pass');
+  v.head.value = d3;
+  v.clock.now += MIN;
+  v.issueCalls.onPassed = async () => false;
+  assert.strictEqual(await v.retry(), 'cleared');
+  assert.strictEqual('closePending' in bs.readBases(v.dir).repos[SLUG], false, 'no issue: nothing to close later');
+});
+
+test('an unrunnable retry calls nothing', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  w.calls.length = 0;
+  w.head.value = '1'.repeat(40);
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'unrunnable');
+  assert.deepStrictEqual(w.calls, []);
+});
+
+test('enterFailing with another verdict carries the earlier entry\'s issue fields into the new entry and onFailing', async (t) => {
+  const w = world(t);
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', lines(2));
+  bs.recordIssue(w.dir, SLUG, { issue: 8, filedTests: 'k', filedChanged: 'main' });
+  w.calls.length = 0;
+  const other = lines(3, 'b');
+  const c3 = w.commit(failStatus(other));
+  w.head.value = c3;
+  assert.deepStrictEqual(await w.enter(c3, 'tests', other), { started: true });
+  assert.deepStrictEqual(w.failing().tests, other);
+  assert.deepStrictEqual([w.failing().issue, w.failing().filedTests, w.failing().filedChanged], [8, 'k', 'main']);
+  assert.deepStrictEqual(w.calls.map((c) => c.name), ['onFailing']);
+  assert.strictEqual(w.calls[0].args.failing.issue, 8);
+});
+
+test('a retry that only judges again and is interrupted again calls none of the three hooks', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const c2 = w.commit(failStatus(lines(2)));
+  w.head.value = c2;
+  w.pass(c1);
+  w.interrupt.on = true;
+  await w.enter(c2, 'tests', lines(2));
+  assert.strictEqual(w.failing().rejudge, true);
+  w.calls.length = 0;
+  w.clock.now += MIN;
+  assert.strictEqual(await w.retry(), 'interrupted');
+  assert.strictEqual(w.failing().rejudge, true);
+  assert.deepStrictEqual(w.calls, []);
+});
+
+test('a same-verdict retry whose write bases.json refuses calls no hook', async (t) => {
+  const w = world(t);
+  const ls = lines(2);
+  const c2 = w.commit(failStatus(ls));
+  w.head.value = c2;
+  await w.enter(c2, 'tests', ls);
+  w.calls.length = 0;
+  const run = w.ctx.runTestCommand;
+  // the file turns unreadable between the due check and the write
+  w.ctx.runTestCommand = async (a) => { fs.writeFileSync(path.join(w.dir, bs.BASES_FILE), 'not json'); return run(a); };
+  w.clock.now += 61 * MIN;
+  assert.strictEqual(await w.retry(), 'same');
+  assert.deepStrictEqual(w.calls, []);
 });

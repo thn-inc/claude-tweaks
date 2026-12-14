@@ -17,6 +17,8 @@ const events = require('./events');
 const baseTest = require('./base-test');
 const { stopped } = require('./item-state');
 const { runTest } = require('./test-step');
+const { redactOrWithhold } = require('../walkthrough/redact');
+const { testIdOf, verdictKey, splitVerdictKey, failingCount, factLines } = require('./base-verdict');
 
 const BASES_FILE = 'bases.json';
 const BASE_RETRY_MS = 3600000;
@@ -110,6 +112,22 @@ function failingOf(dir, repo, { say = noSay } = {}) {
   const entry = readBases(dir, { say }).repos[repo];
   return entry && isObject(entry.failing) ? entry.failing : null;
 }
+// The close an earlier pass could not finish: { issue, base, filedTests, filedChanged } on the repository's entry, or null.
+const closePendingOf = (dir, repo, { say = noSay } = {}) => {
+  const entry = readBases(dir, { say }).repos[repo];
+  return entry && isObject(entry.closePending) && Number.isInteger(entry.closePending.issue) ? entry.closePending : null;
+};
+const recordClosePending = (dir, repo, pending, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+  if (pending === null && !('closePending' in entry)) return false;
+  if (pending === null) delete entry.closePending; else entry.closePending = pending;
+  return true;
+});
+// Sets the failing-base issue's fields (issue, filedTests, filedChanged) on the failing entry; false when there is none or the file may not be written.
+const recordIssue = (dir, repo, patch, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+  if (!isObject(entry.failing)) return false;
+  Object.assign(entry.failing, patch);
+  return true;
+});
 
 // The machine's facts: git's version (null when unreadable), the system as os.release()'s major.minor, node without the "v".
 function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
@@ -123,16 +141,6 @@ function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, arg
   return { git, system: sys ? `${sys[1]}.${sys[2]}` : null, node: String(version).replace(/^v/, '') };
 }
 
-// A failing line up to its failure text: the file and the test name, without the runner's marker, duration or directive.
-function testIdOf(line) {
-  return String(line).trim()
-    .replace(/^not ok \d+ - /, '').replace(/^✖ /, '')
-    .replace(/\s+#\s*(?:SKIP|TODO)\b.*$/i, '').replace(/\s+\(\d+(?:\.\d+)?ms\)$/, '').trim();
-}
-const idSet = (lines) => [...new Set((lines || []).map(testIdOf))].sort();
-const verdictKey = (failure, lines) => [failure, ...idSet(lines)].join('\n');
-const failingCount = (lines) => idSet(lines).length;
-
 // Item folders of this repository the engine holds on this machine: a checkpoint that reads and has not ended.
 function itemsHeld(dir, repo) {
   return readAll(dir, { accept: (cp) => !cp.ending && (itemOf(cp.item) || {}).repo === repo }).length;
@@ -141,18 +149,7 @@ function itemsHeld(dir, repo) {
 const sha7 = (sha) => String(sha).slice(0, 7);
 const dayOf = (at) => String(at).slice(0, 10);
 
-function factLines(then, now) {
-  const parts = [];
-  const show = (v) => (v === null || v === undefined ? 'unknown' : v);
-  for (const [key, label] of [['git', 'git'], ['system', 'the system'], ['node', 'node']]) {
-    const a = then ? then[key] : undefined;
-    const b = now ? now[key] : undefined;
-    if ((a === undefined ? null : a) !== (b === undefined ? null : b)) parts.push(`${label} ${show(a)} → ${show(b)}`);
-  }
-  return parts;
-}
-
-// The block `engine status` prints for a failing repository (no issue line: that is another part's). machineThen is the last
+// The block `engine status` prints for a failing repository, with the issue line once its issue is filed. machineThen is the last
 // pass's facts with its `at`; machineNow the facts now.
 function failingBlock(repo, failing, held) {
   const n = failingCount(failing.tests);
@@ -164,6 +161,7 @@ function failingBlock(repo, failing, held) {
   const again = '  it tests main again after every merge, and every hour';
   // a verdict that names a last pass without one recorded reads as the cannot-tell form
   const changed = lp ? failing.changed : 'cannot-tell';
+  const filed = Number.isInteger(failing.issue) ? `issue #${failing.issue} is filed · ` : '';
   if (changed === 'machine') {
     const run = failing.lastPassedRun;
     const now = run && run.same === false ? `fails ${run.tests} now` : `fails the same ${n} now`;
@@ -175,7 +173,7 @@ function failingBlock(repo, failing, held) {
       failing.lastPassed === failing.base
         ? `  main at ${sha7(failing.base)} passed here on ${day} and fails now: this machine changed, not main`
         : `  the last base that passed here, ${lp}, ${now}: this machine changed, not main`,
-      diff.length ? `  differs from the last pass, on ${day}: ${diff.join(' · ')}` : `  no recorded fact differs from the last pass, on ${day}`,
+      diff.length ? `  ${filed}differs from the last pass, on ${day}: ${diff.join(' · ')}` : `  ${filed}no recorded fact differs from the last pass, on ${day}`,
       '  the engine starts no visit in this repository until a base passes here · it tries again every hour',
     ];
   }
@@ -184,7 +182,9 @@ function failingBlock(repo, failing, held) {
     : lp
       ? `  the last base that passed here, ${lp}, could not be run again: the engine cannot tell whether main or this machine changed`
       : '  no base has passed on this machine yet: the engine cannot tell whether main or this machine changed';
-  return [first, second, keep, again];
+  if (!filed) return [first, second, keep, again];
+  const act = changed === 'main' ? 'and the session lane builds the fix at its next pull' : 'or repair the machine';
+  return [first, second, `  ${filed}add \`ready\` and the grant, ${act}`, keep, again];
 }
 
 // The event's text: the block's first line without its "setup · {repo}: " lead, then its second line trimmed.
@@ -205,11 +205,15 @@ const isoOf = (ctx) => files.isoOf(ctx.now());
 // ctx.sayOnce is (key, text); without one the process-wide once is used
 const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => sayOnce(say, key, text));
 
+// One install-tail line as the failing state keeps it: scrubbed, then redacted, then cut, so the cut cannot halve a secret the
+// redaction would no longer recognise. base-issue.js redacts it again when it publishes, which changes nothing.
+const tailLine = (scrub) => (l) => files.collapse(redactOrWithhold(scrub(l)).text, 300);
+
 // Runs the card's base command on `commit` in the repository's own working copy, outside every item's copy.
 // ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }; the verdict and the retry
 // also read account, machineFacts (absent: the facts are read here) and sayOnce (absent: the process-wide once). Its two builders,
 // run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, detail, endedAt } (an interrupted one adds `reason`)
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`)
 async function runBaseAt(ctx, { repo, commit, card }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
@@ -230,13 +234,13 @@ async function runBaseAt(ctx, { repo, commit, card }) {
   // a stop of the engine may have killed the install or the test command: what failed is then no verdict on the base
   if (run.setupFault && await stopped(ctx.signal)) return { outcome: 'interrupted', failure: null, tests: [], detail: null, endedAt };
   if (run.setupFault) {
-    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
+    if (run.faultStep === 'install') return { outcome: 'failed', failure: 'install', tests: [], installTail: (run.installTail || []).map(tailLine(scrub)), detail: files.collapse(scrub(run.detail || 'the install failed'), 300), endedAt };
     return unrunnable(run.detail || 'the test command could not be run');
   }
   if (run.outcome === 'interrupted') return { outcome: 'interrupted', failure: null, tests: [], detail: null, reason: run.reason, endedAt };
   if (run.outcome === 'passed') return { outcome: 'passed', failure: null, tests: [], detail: null, endedAt };
-  const lines = baseTest.failingLines(run.output, Infinity, scrub);
-  return { outcome: 'failed', failure: 'tests', tests: namedTests(lines), detail: null, endedAt };
+  const lines = baseTest.failingLinesWithText(run.output, Infinity, scrub);
+  return { outcome: 'failed', failure: 'tests', tests: namedTests(lines), installTail: [], detail: null, endedAt };
 }
 
 const installOf = (card) => { const i = card && card.tests && card.tests.install; return typeof i === 'string' && i ? i : null; };
@@ -322,6 +326,13 @@ function sayBlock(ctx, repo, written, say) {
   if (failing) for (const line of failingBlock(repo, failing, itemsHeld(ctx.dir, repo))) say(line);
 }
 
+// The failing-base issue's call for one of the three moments (onFailing, onRetried, onPassed): it prints its own failures.
+// ctx.baseIssue replaces the module (a test's seam).
+async function callIssue(ctx, which, repo, failing, say) {
+  const api = ctx.baseIssue || require('./base-issue');
+  return api[which](ctx, { repo, failing, held: itemsHeld(ctx.dir, repo), record: (patch) => recordIssue(ctx.dir, repo, patch, { say }), say });
+}
+
 const syncOf = (ctx, say) => syncWaits({ dir: ctx.dir, now: ctx.now(), account: ctx.account, say });
 
 async function mainHeadOf(ctx, repo, fallback, say) {
@@ -334,9 +345,10 @@ async function mainHeadOf(ctx, repo, fallback, say) {
 }
 
 // A repository's base fails: judge it (unless it already fails the same way), record it and start its wait.
-async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay }) {
+async function enterFailing(ctx, { repo, card, base, failure, tests, installTail = [], say = noSay }) {
   const mainHead = await mainHeadOf(ctx, repo, base, say);
   const existing = failingOf(ctx.dir, repo, { say });
+  const pending = closePendingOf(ctx.dir, repo, { say });
   if (existing && sameVerdict(existing, failure, tests)) {
     // the item's base can lag main's head the loop already stamped: only a base that is main's head moves the stamp
     if (base === mainHead) recordFailing(ctx.dir, repo, { ...existing, base, mainHead }, { say });
@@ -345,12 +357,22 @@ async function enterFailing(ctx, { repo, card, base, failure, tests, say = noSay
   const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
   const now = isoOf(ctx);
   const failing = {
-    since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, machineThen: judged.machineThen, machineNow: judged.machineNow,
+    since: existing ? existing.since : now, base, changed: judged.changed, failure, lastPassed: judged.lastPassed, tests, installTail, machineThen: judged.machineThen, machineNow: judged.machineNow,
     mainTestedAt: now, mainHead, triedAt: now, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge,
+    // the issue a repository's earlier failing state filed is followed by the new one
+    ...(existing && Number.isInteger(existing.issue) ? { issue: existing.issue, filedTests: existing.filedTests, filedChanged: existing.filedChanged }
+      // the issue a passed base could not close is followed too, so no second one is filed beside it
+      // only its number: the issue's last comment said the base passes, so follow tells it this failure
+      : pending ? { issue: pending.issue } : {}),
   };
   // bases.json may not be written: no failing state is kept, and the caller says so in place of pointing at engine status
   if (!recordFailing(ctx.dir, repo, failing, { say })) return { started: false, blocked: true };
-  sayBlock(ctx, repo, syncOf(ctx, say), say);
+  if (pending) recordClosePending(ctx.dir, repo, null, { say });
+  const written = syncOf(ctx, say);
+  // a provisional verdict (the rerun of the last pass was interrupted) calls no issue: the rejudge's settle makes the call once the
+  // verdict is real, so the issue is never filed in the cannot-tell form for a repository the engine can tell about
+  if (!failing.rejudge) await callIssue(ctx, 'onFailing', repo, failingOf(ctx.dir, repo, { say }) || failing, say);
+  sayBlock(ctx, repo, written, say);
   return { started: true };
 }
 
@@ -386,16 +408,18 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
     const judged = await judgeFailingBase(ctx, { repo, card, failure, tests, base, say });
     return { ...current, base, failure, tests, changed: judged.changed, lastPassed: judged.lastPassed, machineThen: judged.machineThen, machineNow: judged.machineNow, lastPassedRun: judged.lastPassedRun, rejudge: judged.rejudge };
   };
-  const settle = (next, verdictChanged) => {
+  const settle = async (next, verdictChanged) => {
     if (!recordFailing(ctx.dir, repo, next, { say })) return 'idle';
-    sayBlock(ctx, repo, syncOf(ctx, say), say);
+    const written = syncOf(ctx, say);
+    if (!next.rejudge) await callIssue(ctx, verdictChanged ? 'onFailing' : 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || next, say);
+    sayBlock(ctx, repo, written, say);
     if (next.rejudge) return 'interrupted';
     return verdictChanged ? 'changed' : 'same';
   };
 
   if (rejudgeOnly) {
     const next = await rejudge(failing, failing);
-    return settle(next, fingerprint(next) !== fingerprint(failing));
+    return await settle(next, fingerprint(next) !== fingerprint(failing));
   }
 
   const commit = head || failing.mainHead;
@@ -409,6 +433,13 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
   }
   if (r.outcome === 'passed') {
     recordPass(ctx.dir, repo, { base: commit, endedAt: r.endedAt, command: baseTest.baselineCommand(card), install: installOf(card), machine: facts(ctx) }, { say });
+    // the issue is closed before the failing entry goes: a crash between leaves the state failing, and the next pass repeats an idempotent close
+    const finished = await callIssue(ctx, 'onPassed', repo, { ...(failingOf(ctx.dir, repo, { say }) || failing), base: commit }, say);
+    // the close failed (GitHub): the engine goes on, and the open issue is closed in a later cycle
+    const left = failingOf(ctx.dir, repo, { say }) || failing;
+    if (finished === false && Number.isInteger(left.issue)) {
+      recordClosePending(ctx.dir, repo, { issue: left.issue, base: commit, filedTests: left.filedTests, filedChanged: left.filedChanged, triedAt: now }, { say });
+    }
     const cleared = clearFailing(ctx.dir, repo, { say });
     // false is also an entry a sibling already cleared: only a second read tells a refused write from that
     if (!cleared && load(ctx.dir, noSay).blocked) {
@@ -418,17 +449,39 @@ async function retryFailing(ctx, { repo, card, say = noSay, due = null }) {
     syncOf(ctx, say);
     return 'cleared';
   }
-  const stamped = { ...failing, base: commit, mainHead: commit, mainTestedAt: now, triedAt: now };
+  const stamped = { ...failing, base: commit, mainHead: commit, mainTestedAt: now, triedAt: now, installTail: r.installTail };
   if (sameVerdict(failing, r.failure, r.tests)) {
     if (failing.rejudge === true) {
       const next = await rejudge(stamped, stamped);
-      return settle(next, fingerprint(next) !== fingerprint(failing));
+      return await settle(next, fingerprint(next) !== fingerprint(failing));
     }
-    recordFailing(ctx.dir, repo, stamped, { say });
+    // a refused write calls nothing, as settle does
+    if (recordFailing(ctx.dir, repo, stamped, { say })) await callIssue(ctx, 'onRetried', repo, failingOf(ctx.dir, repo, { say }) || stamped, say);
     return 'same';
   }
   const next = await rejudge(stamped, { base: commit, failure: r.failure, tests: r.tests });
-  return settle(next, true);
+  return await settle(next, true);
+}
+
+// A close an earlier pass could not finish, tried again (the loop calls it each cycle, whether the repository fails or not).
+// ctx as callIssue's. -> 'none' | 'closed' | 'pending'
+async function retryPendingClose(ctx, { repo, say = noSay }) {
+  const pending = closePendingOf(ctx.dir, repo, { say });
+  if (!pending) return 'none';
+  // at most hourly, the failing retry's own rule
+  const tried = Date.parse(pending.triedAt);
+  if (Number.isFinite(tried) && ctx.now() - tried < BASE_RETRY_MS) return 'pending';
+  const form = pending.filedChanged;
+  const { failure, tests } = splitVerdictKey(typeof pending.filedTests === 'string' ? pending.filedTests : '');
+  // the entry onPassed reads: the base that passed, and the verdict the issue was filed or last commented for
+  const failing = { issue: pending.issue, base: pending.base, failure, tests, changed: form, lastPassed: form === 'cannot-tell' ? null : pending.base, filedTests: pending.filedTests, filedChanged: form };
+  const finished = await callIssue(ctx, 'onPassed', repo, failing, say);
+  if (finished === false) {
+    recordClosePending(ctx.dir, repo, { ...pending, triedAt: isoOf(ctx) }, { say });
+    return 'pending';
+  }
+  recordClosePending(ctx.dir, repo, null, { say });
+  return 'closed';
 }
 
 // Removes the working copy folder of every repository that is not in `repos`.
@@ -445,7 +498,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, clearFailing, failingOf, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
-  runBaseAt, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
+  runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

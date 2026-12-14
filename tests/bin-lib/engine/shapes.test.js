@@ -14,7 +14,7 @@ const {
   validateGithubIdentity, validateRepositories, isIsoTime,
   ENGINE_PERMISSIONS, TOKEN_FILE_REQUIRED, validateGithubToken, permissionsBeyond, permissionsMissing,
   validateGithubTokenReport, SETTING_NAMES, BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, aboutErrors, ABOUT_KEYS, ABOUT_CARD_KEYS,
-  validateHandoffCard, cardOpenReading, cardNeed, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard,
+  validateHandoffCard, cardOpenReading, cardNeed, validateFindings, validateWeights, validateAllowance, parseProjectCard, validateProjectCard, validatePlan, PLAN_TITLE_MAX,
 } = require(path.join(LIB, 'engine', 'shapes'));
 
 const { readText } = require(path.join(__dirname, '..', '..', 'helpers', 'read-skill'));
@@ -392,7 +392,7 @@ test('the refused, paused and resumed kinds require their fields and pass as the
 test('the closed reason and by vocabularies are enforced', () => {
   assert.deepStrictEqual(REFUSED_REASONS, [
     'body-too-long', 'screen-path', 'blocked', 'part-of-an-order', 'conventions-too-long', 'claimed', 'not-small',
-    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left',
+    'not-ready', 'not-granted', 'set-aside', 'failing-base', 'part-not-merged', 'given-back', 'edit-left', 'large', 'no-write-path', 'scored-file',
   ]);
   assert.deepStrictEqual(WAITING_REASONS, ['tokens', 'no-allowance', 'questions', 'setup']);
   assert.deepStrictEqual(PAUSE_BY, ['maintainer', 'engine']);
@@ -1633,6 +1633,102 @@ test('tasks rides only on a finished event at plan.write or plan.split', () => {
   for (const e of [taskStarted, taskFinished('task'), taskFinished('check')]) {
     assert.ok(validateEvent({ ...e, tasks: 4 }).errors.includes(only), e.step);
   }
+});
+
+// ---- validatePlan (#7021) ----
+const planTask = (n, over = {}) => ({ n, title: 'Task ' + n, files: ['plugin/a.js'], doneWhen: [1], tests: ['tests/a.test.js'], after: [], needs: [], ...over });
+const planOf = (count, over = {}) => ({ v: 1, tasks: Array.from({ length: count }, (_, i) => planTask(i + 1)), ...over });
+const planErrors = (plan, opts = { doneWhenCount: 4 }) => validatePlan(plan, opts).errors;
+
+test('validatePlan accepts a 9-task plan and a known needs word', () => {
+  assert.deepStrictEqual(validatePlan(planOf(9), { doneWhenCount: 4 }), { ok: true, errors: [] });
+  const plan = planOf(1);
+  plan.tasks[0].needs = [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }];
+  assert.strictEqual(validatePlan(plan, { doneWhenCount: 4 }).ok, true);
+});
+
+test('validatePlan rejects an unknown needs word', () => {
+  const plan = planOf(1);
+  plan.tasks[0].needs = [{ word: 'shell', words: 'x', doneWhen: [] }];
+  const res = validatePlan(plan, { doneWhenCount: 4 });
+  assert.strictEqual(res.ok, false);
+  assert.ok(res.errors.some((e) => /shell/.test(e) && /tasks\[0\]\.needs\[0\]\.word/.test(e)), res.errors.join('\n'));
+});
+
+test('validatePlan names the field path of each error', () => {
+  const plan = planOf(2);
+  plan.tasks[1].after = [3];
+  assert.ok(planErrors(plan).some((e) => /tasks\[1\]\.after/.test(e)));
+  const gap = planOf(2);
+  gap.tasks[1].n = 3;
+  assert.ok(planErrors(gap).some((e) => /tasks\[1\]\.n/.test(e)));
+  const range = planOf(1);
+  range.tasks[0].doneWhen = [5];
+  assert.ok(planErrors(range).some((e) => /tasks\[0\]\.doneWhen/.test(e)));
+  for (const bad of ['../x', '/abs', 'a/../b', '', 'a\\..\\b']) {
+    const p = planOf(1);
+    p.tasks[0].files = [bad];
+    assert.ok(planErrors(p).some((e) => /tasks\[0\]\.files/.test(e)), bad);
+  }
+});
+
+test('validatePlan refuses a Windows absolute file (a drive or a leading backslash), as the key-file read does, and keeps a relative one', () => {
+  for (const bad of ['C:\\x', 'C:/x', 'c:x', '\\x', '\\\\server\\share\\x']) {
+    const p = planOf(1);
+    p.tasks[0].files = [bad];
+    assert.ok(planErrors(p).some((e) => /tasks\[0\]\.files\[0\] must be a repository-relative path/.test(e)), bad);
+  }
+  for (const good of ['src/a.js', 'src\\a.js', 'docs/a:b.md', '.github/x.yml']) {
+    const p = planOf(1);
+    p.tasks[0].files = [good];
+    assert.strictEqual(validatePlan(p, { doneWhenCount: 4 }).ok, true, good);
+  }
+});
+
+test('validatePlan checks the version, tasks, title length and plan size', () => {
+  assert.strictEqual(validatePlan({ v: 2 }, { doneWhenCount: 4 }).ok, false);
+  assert.strictEqual(validatePlan('x').ok, false);
+  const long = planOf(1);
+  long.tasks[0].title = 'x'.repeat(PLAN_TITLE_MAX + 1);
+  assert.ok(planErrors(long).some((e) => /title/.test(e)));
+  const big = planOf(1);
+  big.tasks[0].title = 'x'.repeat(PLAN_TITLE_MAX);
+  big.tasks[0].tests = ['t'.repeat(16000)];
+  assert.ok(validatePlan(big, { doneWhenCount: 4, planLimit: 16000 }).errors.some((e) => /plan/.test(e)));
+  assert.strictEqual(validatePlan(big, { doneWhenCount: 4 }).ok, true);
+});
+
+test('validatePlan rejects extra task keys, long needs words and bad needs doneWhen', () => {
+  const extra = planOf(1);
+  extra.tasks[0].extra = 1;
+  assert.ok(planErrors(extra).some((e) => /tasks\[0\]\.extra/.test(e)));
+  const need = planOf(1);
+  need.tasks[0].needs = [{ word: 'tool', words: 'w'.repeat(301), doneWhen: [9] }];
+  const errs = planErrors(need);
+  assert.ok(errs.some((e) => /needs\[0\]\.words/.test(e)));
+  assert.ok(errs.some((e) => /needs\[0\]\.doneWhen/.test(e)));
+});
+
+test('validatePlan rejects unknown plan and need keys', () => {
+  assert.ok(planErrors({ ...planOf(1), extra: 1 }).some((e) => /extra/.test(e)));
+  const need = planOf(1);
+  need.tasks[0].needs = [{ word: 'tool', words: 'x', doneWhen: [], extra: 1 }];
+  assert.ok(planErrors(need).some((e) => /needs\[0\]\.extra/.test(e)));
+});
+
+test('validatePlan names a missing doneWhenCount once', () => {
+  const plan = planOf(2);
+  for (const opts of [undefined, {}, { doneWhenCount: -1 }, { doneWhenCount: 2.5 }]) {
+    const errs = validatePlan(plan, opts).errors;
+    assert.deepStrictEqual(errs, ['doneWhenCount must be a non-negative integer']);
+  }
+});
+
+test('validatePlan accepts a plan exactly planLimit characters long', () => {
+  const plan = planOf(1);
+  const size = JSON.stringify(plan).length;
+  assert.strictEqual(validatePlan(plan, { doneWhenCount: 4, planLimit: size }).ok, true);
+  assert.strictEqual(validatePlan(plan, { doneWhenCount: 4, planLimit: size - 1 }).ok, false);
 });
 
 test('#7019: a decided accept may carry editsLeft, an integer of at least 0; on any other event, or below 0, it is refused; the example accept line carries 0', () => {

@@ -36,12 +36,13 @@ const pullWait = require('./pull-wait');
 const { readClosedOrders } = require('./order-close');
 const { forTerminal } = require('./holds');
 const { engineLabelState } = require('./admin-labels');
+const { loadRelease } = require('./release');
 
 const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]';
 const USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]';
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
-const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
+const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', plan: 'plan · write', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
 const SECTIONS = Object.freeze({
@@ -136,7 +137,7 @@ function claimedRows({ github, dir, repos, held, damaged, now, machine, id = loc
 // `waits`: the items the door holds for a blocking part not merged (behind the setting line), `on` order.waitsOn's entries. A read that fails
 // (GithubError, NoCredentialError, DoorSetupError) stops that repository's block; anything else is a defect and propagates.
 const READ_FAULTS = new Set(['GithubError', 'NoCredentialError', 'DoorSetupError']);
-function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.readMachineId(dir) }) {
+function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.readMachineId(dir), release = loadRelease({ process: proc }) }) {
   const github = door.cachedFiles(client); // one read of the card and each convention document in this run
   return repos.map((repo) => {
     try {
@@ -146,8 +147,8 @@ function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.re
       const listed = issues.listOpenIssues(github, repo, { labels: [LABELS.AUTO_BUILD], limit: FETCH_LIMIT });
       // GitHub's `labels:` filter matches ANY label it is given, so the list asks for one and the ready check runs here; the door decides the grant
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
-        const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc });
-        const v = door.verdict(got.facts, { process: proc });
+        const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc, release });
+        const v = door.verdict(got.facts, release);
         if (v.verdict === 'session') {
           const givenBackAt = v.reason === 'given-back' && got.facts.givenBack ? got.facts.givenBack.at : null;
           const since = pullWait.sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt });
@@ -334,13 +335,13 @@ function givenBackLines(items) {
 }
 
 // `engine status --not-taken`: one line per session-lane item -> { lines, code }
-function notTakenLines({ dir, github, now, machine, proc, identity: ident = null }) {
+function notTakenLines({ dir, github, now, machine, proc, identity: ident = null, release = loadRelease({ process: proc }) }) {
   const noToken = ident ? ident.noToken : new Set();
   const repos = paths.readRepositories(dir).filter((r) => !noToken.has(r));
   const lines = [...(ident ? ident.setup : [])]; // a repository skipped for having no token is said first, as bare status says it
   const head = lines.length;
   let code = ident ? ident.code : 0;
-  for (const b of doorRows({ github, dir, repos, now, machine, proc })) {
+  for (const b of doorRows({ github, dir, repos, now, machine, proc, release })) {
     if (b.error !== undefined) {
       code = 1;
       lines.push(`  ${b.repo} (could not be read: ${b.error})`);
@@ -581,7 +582,7 @@ const SIZE_WORDS = Object.freeze({ 'size:low': 'small', 'size:medium': 'medium',
 const HEADINGS = Object.freeze({ engine: "the engine's", session: "the session lane's", merge: 'will stop at Merge' });
 const sizeWord = (labels) => { const k = Object.keys(SIZE_WORDS).find((l) => labels.includes(l)); return k ? SIZE_WORDS[k] : null; };
 
-function orderLines({ dir, github, now, machine, proc, slug, number, longForm = false, id = lock.readMachineId(dir) }) {
+function orderLines({ dir, github, now, machine, proc, slug, number, longForm = false, id = lock.readMachineId(dir), release = loadRelease({ process: proc }) }) {
   const shown = (repo, n) => (repo === slug && !longForm ? `#${n}` : `${repo} #${n}`);
   const name = shown(slug, number);
   let listed;
@@ -602,7 +603,6 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
     if (!permissions.has(repo)) permissions.set(repo, new Map());
     return permissions.get(repo);
   };
-  const release = { process: proc };
   const lanes = { engine: [], session: [], merge: [] };
   const guarded = [];
   let code = 0;
@@ -617,7 +617,7 @@ function orderLines({ dir, github, now, machine, proc, slug, number, longForm = 
         lanes.session.push(`${partLabel} could not be read`);
         continue;
       }
-      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions: permissionsOf(part.repo), host: machine, machine: id, now, process: proc, policy: setting.flat, everything: true });
+      const got = door.gatherDoor({ github: client, slug: part.repo, number: part.number, permissions: permissionsOf(part.repo), host: machine, machine: id, now, process: proc, release, policy: setting.flat, everything: true });
       const { facts } = got;
       const met = { ...facts, claim: 'none', granted: true, blockedBy: [], issue: { ...facts.issue, state: 'OPEN', labels: [...new Set([...facts.issue.labels, LABELS.READY])] } };
       const v = door.verdict(met, release);

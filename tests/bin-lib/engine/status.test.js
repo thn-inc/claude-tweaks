@@ -1210,6 +1210,16 @@ test('AC12: the count line orders reasons by count, then by REASON_WORDS, counts
   assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'screen-path' }]), ["  the session lane's, by the door's reason   a screen path 1          list them: engine status --not-taken"]);
 });
 
+test('#7015 AC15: the count line names the new reasons as the storyboard draws them', () => {
+  const rep = (reason, n) => Array(n).fill(reason);
+  const items = [...rep('screen-path', 14), ...rep('no-write-path', 5), ...rep('large', 3), ...rep('body-too-long', 1), ...rep('set-aside', 1)].map((reason, i) => ({ number: i + 1, reason }));
+  assert.deepStrictEqual(status.doorCountLines(items), [
+    "  the session lane's, by the door's reason   a screen path 14 · a path no worker may write 5 · large 3 · too long 1",
+    "                                             · set aside 1          list them: engine status --not-taken",
+  ]);
+  assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'scored-file' }]), ["  the session lane's, by the door's reason   a scored file 1          list them: engine status --not-taken"]);
+});
+
 test('AC12: the storyboard\'s example prints byte for byte', () => {
   const words = { 'screen-path': 'a screen path', 'no-worker-path': 'a path no worker may write', large: 'large', 'body-too-long': 'too long', 'set-aside': 'set aside' };
   const items = [...Array(14).fill('screen-path'), ...Array(5).fill('no-worker-path'), ...Array(3).fill('large'), 'body-too-long', 'set-aside'].map((reason, i) => ({ number: i + 1, reason }));
@@ -1279,6 +1289,19 @@ test('AC12: an issue the list returns without ready is not read by the door and 
   const rows = status.doorRows({ github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
   assert.deepStrictEqual(reads.filter((n) => n !== 7), []); // #7 is the world's own ready item
   assert.ok(rows[0].items.every((it) => it.number === 7));
+});
+
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { tinyIssueLimit } = require('./door-world');
+
+test('#7015: doorRows hands the door the release it is given', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const github = anyLabelList(w).github;
+  const args = { github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() };
+  assert.deepStrictEqual(status.doorRows(args)[0].items, [], 'the shipped process data takes the world\'s ready item');
+  assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long', givenBack: undefined, since: '2026-12-01T09:00:00.000Z' }]); // since: the build grant (#7028)
+  assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines, ['  acme/widgets #7   too long']);
 });
 
 test('AC12: a list that stopped at the cap says so in the count block and in --not-taken, and a complete list does not', (t) => {
@@ -1786,6 +1809,16 @@ test('AC7.1 (status): an item the door leaves for another reason is dated by its
   assert.strictEqual(items[0].since, '2026-12-01T09:00:00.000Z'); // the grant, not the newer given-back comment
 });
 
+test('#7015 AC15: a --not-taken row for a scored-file item reads a scored file', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  const stamps = require(path.join(LIB, 'engine', 'stamps')).readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['src/a.js'], files: {}, runs: [] } } }));
+  const release = { ...loadRelease({ process: shapes.loadProcess() }), stamps };
+  const r = status.notTakenLines({ github: anyLabelList(w).github, dir: w.dir, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), release });
+  assert.deepStrictEqual(r.lines, ['  acme/widgets #7   a scored file']);
+});
+
 // ---- #7026: what waits for a part before it ----
 
 const { LABELS: VOCAB } = require(path.join(LIB, 'issues', 'record-vocabulary'));
@@ -2204,6 +2237,18 @@ test('AC9.2: a failing state where main changed prints exactly the walk 4b lines
   ]);
 });
 
+test('a failing state with an issue prints the issue line', (t) => {
+  const w = world(t);
+  failingBase(w, failingEntry({ issue: 6990 }));
+  assert.deepStrictEqual(quietFloor(w).floor, [
+    `setup · ${SLUG}: main at a0f99e6 fails 11 tests on this machine`,
+    '  the last base that passed here, f3c2d10, still passes: main changed',
+    '  issue #6990 is filed · add `ready` and the grant, and the session lane builds the fix at its next pull',
+    '  the engine starts no visit in this repository · 0 items keep their place, with no question',
+    '  it tests main again after every merge, and every hour',
+  ]);
+});
+
 test('AC10.6: a failing state where the machine changed prints the machine block', (t) => {
   const w = world(t);
   const then = { git: '2.47.1', system: '27.2', node: '22.1.0', at: '2026-12-14T09:00:00.000Z' };
@@ -2248,6 +2293,14 @@ test('status prints the block and writes nothing', (t) => {
   const before = snapshot(w.dir);
   ask(w);
   assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('#7021: a medium item at the workspace shows plan · write as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', last: { ...cp.last, station: 'schedule', step: 'workspace', try: 0 } }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
 });
 
 test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {

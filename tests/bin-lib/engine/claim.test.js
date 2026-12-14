@@ -606,6 +606,28 @@ test('fileAtMain returns the short blob id (7 characters) and the decoded text f
   assert.ok(w.calls.every((c) => !c.args.some((x) => /\/main\b|ref=main/.test(x))));
 });
 
+test('fileSizeAtMain reads the contents API size, also for a file whose content GitHub leaves out', () => {
+  const w = world({ defaultBranch: 'trunk' });
+  const g = gh(w);
+  const answer = (j) => { w.hook = (a) => (/\/contents\/big\.md\?ref=/.test(a[0]) ? ok(JSON.stringify(j)) : null); };
+  answer({ type: 'file', size: 10007358, encoding: 'none', content: '' });
+  assert.deepStrictEqual(g.fileSizeAtMain(SLUG, 'big.md'), { size: 10007358 });
+  assert.ok(w.calls.some((c) => c.args.includes(`repos/${SLUG}/contents/big.md?ref=trunk`)));
+  answer({ type: 'file' });
+  assert.deepStrictEqual(g.fileSizeAtMain(SLUG, 'big.md'), { size: null });
+  answer({ type: 'file', size: '12' });
+  assert.deepStrictEqual(g.fileSizeAtMain(SLUG, 'big.md'), { size: null });
+  w.hook = (a) => (/\/contents\//.test(a[0]) ? bad('HTTP 404 Not Found') : null);
+  assert.strictEqual(g.fileSizeAtMain(SLUG, 'big.md'), null);
+  for (const j of [[{ type: 'file', size: 1 }], null, { type: 'dir' }, { type: 'symlink', size: 1 }]) {
+    answer(j);
+    assert.throws(() => g.fileSizeAtMain(SLUG, 'big.md'), (e) => e instanceof claim.GithubError && /is not a file/.test(e.message) && e.refusal === 'not-file', JSON.stringify(j));
+  }
+  const before = w.calls.length;
+  for (const p of ['', './a', 'a/../b', 'a//b', '/a', undefined]) assert.throws(() => g.fileSizeAtMain(SLUG, p), (e) => e instanceof claim.GithubError && /is not a path inside the repository/.test(e.message) && e.refusal === 'path', String(p));
+  assert.strictEqual(w.calls.length, before);
+});
+
 test('listBranches returns the names under a prefix without refs/heads/', () => {
   const w = world({ branches: ['claude-tweaks/a-1', 'claude-tweaks/b-2', 'other'] });
   assert.deepStrictEqual(gh(w).listBranches(SLUG, 'claude-tweaks/'), ['claude-tweaks/a-1', 'claude-tweaks/b-2']);
@@ -902,6 +924,12 @@ test('repoOfArgs finds the repository after a flag\'s value', () => {
   const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => { made.push(slug); return { api: (args, call) => ({ slug, args }) }; } });
   assert.strictEqual(router.api(['--method', 'POST', 'repos/acme/gadgets/issues', '-f', 'title=x'], 'file an issue').slug, 'acme/gadgets');
   assert.deepStrictEqual(made, ['acme/gadgets']);
+});
+
+test('a router sends fileSizeAtMain, like fileAtMain, to the client of the slug it is asked about', () => {
+  const router = claim.routeGithub({ host: HUB_HOST, make: (slug) => ({ fileAtMain: (s, p) => ({ via: slug, read: 'file', p }), fileSizeAtMain: (s, p) => ({ via: slug, read: 'size', p }) }) });
+  assert.deepStrictEqual(router.fileSizeAtMain('acme/gadgets', 'a.md'), { via: 'acme/gadgets', read: 'size', p: 'a.md' });
+  assert.deepStrictEqual(router.fileAtMain('acme/widgets', 'b.md'), { via: 'acme/widgets', read: 'file', p: 'b.md' });
 });
 
 test('a router makes one client per repository and sends each call to the client of the repository it names; a call naming no repository on the hub path is NoCredentialError', () => {
@@ -1441,6 +1469,18 @@ test('claimStoreApi: a call with no name, or a name the table does not hold, is 
   assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets/git/refs', '--method']), claim.CallNameError);
   assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets'], 'not a call'), claim.CallNameError);
   assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets'], 'toString'), claim.CallNameError);
+});
+
+test('the client\'s api answers a deleted issue\'s HTTP 410 as status 410, and claimStoreApi hands claim-store the network failure it always saw', () => {
+  const w = world();
+  w.hook = () => bad('gh: This issue was deleted (HTTP 410)');
+  const g = gh(w);
+  const r = g.api(['repos/acme/widgets/issues/7'], 'read an issue');
+  assert.deepStrictEqual([r.failure, r.status], [null, 410]);
+  const viaStore = claim.claimStoreApi(g)(['repos/acme/widgets/contents/claims/7?ref=claims-registry'], 'read the claim');
+  assert.deepStrictEqual([viaStore.failure, viaStore.status], ['network-failure', null]);
+  w.hook = () => bad('gh: Not Found (HTTP 404)');
+  assert.deepStrictEqual([claim.claimStoreApi(g)(['repos/acme/widgets/contents/claims/7?ref=claims-registry'], 'read the claim').failure, g.api(['repos/acme/widgets/issues/7'], 'read an issue').status], [null, 404]);
 });
 
 test('claimStoreApi names claim-store\'s calls', () => {

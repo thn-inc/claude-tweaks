@@ -8,7 +8,7 @@ const { readText } = require('../../helpers/read-skill');
 const { chmodDenialSkip } = require('../../helpers/root');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { HOLDS, offersFor, questionText, ruleFor, RAN_RULE } = require(path.join(LIB, 'engine', 'holds'));
+const { HOLDS, offersFor, questionText, ruleFor, RAN_RULE, SET_ASIDE_LINES } = require(path.join(LIB, 'engine', 'holds'));
 const { makeState, hold, SetupFault } = require(path.join(LIB, 'engine', 'item-state'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
@@ -103,6 +103,16 @@ test('merge is offered only at the facts step, for the three facts that hold', (
     assert.deepStrictEqual(offersFor(reason, { atFacts: false }), unmerged, reason);
   }
   assert.throws(() => offersFor('accept', { atFacts: true }), /no row/);
+});
+
+test('a hold at the plan station says change runs the planner again with the note; a Build hold keeps its text', () => {
+  const plan = questionText(input('no-valid-card', { station: 'plan' })).split('\n');
+  assert.strictEqual(plan[0], 'Held at Plan · widgets #7 · two tries ended without a valid card');
+  assert.ok(plan.includes('  /answer change <note>    back to Plan: the planner runs again with your note, then Build, Test, Review and Merge'), plan.join('\n'));
+  assert.ok(!plan.join('\n').includes('back to Build'), plan.join('\n'));
+  const build = questionText(input('no-valid-card')).split('\n');
+  assert.ok(build.includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), build.join('\n'));
+  assert.deepStrictEqual(build.filter((l, i) => l !== plan[i]).length, 2, 'only the heading and the change line differ');
 });
 
 test('a question without a pull request offers change and stop with their no-pull-request texts', () => {
@@ -884,6 +894,43 @@ test('the 200-character cut keeps a code point and an escape whole', async (t) =
   withNeedsCard(lt.w, `other ${'x'.repeat(199)}<b>`);
   await hold(lt.s, desc());
   assert.ok(questions(lt.w)[0].body.split('\n').includes(`${BUILDER_PREFIX}${'x'.repeat(199)}`));
+});
+
+// #7015 Task 10: the way to a session on every hold, behind the setting line only.
+test('#7015 AC14: behind the line every hold\'s question ends with the three set-aside lines before its marker', () => {
+  assert.strictEqual(SET_ASIDE_LINES.split('\n').length, 3);
+  for (const reason of Object.keys(HOLDS)) {
+    const lines = questionText(input(reason, { wider: true })).split('\n');
+    assert.deepStrictEqual(lines.slice(-4, -1), SET_ASIDE_LINES.split('\n'), reason);
+    assert.match(lines.at(-1), /^<!-- engine-question /);
+    assert.strictEqual(lines.at(-5), 'Your answer is carried out when the engine next runs on the machine. It replies here when it has.', reason);
+  }
+});
+
+test('#7015 AC14: with the line absent no hold\'s question carries the set-aside lines (the guarded-file and ceiling goldens above pin today\'s text)', () => {
+  for (const reason of Object.keys(HOLDS)) assert.ok(!questionText(input(reason)).includes('set-aside'), reason);
+});
+
+test('#7015 AC14: with a deputy draft the three lines sit before the draft marker', () => {
+  const lines = questionText({ ...input('ceiling'), ask: 2, draft: DRAFT, wider: true }).split('\n');
+  assert.deepStrictEqual(lines.slice(-5, -2), SET_ASIDE_LINES.split('\n'));
+  assert.match(lines.at(-2), /^<!-- engine-deputy-draft /);
+  assert.match(lines.at(-1), /^<!-- engine-question /);
+});
+
+test('#7015: ask reads the line from the admit file; an unreadable or absent one counts as off', (t) => {
+  const holds = require(path.join(LIB, 'engine', 'holds'));
+  const askWith = (admit) => {
+    const { w, s } = seeded(t);
+    if (admit === 'garbled') fs.writeFileSync(path.join(w.itemDir, 'admit.json'), '{ not json');
+    else if (admit) checkpoint.writeAdmit(w.itemDir, admit);
+    return holds.ask(s, checkpoint.readCheckpoint(w.itemDir), { ...desc(), where: shapes.STEPS.IMPLEMENT }).text;
+  };
+  assert.ok(askWith({ wider: true }).includes(SET_ASIDE_LINES));
+  assert.ok(!askWith({ wider: false }).includes(SET_ASIDE_LINES));
+  assert.ok(!askWith({}).includes(SET_ASIDE_LINES));
+  assert.ok(!askWith(null).includes(SET_ASIDE_LINES));
+  assert.ok(!askWith('garbled').includes(SET_ASIDE_LINES));
 });
 
 test('#7019 modelWordsKeepingRefs keeps a bare #N, makes an @ mention inert and escapes <; null when nothing readable is left', () => {

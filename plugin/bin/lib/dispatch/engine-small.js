@@ -135,15 +135,16 @@ function engineSmallExclusions({ groups, gate, transport, openDoor, stderr = pro
 
 // The door over the session's gh: -> (number) -> verdict, or null when the repository slug cannot be resolved. One slug, one
 // file cache and one permissions map serve every record of a pull. `host: null, machine: null`: no engine claim is read as the session's own (claim.js's isMine falls back to the host for a blob with no machine key, and a null host never matches).
-function doorReader({ gh, proc, now }) {
+function doorReader({ gh, proc, now, release }) {
   const { resolveRepoSlug } = require('../issues/claim-store');
   const slug = resolveRepoSlug((args) => gh(args));
   if (!slug) return null;
   const door = require('../engine/door');
+  const rel = release || require('../engine/release').loadRelease({ process: proc });
   const { createDoorGithub, withFileCache } = require('./door-github');
   const github = withFileCache(createDoorGithub({ gh }));
   const permissions = new Map();
-  return (number) => door.verdict(door.readDoorFacts({ github, slug, number, permissions, host: null, machine: null, now, process: proc }), { process: proc });
+  return (number) => door.verdict(door.readDoorFacts({ github, slug, number, permissions, host: null, machine: null, now, process: proc, release: rel }), rel);
 }
 
 // The retained fence's compute half: real git, real gh; no append.

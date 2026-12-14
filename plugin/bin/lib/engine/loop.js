@@ -46,6 +46,7 @@ const orderClose = require('./order-close');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
 const door = require('./door');
+const { loadRelease } = require('./release');
 const { isPart } = require('./order');
 const baseState = require('./base-state');
 const { LABELS, PRIORITIES, TIERS } = require('../issues/record-vocabulary');
@@ -101,6 +102,7 @@ const PRIORITY_LABELS = PRIORITIES.map((p) => `priority:${p}`);
 const SIX = [LABELS.AUTO_BUILD, LABELS.AUTO_MERGE, LABELS.SET_ASIDE, ...PRIORITY_LABELS];
 const UNSEEN_OFF = [LABELS.SET_ASIDE, ...PRIORITY_LABELS];
 const LARGER = TIERS.slice(1).map((t) => `size:${t}`);
+const MEDIUM = `size:${TIERS[1]}`; // the size the door may give to the engine behind the setting line, with a met medium stamp
 const RANK = { high: 0, medium: 1, low: 2 };
 
 // A new array: every item of a higher priority before a lower one when its repository has the switch on (`priorityFirst(repo)`;
@@ -149,13 +151,14 @@ function entryOf(issue, states) {
 // One repository's candidates, or the note that says why it gives none this time. The open `ready` issues are listed (one label
 // filter, FETCH_LIMIT of them); the single ones (no parent, no sub-issues, not the Engine settings issue) are partitioned: the
 // `size:medium` and `size:high` ones are only counted (`larger`), the `size:low` ones are asked about, those that carry the
-// claim label only when `checkpointOf(repo#N)` finds this engine's checkpoint for them. The state of the six labels (`SIX`) on each
+// claim label only when `checkpointOf(repo#N)` finds this engine's checkpoint for them. Behind `engine-takes-wider` the `size:low`
+// and `size:medium` singles are handed to the door (engineParts) in place of that: a held one is asked with no door read, an unheld one when the door gives it to the engine. The state of the six labels (`SIX`) on each
 // asked issue is read by admin-labels.grantStates (a set-aside or priority label no admin changed reads as off, `unseenAsOff`).
 // An asked issue with any of its six states null (a failed batch, an unreadable permission, a grant label unseen in a full window)
 // is `unread` and in no list. Else: set-aside counted on -> `setAside`, granted or not; else a claimed one is dropped; else
 // `auto:build` counted on -> a candidate (and an item: `auto:merge` counted on puts it in the merge lane, off in the build
 // lane; `grantedAt` is that lane's label's counted put-on time), off -> `waiting`. `permissions` (login -> permission) is the
-// pass's cache. Behind `engine-takes-wider` a part of an order the door gives to the engine is asked and listed like a small single (engineParts).
+// pass's cache. Behind `engine-takes-wider` a part of an order, and a small or medium single, that the door gives to the engine is asked and listed like a small single (engineParts).
 // -> { note } | { items, unread, quiet, facts }: `unread` lists the numbers whose state could not be read, so the pass can say so; `facts`
 // = { candidates, waiting, setAside, larger, capped, unread }, the entries the `line` event is made from (entryOf; a `setAside`
 // entry of an issue this engine holds carries `taken`, the station of its checkpoint's last step), in issue-number order. `quiet`: the unread
@@ -173,15 +176,21 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
 
   const { more, issues: listed } = issues.listOpenIssues(github, repo, { labels: [LABELS.READY], limit: FETCH_LIMIT });
   const single = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && i.parent === null && i.subIssues === 0);
-  const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l))).length;
   const claimed = (i) => i.labels.includes(claim.IN_PROGRESS_LABEL);
   const held = (i) => checkpointOf(`${repo}#${i.number}`);
   const unread = [];
   const quiet = [];
   // behind the setting line a part of an order (a parent, no sub-issues) is the door's to decide; one it gives to the engine is asked like a small single
   const parts = listed.filter((i) => !i.labels.includes(LABELS.ENGINE_SETTINGS) && isPart(i) && (!claimed(i) || held(i)));
-  const taken = engineParts({ github, repo, parts, permissions, doorWho, held, unread, quiet });
-  const asked = [...single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i))), ...taken].sort((a, b) => a.number - b.number);
+  const sized = single.filter((i) => (i.labels.includes(SMALL) || i.labels.includes(MEDIUM)) && (!claimed(i) || held(i)));
+  const taken = engineParts({ github, repo, parts, singles: sized, permissions, doorWho, held, unread, quiet });
+  // asked: the grant-state path's issues. The size:low singles always (the door only decides which of them are candidates); behind the
+  // line also the taken parts and medium singles; with the line absent (or its setting unread) also the held size:medium singles
+  const lows = single.filter((i) => i.labels.includes(SMALL) && (!claimed(i) || held(i)));
+  const takenSet = new Set(taken || []);
+  const asked = [...new Set([...lows, ...(taken === null ? sized.filter(held) : taken)])].sort((a, b) => a.number - b.number);
+  // a size:medium or size:high single no grant-state path asks about is only counted
+  const larger = single.filter((i) => LARGER.some((l) => i.labels.includes(l)) && !asked.includes(i)).length;
   const states = asked.length
     ? grantStates({ github, slug: repo, numbers: asked.map((i) => i.number), labels: SIX, permissions, unseenAsOff: UNSEEN_OFF })
     : new Map();
@@ -189,7 +198,7 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   const facts = { candidates: [], waiting: [], setAside: [], larger, capped: more, unread };
   for (const i of asked) {
     const s = states.get(i.number);
-    if (SIX.some((l) => s.get(l) === null)) { unread.push(i.number); if (held(i)) quiet.push(i.number); continue; }
+    if (SIX.some((l) => s.get(l) === null)) { if (!unread.includes(i.number)) { unread.push(i.number); if (held(i)) quiet.push(i.number); } continue; }
     const entry = entryOf(i, s);
     if (s.get(LABELS.SET_ASIDE).on) {
       const cp = held(i);
@@ -197,7 +206,8 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
       continue;
     }
     if (claimed(i)) continue;
-    if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { facts.waiting.push(entry); continue; }
+    if (grantVerdict(s.get(LABELS.AUTO_BUILD), s.get(LABELS.AUTO_MERGE)) !== 'granted') { if (!unread.includes(i.number)) facts.waiting.push(entry); continue; } // a door-unread single is unread, not waiting
+    if (taken !== null && !takenSet.has(i)) continue; // behind the line only what the door took is a candidate
     facts.candidates.push(entry);
     items.push({ repo, number: i.number, merge: entry.merge, grantedAt: entry.grantedAt });
   }
@@ -206,29 +216,31 @@ function candidatesOf(github, repo, { permissions = new Map(), checkpointOf = ()
   return { items, unread, quiet, facts };
 }
 
-// The parts of an order the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
-// once (the policy it parsed is handed to every part's door read), and only when the repository has a part to decide, so with no part, or the line absent, the pass reads what it read before.
-// A part whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
+// The parts of an order and the `size:low` and `size:medium` singles the door gives to the engine, behind the setting line `engine-takes-wider` (#7026): the setting is read
+// once (the policy it parsed is handed to every door read), and only when the repository has a part or a single to decide, so with none, or the line absent, the pass makes no door read.
+// A single this engine holds is taken with no door read (the door decided it when it was taken). -> the taken issues, or null when the line is not on (absent, off, or its setting unread: the singles then take today's grant-state path).
+// A part or single whose verdict is the session's, a wait or outside is in no list. A part the door could not read (a GithubError, or the
 // repository's setup, DoorSetupError) goes to `unread` (and `quiet` when this engine holds it); a NoCredentialError is the token gate's.
 // A policy file that cannot be read is not "the line is absent": every part goes to `unread` likewise.
 // One pass reads each blocker's merged state once (`memo`) and the card and convention documents once (door.cachedFiles); the next
 // pass calls this again and reads them afresh.
-// `doorWho()` -> { host, machine, now, process }: the claim reader's names, the clock and the process data (read here when absent).
-function engineParts({ github: client, repo, parts, permissions, doorWho, held, unread, quiet }) {
-  if (parts.length === 0) return [];
+// `doorWho()` -> { host, machine, now, process, release }: the claim reader's names, the clock, the process data and the caller's release (each read here, once, when absent).
+function engineParts({ github: client, repo, parts, singles, permissions, doorWho, held, unread, quiet }) {
+  if (parts.length === 0 && singles.length === 0) return null;
   const github = door.cachedFiles(client);
   const notRead = (i) => { unread.push(i.number); if (held(i)) quiet.push(i.number); };
   const read = door.readSetting(github, repo);
-  if (read.settingUnread) { parts.forEach(notRead); return []; }
-  if (!read.setting.wider) return [];
+  if (read.settingUnread) { parts.forEach(notRead); return null; }
+  if (!read.setting.wider) return null;
   const who = doorWho ? doorWho() : { host: os.hostname(), machine: null, now: () => new Date() };
-  const proc = who.process || loadProcess();
+  const release = who.release || loadRelease({ process: who.process || loadProcess() });
+  const proc = release.process;
   const memo = new Map();
-  const taken = [];
-  for (const i of parts) {
+  const taken = singles.filter(held);
+  for (const i of [...parts, ...singles.filter((s) => !held(s))]) {
     try {
-      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, policy: read.flat, memo });
-      if (door.verdict(facts, { process: proc }).verdict === 'engine') taken.push(i);
+      const facts = door.readDoorFacts({ github, slug: repo, number: i.number, permissions, host: who.host, machine: who.machine, now: who.now, process: proc, release, policy: read.flat, memo });
+      if (door.verdict(facts, release).verdict === 'engine') taken.push(i);
     } catch (err) {
       if (!err || (err.name !== 'GithubError' && err.name !== 'DoorSetupError')) throw err;
       notRead(i);
@@ -667,6 +679,17 @@ async function runLoop(args, deps, engine) {
         if (failing) for (const l of baseState.failingBlock(repo, failing, baseState.itemsHeld(dir, repo))) out(sayScrub(l));
       };
       for (const repo of baseState.syncWaits({ dir, now: deps.now(), account, say: baseSayLine })) printBlock(repo);
+      // A passed base's issue the engine could not close is closed now, whether the repository fails again or not.
+      for (const repo of list.repos || []) {
+        if (!baseState.closePendingOf(dir, repo, { say: baseSayLine })) continue;
+        try {
+          const own = deps.createGithub({ host: HUB, slug: repo, dir }); // the repository's own client, as the failing retry builds it
+          await baseState.retryPendingClose({ dir, github: own, now: deps.now, scrub: eventScrub, account }, { repo, say: (line) => baseSayOnce(`${dir}:${repo}:close-pending-line:${line}`, line) });
+        } catch (err) {
+          if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+          baseSayOnce(`${dir}:${repo}:close-pending:${err.message}`, `${repo}: the failing-base issue could not be closed (${collapse(err.message, 200)}); it is tried again next cycle`);
+        }
+      }
       for (const repo of list.repos || []) {
         if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
         let card;

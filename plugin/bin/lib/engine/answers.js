@@ -5,6 +5,8 @@
 const pulls = require('./pulls');
 const { permissionOf, lastClosed } = pulls;
 const { loadProcess } = require('./shapes');
+const { issueLabelState, noticeNotCounted, unreadableError } = require('./admin-labels');
+const { LABELS } = require('../issues/record-vocabulary');
 
 const freezeAll = (table) => {
   for (const row of Object.values(table)) Object.freeze(row);
@@ -26,6 +28,7 @@ const WORDS = freezeAll({
     usage: '/answer change <note>',
     withPr: 'close the pull request; back to Build with your note, then Test, Review and Merge again',
     withoutPr: 'back to Build with your note, then Test, Review and Merge again',
+    plan: 'back to Plan: the planner runs again with your note, then Build, Test, Review and Merge', // a hold at plan · write (#7021)
     accepting: 'the issue is opened again; back to Build with your note, on a fresh branch from main;\na second pull request follows',
     again: 'have a build undo it, with your note',
   },
@@ -284,19 +287,21 @@ function otherReplies(reply, found, at) {
   };
 }
 
-// The end of a stop, an answer or a hand action: one move with `decided` and `ending`, then the end every item without a
+// The end of a stop, an answer or a hand action: one move with `decided` and `ending` (`setAside`, #7015: a stop that keeps
+// `ready`, which end.js reads off the ending), then the end every item without a
 // merge has (end.js: its `stopped` event, the closing comment, the pull request closed, `ready` removed, the branch kept).
 // The first move records `ending.eventDue` and the end's own move, which writes `stopped`, drops it: a repeat of the ending
 // that still finds it writes the `stopped` event a kill took between the two, held item or not. The question stays for
 // the end's move, which names its step and clears it.
-function stopItem(s, where, patch = {}, extra = {}) {
+function stopItem(s, where, patch = {}, extra = {}, { setAside = false } = {}) {
   const { end, state } = lazy();
-  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true }, ...patch }, decidedEvent(where, 'stop', extra));
+  state.mv(s, { held: null, ending: { reason: 'stop', commented: false, eventDue: true, ...(setAside ? { setAside: true } : {}) }, ...patch }, decidedEvent(where, 'stop', extra));
   return end.endFor(s, 'stop');
 }
 
 const NONE = Object.freeze({ taken: false });
-// Hand actions on the pull request and the issue, each counted only when the account is an admin and not the engine's own
+// Hand actions on the pull request and the issue, and an admin's `set-aside` label (#7015, only for an item admitted with the
+// setting line on), each counted only when the account is an admin and not the engine's own
 // (a close or merge by the engine, a bot or a non-admin is taken as nothing, so Merge's own recovery runs). Not after
 // land: a merge recorded is not read again. -> { taken: false } | { taken: true, out: null (go on) | a result }.
 function handAction(s, cp) {
@@ -332,6 +337,28 @@ function handAction(s, cp) {
       replyOnce(`closed-issue-e${closed.id}`, REPLY.issueClosed);
       s.say('the issue was closed by hand: taken as stop');
       return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', '')) };
+    }
+  }
+  return setAsideHand(s, cp, where);
+}
+
+// #7015: an admin's `set-aside` on an item admitted with the setting line on is a stop that keeps `ready`; the end's closing
+// comment is the one reply. A change that is not an admin's is said once and changes nothing. Read on its own too, for a failing
+// base (carry's `only`), which carries out a stop on a held item. An admit file that cannot be read counts as the line off (holds.js's widerAtAdmission).
+function setAsideHand(s, cp, where) {
+  if (cp.mergeCommit) return NONE;
+  const { checkpoint } = lazy();
+  let admitted = null;
+  try { admitted = checkpoint.readAdmit(s.itemDir); } catch { /* counts as the line off */ }
+  if (admitted && admitted.wider === true) {
+    const aside = issueLabelState({ github: s.github, slug: s.slug, number: s.number, label: LABELS.SET_ASIDE, permissions: s.permissions });
+    if (aside.unreadable !== null) throw unreadableError(s.slug, s.number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
+    noticeNotCounted(s.sayLine, s.number, LABELS.SET_ASIDE, aside); // sayLine: the notice names the item itself
+    if (aside.on) {
+      // a pull request merged already (by the engine before a kill, or by a non-admin) is Merge's recovery to record, not a stop
+      if (cp.pr !== null && cp.pr !== undefined && pulls.pull(s.github, s.slug, cp.pr).merged) return NONE;
+      s.say('set-aside was put on by an admin: taken as a stop that keeps ready');
+      return { taken: true, out: stopItem(s, where, {}, draftUseOf(cp, 'stop', ''), { setAside: true }) };
     }
   }
   return NONE;
@@ -488,6 +515,9 @@ async function carry(s, cp, { tripBack, materialOf, only = null }) {
   if (s.ctx.paused === true) return heldOut(); // a paused engine carries out no answer (a caller's seam; see the header)
   if (!only) {
     const hand = handAction(s, cp);
+    if (hand.taken) return hand.out;
+  } else if (only.includes('stop')) {
+    const hand = setAsideHand(s, cp, whereOf(cp)); // a failing base carries out a stop: an admin's set-aside is one
     if (hand.taken) return hand.out;
   }
   if (!cp.question) return heldOut(); // an old checkpoint: no pending question

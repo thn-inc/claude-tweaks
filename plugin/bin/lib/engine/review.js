@@ -55,28 +55,21 @@ function replyText(outputFile) {
   return out;
 }
 
-// ctx: proc, itemDir, workDir, settingsDir, number, title, account, model, exec, github, card (a string, or null: the slot holds
-//   `#{number} {title}`); optional effort, outDir (default itemDir), readPaths, brief, launchWorker and deps, platform, env, bin, now.
-// -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts }
-//    | { refused: kind[] } | { setupFault: true, detail }
-// `reply` is parseReply's answer for a worker that ended, and null for any other outcome.
-async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal }) {
-  const step = readStep(ctx.proc);
-  const verdict = checkLimits(material, step.material);
-  if (!verdict.ok) return { refused: verdict.over.map((o) => o.kind) };
+// The read-only launch both read-only steps share (Review's reviewer, the plan station's planner): the checkpoint read (none is a
+// setup fault), `starts` written to disk before the launch so a name `{prefix}-{number}-{starts}` is never used twice, the launch with
+// Read, Grep and Glob and no test command, and any throw as a setup fault. `input` is the text, or a function of no arguments that
+// returns it (called after the checkpoint read, inside the guard). `ctx` is as runReview's. `label` (default `prefix`) only
+// words the no-checkpoint setup fault ("before a {label} launch"); `prefix` sets the launch name.
+// -> { launch, name, starts } | { setupFault: true, detail }
+async function launchReadOnly({ ctx, step, prefix, label = prefix, input, signal }) {
   const { itemDir, workDir } = ctx;
-  let launch;
-  let starts;
-  let name;
   try {
     const onDisk = checkpoint.readCheckpoint(itemDir);
-    if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a Review launch');
-    const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    const card = ctx.card !== undefined && ctx.card !== null ? ctx.card : `#${ctx.number} ${ctx.title}`;
-    const { text } = reviewInput({ proc: ctx.proc, brief, card, material });
-    starts = (onDisk.starts || 0) + 1;
+    if (onDisk === null) return setup(`there is no checkpoint on disk; the engine writes it before a ${label} launch`);
+    const text = typeof input === 'function' ? input() : input;
+    const starts = (onDisk.starts || 0) + 1;
     checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);
-    name = `review-${ctx.number}-${starts}`;
+    const name = `${prefix}-${ctx.number}-${starts}`;
     const opts = {
       step, worker: ctx.proc.worker, input: text, model: ctx.model, account: ctx.account, name,
       workingCopy: workDir, outDir: ctx.outDir || itemDir, settingsDir: ctx.settingsDir, readPaths: ctx.readPaths || [],
@@ -86,11 +79,15 @@ async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal 
       ...(ctx.env !== undefined ? { env: ctx.env } : {}),
       ...(ctx.bin !== undefined ? { bin: ctx.bin } : {}),
     };
-    launch = await (ctx.launchWorker || launchWorker)(opts, ctx.deps);
+    const launch = await (ctx.launchWorker || launchWorker)(opts, ctx.deps);
+    return { launch, name, starts };
   } catch (err) {
     return setup(err && (err.message || err.code) ? String(err.message || err.code).split('\n')[0] : String(err), err && err.code ? { code: err.code } : {});
   }
-  const reply = launch.outcome === 'ended' ? findings.parseReply(replyText(launch.outputFile), { openIds }) : null;
+}
+
+// The result of a launch: the launcher's end and the reply read from it (null unless the worker ended).
+function launchResult({ launch, name, starts, tryNo, reply }) {
   return {
     outcome: launch.outcome, reason: launch.reason, detail: launch.detail || null, block: launch.block, reply,
     outputFile: launch.outputFile, tallyFile: launch.tallyFile, name, starts, try: tryNo,
@@ -98,4 +95,24 @@ async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal 
   };
 }
 
-module.exports = { readStep, reviewInput, replyText, runReview };
+// ctx: proc, itemDir, workDir, settingsDir, number, title, account, model, exec, github, card (a string, or null: the slot holds
+//   `#{number} {title}`); optional effort, outDir (default itemDir), readPaths, brief, launchWorker and deps, platform, env, bin, now.
+// -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts }
+//    | { refused: kind[] } | { setupFault: true, detail }
+// `reply` is parseReply's answer for a worker that ended, and null for any other outcome.
+async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal }) {
+  const step = readStep(ctx.proc);
+  const verdict = checkLimits(material, step.material);
+  if (!verdict.ok) return { refused: verdict.over.map((o) => o.kind) };
+  const input = () => {
+    const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+    const card = ctx.card !== undefined && ctx.card !== null ? ctx.card : `#${ctx.number} ${ctx.title}`;
+    return reviewInput({ proc: ctx.proc, brief, card, material }).text;
+  };
+  const r = await launchReadOnly({ ctx, step, prefix: 'review', label: 'Review', input, signal });
+  if (r.setupFault) return r;
+  const reply = r.launch.outcome === 'ended' ? findings.parseReply(replyText(r.launch.outputFile), { openIds }) : null;
+  return launchResult({ ...r, tryNo, reply });
+}
+
+module.exports = { readStep, reviewInput, replyText, launchReadOnly, launchResult, runReview };

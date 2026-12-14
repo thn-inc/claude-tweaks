@@ -912,6 +912,147 @@ test('#6956 AC13.1 AC15.3: a drafted run-again sent back on a no-ci-run hold is 
   assert.deepStrictEqual([w.cp().held, w.cp().pr, w.cp().draftSent], [null, null, true]);
 });
 
+// #7015: an admin's set-aside on an item admitted with the setting line on is a stop that keeps ready, taken on the held item's own turn.
+const SET_ASIDE_REPLY = require(path.join(LIB, 'engine', 'end')).SET_ASIDE_REPLY;
+const asideReplies = (w) => w.comments.filter((c) => c.body === SET_ASIDE_REPLY);
+const claimReleased = (w) => JSON.parse(w.blobs.get('claims/issue-7.json').content).released === true;
+const readyRemovals = (w) => w.labels.filter((l) => l.method === 'DELETE' && l.label === LABELS.READY);
+let asideClock = 0; // noticeNotCounted says a change once per process: each test's changes carry their own time
+const asideEvent = (w, event, login, type = 'User') => w.events_.push({ id: ++w.eventIds, event, label: { name: LABELS.SET_ASIDE }, actor: { login, type }, created_at: new Date(Date.UTC(2026, 11, 20, 9, 0, ++asideClock)).toISOString(), number: 7 });
+async function heldAside(t, { wider = true } = {}) {
+  const w = await held(t);
+  checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider });
+  return w;
+}
+
+test('#7015 AC11: an admin\'s set-aside on a held item is a stop that keeps ready, on the item\'s own turn', async (t) => {
+  const w = await heldAside(t);
+  const branch = w.cp().branch;
+  assert.notStrictEqual(w.remoteBranch(branch), null);
+  asideEvent(w, 'labeled', 'boss');
+  const r = await go(w);
+  assert.strictEqual(r.end, 'stopped');
+  const decided = kinds(w, 'decided');
+  assert.deepStrictEqual(decided.map((e) => e.decision), ['stop']);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.strictEqual(w.pulls.get(50).state, 'closed');
+  assert.strictEqual(w.remoteBranch(branch), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.deepStrictEqual(readyRemovals(w), []);
+  assert.ok(!w.comments.some((c) => c.body.includes('engine-given-back')));
+  assert.strictEqual(asideReplies(w).length, 1);
+  assert.deepStrictEqual(replies(w), [], 'no hand-action reply of the answers file: the end\'s closing comment is the one reply');
+  assert.ok(w.lines.some((l) => l.includes('set-aside was put on by an admin: taken as a stop that keeps ready')), w.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7015 AC12.2: once the label is taken off, the next admission starts from main with a new checkpoint', async (t) => {
+  const w = await heldAside(t);
+  const stoppedBranch = w.cp().branch;
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  asideEvent(w, 'unlabeled', 'boss');
+  const planned = kinds(w, 'planned').length;
+  w.queue.push({ act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'fresh.txt'), 'a new visit\n'); }, card: cardText('done') });
+  await go(w);
+  assert.strictEqual(kinds(w, 'planned').length, planned + 1, 'a second planned event');
+  assert.notStrictEqual(w.cp().branch, stoppedBranch);
+});
+
+test('#7015 AC13.1: a non-admin\'s set-aside on a held item changes nothing and is said once', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  w.permissions.dev = 'write';
+  asideEvent(w, 'labeled', 'dev');
+  const before = [kinds(w, 'decided').length, kinds(w, 'stopped').length];
+  for (let i = 0; i < 2; i++) assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length], before);
+  assert.strictEqual(w.lines.filter((l) => /set-aside was put on by dev, who has no admin rights: not counted/.test(l)).length, 1, w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => /#7\s+#7/.test(l)), `the notice names the item once: ${w.lines.join('\n')}`);
+  assert.strictEqual(w.pulls.get(50).state, 'open');
+  assert.deepStrictEqual([asideReplies(w).length, readyRemovals(w).length], [0, 0]);
+});
+
+test('#7015: an item admitted with the line absent ignores set-aside while held: no label history is read', async (t) => {
+  const w = await heldAside(t, { wider: false });
+  const { question } = w.cp();
+  w.permissions.boss = 'admin';
+  asideEvent(w, 'labeled', 'stranger'); // a labeler whose permission cannot be read: reading the label would throw
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'held');
+  assert.strictEqual(kinds(w, 'stopped').length, 0);
+});
+
+test('#7015: a garbled admit file on a held turn counts as the line off, as the question\'s text does: nothing throws, nothing is stopped', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  fs.writeFileSync(path.join(w.itemDir, 'admit.json'), '{ not json');
+  asideEvent(w, 'labeled', 'boss');
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, w.cp().question.id, kinds(w, 'stopped').length, w.pulls.get(50).state], ['held', question.id, 0, 'open']);
+});
+
+test('#7015: with the line on, a set-aside whose labeler\'s permission cannot be read is a fault naming the label, and stops nothing', async (t) => {
+  const w = await heldAside(t);
+  asideEvent(w, 'labeled', 'stranger'); // no permission can be read for this account (404)
+  let failure = null;
+  let r = null;
+  try { r = await go(w); } catch (err) { failure = err; }
+  const said = failure ? failure.message : JSON.stringify(r) + w.lines.join('\n');
+  assert.match(said, /set-aside label/);
+  assert.match(said, /permission could not be read/);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+});
+
+// A merge-phase item the engine holds without a question (waiting on CI) behind the line: handAction runs before every merge step up to land.
+test('#7015: an admin\'s set-aside on an item waiting on CI behind the line is the same stop that keeps ready', async (t) => {
+  const w = world(t, { ghCap: GH_CAP, autoCi: false, granted: false });
+  w.queue.push({ act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, '.github', 'workflows'), { recursive: true }); fs.appendFileSync(path.join(workDir, '.github', 'workflows', 'test.yml'), '# the change\n'); }, card: cardText('done') });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  w.untilMerge = false;
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'The diff changes only what the issue asks.' }, findings: [] }));
+  w.issues.get(7).labels = [...w.issues.get(7).labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.boss = 'admin';
+  const waiting = await go(w);
+  assert.deepStrictEqual([waiting.end, waiting.reason], ['waiting', 'ci'], 'waiting on CI, no question');
+  checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider: true });
+  const branch = w.cp().branch;
+  asideEvent(w, 'labeled', 'boss');
+  assert.strictEqual((await go(w)).end, 'stopped');
+  assert.deepStrictEqual(kinds(w, 'decided').map((e) => e.decision), ['stop']);
+  assert.strictEqual(kinds(w, 'stopped').length, 1);
+  assert.strictEqual(w.pulls.get(50).state, 'closed');
+  assert.strictEqual(w.remoteBranch(branch), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.deepStrictEqual(readyRemovals(w), []);
+  assert.strictEqual(asideReplies(w).length, 1);
+  assert.ok(!w.comments.some((c) => c.body.includes('engine-given-back')));
+});
+
+test('#7015: an admin\'s set-aside on an item whose pull request is merged on GitHub (no mergeCommit yet) is no stop: Merge\'s recovery records it', async (t) => {
+  const w = await heldAside(t);
+  w.permissions.dev = 'write';
+  Object.assign(w.pulls.get(50), { state: 'closed', merged: true, mergedBy: { login: 'dev', type: 'User' }, mergeCommit: 'a'.repeat(40) });
+  asideEvent(w, 'labeled', 'boss');
+  await go(w).catch(() => null);
+  assert.deepStrictEqual([kinds(w, 'stopped').length, asideReplies(w).length, readyRemovals(w).length], [0, 0, 0], w.lines.join('\n'));
+  assert.ok(!w.lines.some((l) => l.includes('taken as a stop that keeps ready')), w.lines.join('\n'));
+});
+
+test('#7015: set-aside put on and taken off by an admin before the held turn stops nothing', async (t) => {
+  const w = await heldAside(t);
+  const { question } = w.cp();
+  asideEvent(w, 'labeled', 'boss');
+  asideEvent(w, 'unlabeled', 'boss');
+  assert.deepStrictEqual([(await go(w)).end, w.cp().question.id], ['held', question.id]);
+  assert.deepStrictEqual([kinds(w, 'decided').length, kinds(w, 'stopped').length, w.pulls.get(50).state], [0, 0, 'open']);
+});
+
 test('AC7.1 AC3.1: REPLY.editsLeft says how many edits are left for the maintainer and that the issue stays open', () => {
   assert.strictEqual(answers.REPLY.editsLeft(1), 'Carried out: /answer accept. One edit is left for you; this issue stays open until you close it.');
   assert.strictEqual(answers.REPLY.editsLeft(2), 'Carried out: /answer accept. 2 edits are left for you; this issue stays open until you close it.');
