@@ -102,7 +102,7 @@ function world(t, opts = {}) {
     root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], commentEdits: [], launches: [], testRuns: [], baseRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], baseQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
-    commentIds: 1000, commentsDown: false, commentReadsDown: false, mergedReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false,
+    commentIds: 1000, commentsDown: false, commentReadsDown: false, mergedReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false, filesAt: new Map(), commitParents: new Map(),
     // Merge (#6386, Task 9): pull requests (w.pulls), workflow runs (w.runs: {id, event, status, conclusion, headSha, workflow?}),
     // their jobs (w.jobs: run id -> [{id, name, status, conclusion}]) and logs (w.logs: job id -> text), the issue's events
     // (w.events_: GitHub's raw rows, of every issue in w.issues), a pull request's own events (w.prEvents: number -> rows; the
@@ -210,6 +210,12 @@ function world(t, opts = {}) {
         return ok('{}');
       }
       // a file of the default branch or of a branch (realReads), and its write on a branch (a PUT with the file's blob sha)
+      // a file at a commit sha (pulls.fileAtCommit): w.filesAt maps `${sha}\0${path}` to the text; no entry is a 404
+      m = /^repos\/[^/]+\/[^/]+\/contents\/([^?]+)\?ref=([0-9a-f]{40})$/.exec(p);
+      if (m && method === 'GET' && (w.filesAt.has(`${m[2]}\0${m[1].split('/').map(decodeURIComponent).join('/')}`) || !w.realReads)) {
+        const text = w.filesAt.get(`${m[2]}\0${m[1].split('/').map(decodeURIComponent).join('/')}`);
+        return text === undefined ? bad('gh: Not Found (HTTP 404)') : ok(JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), sha: blobSha(text) }));
+      }
       m = /^repos\/[^/]+\/[^/]+\/contents\/([^?]+)(?:\?ref=(.*))?$/.exec(p);
       if (m && w.realReads) {
         const file = m[1].split('/').map(decodeURIComponent).join('/');
@@ -289,6 +295,10 @@ function world(t, opts = {}) {
       m = /^repos\/[^/]+\/[^/]+\/pulls\?(.*)$/.exec(p);
       if (m) {
         const head = new URLSearchParams(m[1]).get('head') || '';
+        // every open pull request, with the shas the engine's setting-change pass reads (pulls.openPulls): no `head=` filter
+        if (!head && new URLSearchParams(m[1]).get('state') === 'open') {
+          return lineList([...w.pulls.values()].filter((pr) => pr.state === 'open').map((pr) => ({ ...pullJson(pr), title: pr.title || '', base: { ref: 'trunk', sha: pr.baseSha || remoteSha('trunk') || 'a'.repeat(40) } })));
+        }
         const branch = head.slice(head.indexOf(':') + 1);
         if (w.realReads && new URLSearchParams(m[1]).get('state') === 'closed') {
           return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.state === 'closed' && pr.head === branch).map((pr) => ({ ...pullJson(pr), merged_at: pr.merged ? new Date(w.now).toISOString() : null }))));
@@ -376,6 +386,9 @@ function world(t, opts = {}) {
       m = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/events$/.exec(p);
       if (m) return lineList(w.issues.has(Number(m[1])) ? eventRows(w, Number(m[1])) : (w.prEvents.get(Number(m[1])) || []));
       // the identity proof's reads and ref writes: the pull requests of a commit, releases, a comparison, a branch made at a sha, the branches under a prefix
+      // a commit (pulls.commitParent): w.commitParents maps a sha to its first parent's sha; no entry is a root commit
+      m = /^repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{7,40})$/.exec(p);
+      if (m) return ok(JSON.stringify({ sha: m[1], parents: w.commitParents.has(m[1]) ? [{ sha: w.commitParents.get(m[1]) }] : [] }));
       m = /^repos\/[^/]+\/[^/]+\/commits\/([^/]+)\/pulls$/.exec(p);
       if (m) return ok(JSON.stringify([...w.pulls.values()].filter((pr) => pr.mergeCommit === m[1]).map((pr) => ({ number: pr.number, merge_commit_sha: pr.mergeCommit }))));
       if (/^repos\/[^/]+\/[^/]+\/releases(?:\?.*)?$/.test(p)) return ok(JSON.stringify(w.releases));

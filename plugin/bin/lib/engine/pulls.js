@@ -131,7 +131,45 @@ function pull(github, slug, n) {
     createdAt: j.created_at || null,
     url: j.html_url || null,
     commits: Number.isInteger(j.commits) ? j.commits : null,
+    mergedAt: typeof j.merged_at === 'string' && j.merged_at !== '' ? j.merged_at : null,
   };
+}
+
+// Every open pull request of the repository. -> [{ number, headSha, baseSha, title }] (a sha is null when GitHub gives none).
+function openPulls(github, slug) {
+  checkSlug(slug);
+  const what = `open pull requests of ${slug}`;
+  return lines(what, must(github, what, [`repos/${slug}/pulls?state=open&per_page=100`, '--paginate', '-q', '.[]'], 'list open pull requests')).map((j) => ({
+    number: j.number,
+    headSha: (j.head && typeof j.head.sha === 'string' && j.head.sha) || null,
+    baseSha: (j.base && typeof j.base.sha === 'string' && j.base.sha) || null,
+    title: typeof j.title === 'string' ? j.title : '',
+  }));
+}
+
+// A file as it stands at one commit. -> { text } | null (no such file at that commit: GitHub's 404). A directory, a symlink or a
+// file too large for the contents API to inline is a GithubError, as is any other refusal.
+function fileAtCommit(github, slug, file, sha) {
+  checkSlug(slug);
+  const what = `${file} at ${sha} in ${slug}`;
+  checkName(what, 'path', file);
+  checkName(what, 'commit', sha);
+  const r = github.api([`repos/${slug}/contents/${encodePath(file)}?ref=${enc(sha)}`], 'read a file at a commit');
+  if (r.status === 404) return null;
+  if (failed(r)) throw refused(what, r);
+  const j = obj(what, json(what, r.stdout));
+  if (j.type !== 'file' || typeof j.content !== 'string' || j.encoding !== 'base64') throw new GithubError(what, 'GitHub answered with something that is not the content of a file');
+  return { text: Buffer.from(j.content, 'base64').toString('utf8') };
+}
+
+// The first parent of a commit, null for a root commit.
+function commitParent(github, slug, sha) {
+  checkSlug(slug);
+  const what = `commit ${sha} in ${slug}`;
+  checkName(what, 'commit', sha);
+  const j = obj(what, json(what, must(github, what, [`repos/${slug}/commits/${enc(sha)}`], 'read a commit')));
+  const first = Array.isArray(j.parents) ? j.parents[0] : null;
+  return first && typeof first.sha === 'string' && first.sha !== '' ? first.sha : null;
 }
 
 // A rename lists both its names. Rows are { path, patch, sha } (sha: the file's blob sha, null when absent).
@@ -495,6 +533,6 @@ function engineMatcher(github, slug) {
 
 module.exports = {
   isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
-  must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
+  must, json, viewerLogin, findOpenPull, openPull, pull, openPulls, fileAtCommit, commitParent, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
   branchHead, deleteBranch, issueEvents, lastClosed, closingPull, lastCloseMerge, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };
