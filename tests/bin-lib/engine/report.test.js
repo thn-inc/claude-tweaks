@@ -1432,6 +1432,20 @@ test('itemPoints: a weights file that is not valid is null', () => {
   assert.strictEqual(report.itemPoints({ dir: pointsDir('not json'), events: [withWorker({})] }), null);
 });
 
+test('itemPoints: a weights.json that is a directory is null', () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, 'weights.json'));
+  assert.strictEqual(report.itemPoints({ dir: d, events: [withWorker({})] }), null);
+});
+
+test('itemPoints: a weights.json that is a link is null, even to a valid weights file', () => {
+  const d = tmp();
+  const real = path.join(tmp(), 'real-weights.json');
+  fs.writeFileSync(real, JSON.stringify(EXAMPLE_WEIGHTS));
+  fs.symlinkSync(real, path.join(d, 'weights.json'));
+  assert.strictEqual(report.itemPoints({ dir: d, events: [withWorker({})] }), null);
+});
+
 test('itemPoints: events with no worker block weigh 0', () => {
   assert.strictEqual(report.itemPoints({ dir: pointsDir(JSON.stringify(EXAMPLE_WEIGHTS)), events: [ev('finished', {})] }), 0);
 });

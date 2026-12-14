@@ -85,6 +85,10 @@ function itemEventsOf(all, slug, number) {
 // `{Route} route · {S} stations, {trips}, {restarts} · {W} workers`, from the item's events: the planned stations less
 // Accept, the trips back with their reasons in first-seen order, the restarts, and the workers (every started worker ends
 // in exactly one event carrying a `worker` block, docs/engine-files.md). `route` defaults to the planned event's.
+// The medium route reads `{Route} route · {S} stations, {T} tasks, {trips}, {restarts} · {W} workers` and a second line
+// `  · {P} points` (or `  · points not known`), P from `extra.points` ({ points }). T is the latest task.of among the events,
+// never read from plan.json, so a missing plan still shows it. Only the medium route words a finding trip "a finding",
+// so a small item's comment stays byte-identical.
 function routeLine(events, route, extra) {
   const planned = events.filter((e) => e.kind === 'planned').pop() || null;
   const name = String(route ?? (planned && planned.route) ?? 'unknown');
@@ -94,6 +98,7 @@ function routeLine(events, route, extra) {
   let trips = 0;
   for (const e of events.filter(shapes.isTripBack)) {
     trips += 1;
+    // "a finding" on the medium route only: a small item's comment stays byte-identical
     const reason = medium && e.reason === 'finding' ? 'a finding' : String(e.reason ?? '').replace(/-/g, ' ');
     if (!reasons.includes(reason)) reasons.push(reason);
   }
@@ -103,6 +108,7 @@ function routeLine(events, route, extra) {
   const restart = restarts === 0 ? 'no restart' : counted(restarts, 'restart');
   if (!medium) return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
   let tasks = 0;
+  // from the events alone, never plan.json: a missing plan still shows the count (spec AC4)
   for (const e of events) if (e.task !== null && typeof e.task === 'object' && Number.isInteger(e.task.of)) tasks = e.task.of;
   const pointsLine = extra && Number.isFinite(extra.points) ? `${extra.points.toFixed(2)} points` : 'points not known';
   return `Medium route · ${counted(stations, 'station')}, ${counted(tasks, 'task')}, ${trip}, ${restart} · ${counted(workers, 'worker')}\n  · ${pointsLine}`;

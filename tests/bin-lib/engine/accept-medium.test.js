@@ -104,7 +104,7 @@ const TITLES = ["the filter's parser", 'the report reads it', 'the summary line'
 const tokened = (f = {}) => worker({ worker: { model: 'sonnet', tokens: { input: 1000000, output: 100000 } }, ...f });
 const made = [];
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
-function fixture({ events, titles = TITLES, weights = true, plan, admit = true } = {}) {
+function fixture({ events, titles = TITLES, weights = true, plan, admit = true, scrub = (x) => x } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'accept-medium-'));
   made.push(root);
   const dir = path.join(root, 'engine');
@@ -116,7 +116,7 @@ function fixture({ events, titles = TITLES, weights = true, plan, admit = true }
   if (admit) fs.writeFileSync(path.join(itemDir, 'admit.json'), JSON.stringify({ issue: { body: '## Acceptance Criteria\n\n- [ ] it works\n' } }));
   const doc = plan !== undefined ? plan : titles === null ? null : { v: 1, tasks: titles.map((title, i) => ({ n: i + 1, title, files: ['a.js'], doneWhen: [1], tests: [], after: [], needs: [] })) };
   if (doc !== null) fs.writeFileSync(path.join(itemDir, 'plan.json'), JSON.stringify(doc));
-  const s = { dir, itemDir, slug: 'acme/widgets', number: 7, github: { host: 'github.test' }, scrub: (x) => x };
+  const s = { dir, itemDir, slug: 'acme/widgets', number: 7, github: { host: 'github.test' }, scrub };
   const cp = { pr: 44, mergeCommit: '3fa91c2' + '0'.repeat(33), guardedTouched: [] };
   const facts = accept.gather(s, cp, 1);
   return { s, cp, facts, dir, body: accept.questionText(facts).split('\n') };
@@ -168,6 +168,14 @@ test('an invalid plan.json: no plan line, no throw', () => {
 test('a title withheld by redaction prints the placeholder', () => {
   const f = fixture({ events: full(), titles: ['tok%65n=abc', 'ok'] });
   assert.ok(f.body.find((l) => l.startsWith('The plan:')).includes(`1 ${CANNOT_SHOW}`));
+});
+
+test('a plan title passes the scrub before it is composed (the question text, before posting)', () => {
+  const titles = ['read /Users/someone/app/a.js', 'ok'];
+  const f = fixture({ events: full(), titles, scrub: (x) => x.split('/Users/someone/').join('~/') });
+  const line = f.body.find((l) => l.startsWith('The plan:'));
+  assert.ok(line.includes('~/app/a.js'), line);
+  assert.ok(!f.body.join('\n').includes('/Users/someone/'));
 });
 
 test('a title with @someone is neutralized', () => {

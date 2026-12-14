@@ -169,7 +169,9 @@ function readJson(text, validate) {
 
 // An item's points: its events weighed with the engine folder's weights.json -> a number (0 when no event has a worker block), or null when the weights are missing or invalid.
 function itemPoints({ dir, events }) {
-  const weights = readJson(files.readText(path.join(dir, 'weights.json')), shapes.validateWeights);
+  let text;
+  try { text = files.readText(path.join(dir, 'weights.json')); } catch { return null; } // a directory or a link there is no weights file the engine will read
+  const weights = readJson(text, shapes.validateWeights);
   if (!weights.ok) return null;
   let sum = 0;
   for (const p of weigh(events, weights.ok).perEvent.values()) sum += p.points;
