@@ -121,9 +121,9 @@ test('readWindow: both repositories read give the window', () => {
 let seq = 0;
 const ev = (o) => ({ v: 1, key: 'k', at: day(10), repo: 'A', item: 1, order: null, account: 'a', ...o });
 // an item: planned on a route at `at`, plus extra events; points per item come from the `pts` table
-function item({ repo = 'A', n = (seq += 1), route, at = '2027-01-12T10:00:00Z', merged = true, stopped = false, extra = [], order = null }) {
+function item({ repo = 'A', n = (seq += 1), route, at = '2027-01-12T10:00:00Z', landAt = at, merged = true, stopped = false, extra = [], order = null }) {
   const events = [ev({ repo, item: n, kind: 'planned', at, mode: 'loop', ...(route ? { route } : {}), order })];
-  if (merged) events.push(ev({ repo, item: n, kind: 'finished', station: 'merge', step: 'land', outcome: 'passed', at }));
+  if (merged) events.push(ev({ repo, item: n, kind: 'finished', station: 'merge', step: 'land', outcome: 'passed', at: landAt }));
   if (stopped) events.push(ev({ repo, item: n, kind: 'stopped', at }));
   events.push(...extra.map((e) => ev({ repo, item: n, at, ...e })));
   return { key: `${repo}#${n}`, repo, number: n, takenAt: at, merged, stopped, events };
@@ -132,7 +132,7 @@ const factsOf = (list) => ({ items: new Map(list.map((f) => [f.key, f])) });
 const WIN = { state: 'on', start: '2027-01-12T00:00:00Z', earliest: '2027-01-09T00:00:00Z', end: '2027-01-30T00:00:00Z', open: true, repos: ['A', 'B'] };
 const NOW = '2027-01-20T00:00:00Z';
 const figs = (list, over = {}) => rr.routeFigures({
-  facts: factsOf(list), window: WIN, valueOf: () => 10, totalOf: (f) => f.pts === undefined ? 10 : f.pts, workerEvents: (f) => f.events.filter((e) => e.worker),
+  facts: factsOf(list), window: WIN, valueOf: () => 10, totalOf: (f) => f.pts === undefined ? 10 : f.pts, workerEvents: (f) => f.events.filter((e) => e.worker), blockTokens: require(path.join(LIB, 'report')).blockTokens,
   small: { median: 100 }, medium: { median: 200 }, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, now: NOW, ...over });
 const many = (n, o) => Array.from({ length: n }, () => item(o));
 
@@ -145,22 +145,25 @@ test('parts: an event with order counts the item as a part', () => {
   const part = item({ route: 'medium', order: 5 });
   assert.strictEqual(rr.isPart(part), true);
   assert.strictEqual(rr.isPart(item({})), false);
-  assert.strictEqual(figs([part, item({})]).parts, 1);
+  const open = item({ route: 'medium', order: 6, merged: false });
+  const p = figs([part, open, item({})]).parts;
+  assert.deepStrictEqual([p.engineMerged, p.laneMerged, p.medianPoints, p.spendPerMerged], [1, 0, 10, 20]); // the open part is spend, not a merge
+  assert.strictEqual(figs([part], { lane: { bySize: { small: [], medium: [{ key: part.key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false }] }, givenBack: [] } }).parts.laneMerged, 1);
 });
 
 test('given-back guard flips: 5 of 24 given back or stopped is not met (medium)', () => {
   const gb = (m) => item({ route: 'medium', extra: [{ kind: 'given-back', need: 'large', where: 'plan', points: 3 }], ...m });
   const four = [...many(20, { route: 'medium' }), gb(), gb(), item({ route: 'medium', stopped: true }), item({ route: 'medium', stopped: true })];
-  assert.strictEqual(figs(four).medium.guard.met, true); // 4 of 24
+  assert.strictEqual(figs(four).medium.guard.verdict, 'met'); // 4 of 24
   const g = figs([...many(19, { route: 'medium' }), gb(), gb(), gb(), item({ route: 'medium', stopped: true }), item({ route: 'medium', stopped: true })]).medium.guard;
-  assert.deepStrictEqual([g.count, g.of, g.met], [5, 24, false]);
+  assert.deepStrictEqual([g.count, g.of, g.verdict], [5, 24, 'not met']);
 });
 
 test('small guard: 4 of 34 is not met, 3 of 34 is', () => {
   const gb = () => item({ extra: [{ kind: 'given-back', need: 'large', where: 'plan', points: 3 }] });
-  assert.strictEqual(figs([...many(31, {}), gb(), gb(), gb()]).small.guard.met, true);
+  assert.strictEqual(figs([...many(31, {}), gb(), gb(), gb()]).small.guard.verdict, 'met');
   const g = figs([...many(30, {}), gb(), gb(), gb(), gb()]).small.guard;
-  assert.deepStrictEqual([g.count, g.of, g.met], [4, 34, false]);
+  assert.deepStrictEqual([g.count, g.of, g.verdict], [4, 34, 'not met']);
   assert.strictEqual(figs([...many(30, {}), item({ stopped: true }), item({ stopped: true }), item({ stopped: true }), item({ stopped: true })]).small.guard.count, 0); // stopped does not count for small
 });
 
@@ -171,7 +174,7 @@ test('Build-side and edits left at 0.95 is not met', () => {
   for (let i = 0; i < 18; i += 1) list[i].events.push(ev({ kind: 'decided', station: 'accept', decision: 'accept', editsLeft: 1, item: list[i].number }));
   const q = figs(list).medium.questions; // 1 + 18 = 19 of 20
   assert.strictEqual(q.together, 0.95);
-  assert.strictEqual(q.togetherVerdict, 'missed');
+  assert.strictEqual(q.togetherVerdict, 'not met');
   assert.strictEqual(figs(list.slice(0, 20).map((f, i) => (i === 0 ? { ...f, events: f.events.filter((e) => e.kind !== 'held') } : f))).medium.questions.togetherVerdict, 'met');
   assert.strictEqual(figs(list).small.questions.togetherVerdict, null);
 });
@@ -226,7 +229,39 @@ test('spend and bar: stopped and given-back items are in the spend; bar is basel
   assert.strictEqual(f.spendPerMerged, 20);
   assert.strictEqual(f.bar, 20);
   assert.strictEqual(f.barVerdict, 'met');
-  assert.strictEqual(figs([item({}), item({ merged: false, stopped: true }), item({ merged: false, stopped: true })], { small: { median: 100 } }).small.barVerdict, 'missed');
+  assert.strictEqual(figs([item({}), item({ merged: false, stopped: true }), item({ merged: false, stopped: true })], { small: { median: 100 } }).small.barVerdict, 'not met');
+});
+
+test('an item taken before earliest and landed after it counts in engineMerged', () => {
+  const f = item({ route: 'medium', at: '2027-01-05T10:00:00Z', landAt: '2027-01-13T10:00:00Z' });
+  const m = figs([f, item({ route: 'medium', at: '2027-01-05T10:00:00Z', landAt: '2027-01-06T10:00:00Z' })]).medium;
+  assert.deepStrictEqual([m.engineMerged, m.taken], [1, 1]); // the one landed before earliest is out
+});
+
+test('a hold asked inside the window on an item taken before it counts; a hold before it does not; an open one waits now', () => {
+  const f = item({ route: 'medium', at: '2027-01-05T10:00:00Z', landAt: '2027-01-14T10:00:00Z', extra: [
+    { kind: 'held', station: 'accept', reason: 'accept', text: 'early', at: '2027-01-06T10:00:00Z' },
+    { kind: 'decided', station: 'accept', decision: 'accept', at: '2027-01-07T10:00:00Z' },
+    { kind: 'held', station: 'accept', reason: 'accept', text: 'in', at: '2027-01-13T10:00:00Z' },
+    { kind: 'decided', station: 'accept', decision: 'accept', at: '2027-01-13T11:00:00Z' },
+  ] });
+  const m = figs([f]).medium;
+  assert.strictEqual(m.questions.all, 1);
+  assert.deepStrictEqual(m.waiting, { now: 0, medianMs: 3600e3 });
+  const o = item({ route: 'medium', at: '2027-01-05T10:00:00Z', landAt: '2027-01-14T10:00:00Z', extra: [{ kind: 'held', station: 'accept', reason: 'accept', text: 'old', at: '2027-01-06T10:00:00Z' }] });
+  const w = figs([o]).medium;
+  assert.deepStrictEqual([w.questions.all, w.waiting.now, w.waiting.medianMs], [0, 1, null]);
+});
+
+test('a hold ends at a given-back event', () => {
+  const f = item({ route: 'medium', extra: [{ kind: 'held', station: 'plan', reason: 'gap', text: 'x', at: '2027-01-13T10:00:00Z' }, { kind: 'given-back', need: 'large', where: 'plan', points: 1, at: '2027-01-13T12:00:00Z' }] });
+  assert.deepStrictEqual(figs([f]).medium.waiting, { now: 0, medianMs: 2 * 3600e3 });
+});
+
+test('an accept hold at a build-side station counts at Accept, not Build-side', () => {
+  const f = item({ route: 'medium', extra: [{ kind: 'held', station: 'review', reason: 'accept', text: 'x' }, { kind: 'held', station: 'test', reason: 'guarded-file', text: 'y' }] });
+  const q = figs([f]).medium.questions;
+  assert.deepStrictEqual([q.all, q.accept, q.guarded, q.buildSide], [2, 1, 1, 0]);
 });
 
 test('no medium baseline: baseline and bar null', () => {
