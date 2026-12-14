@@ -39,6 +39,15 @@ function client() {
   return { github, calls };
 }
 
+test('the file-history read is contents read and the per-commit read is gone', () => {
+  const name = 'read the history of a file on main';
+  assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'contents', level: 'read' }, name);
+});
+
+test('the report reads a file\'s history in one paged call, never a per-commit file read', () => {
+  assert.ok(!readText(path.join(LIB, 'engine', 'report-route.js')).includes("'read a file at a commit'"));
+});
+
 test('a call under a name the table does not hold throws CallNameError', () => {
   const { github, calls } = client();
   let err = null;
@@ -344,6 +353,11 @@ test('a comment counts as edited when its update time differs from its creation 
   assert.strictEqual(require(path.join(LIB, 'issues', 'record-vocabulary')).LABELS.ENGINE_SETTINGS, 'engine-settings');
 });
 
+test('#7029: the sandbox check\'s runs read is actions read', () => {
+  assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS['list the runs of a workflow'] }, { permission: 'actions', level: 'read' });
+  assert.ok(readText(path.join(LIB, 'engine', 'report-route.js')).includes("'list the runs of a workflow'"));
+});
+
 test('#7030: the setting-change reads are held at their permission', () => {
   for (const [name, permission, level] of [['list open pull requests', 'pull_requests', 'read'], ['read a file at a commit', 'contents', 'read'], ['read a commit', 'contents', 'read']]) {
     assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission, level }, name);
@@ -356,5 +370,6 @@ test('#7027: every call the order closer makes is held at its permission', () =>
     ['read whether a blocking part is merged', 'pull_requests', 'read'], ['read the comments of an issue', 'issues', 'read'],
     ['read the history of an issue', 'issues', 'read'], ['list open issues', 'issues', 'read'], ['read an issue', 'issues', 'read'],
     ['read a file on a branch', 'contents', 'read'],
+    ['search closed issues and their closing pull requests', 'pull_requests', 'read'],
   ]) assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission, level }, name);
 });

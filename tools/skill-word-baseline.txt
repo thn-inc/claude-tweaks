@@ -19,7 +19,7 @@ plugin/skills/deepen/SKILL.md 3107
 plugin/skills/demo/SKILL.md 271
 plugin/skills/design/SKILL.md 2525
 plugin/skills/design-wrapper/SKILL.md 5371
-plugin/skills/dispatch/SKILL.md 7248 exception 2026-12-09: #6861 adds --wait-lane 180 to the drain Loop and the next bullet (AC9-mandated text)
+plugin/skills/dispatch/SKILL.md 7246
 plugin/skills/docs-health/SKILL.md 4782
 plugin/skills/feedback/SKILL.md 4676
 plugin/skills/flow/SKILL.md 6992
@@ -31,13 +31,13 @@ plugin/skills/journey-health/SKILL.md 4781
 plugin/skills/journeys/SKILL.md 2391
 plugin/skills/ledger/SKILL.md 2218
 plugin/skills/pipeline-smoke-test/SKILL.md 1806
-plugin/skills/reflect/SKILL.md 3968
+plugin/skills/reflect/SKILL.md 3967
 plugin/skills/release/SKILL.md 7987
 plugin/skills/research/SKILL.md 1466
 plugin/skills/review/SKILL.md 1885
 plugin/skills/routine/SKILL.md 2781
 plugin/skills/routine-kickoff/SKILL.md 1309
-plugin/skills/simplify/SKILL.md 1390
+plugin/skills/simplify/SKILL.md 1407 exception 2026-12-14: #7029 wrap-up adds the no-test-deletion constraint to the dispatch template (a simplifier deleted a test case in review)
 plugin/skills/specify/SKILL.md 6051
 plugin/skills/stories/SKILL.md 5260
 plugin/skills/sweep/SKILL.md 1985

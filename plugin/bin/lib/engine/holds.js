@@ -148,9 +148,11 @@ function cutWords(text) {
   const entity = amp < 0 ? null : /^&[#\w]+;/.exec(text.slice(amp));
   return entity && amp + entity[0].length > cut.length ? cut.slice(0, amp) : cut;
 }
+// the builder-words line's lead; the report reads the line back by it (report-route.js)
+const NEED_LINE = 'The builder says, not checked: ';
 function builderLine(s, words) {
   const t = modelWords(redactOrWithhold(s.scrub(words)).text); // scrub, redact, then the model-words path and the cut
-  return t === null ? null : `The builder says, not checked: ${cutWords(t.replace(/\s*\n\s*/g, ' '))}`;
+  return t === null ? null : `${NEED_LINE}${cutWords(t.replace(/\s*\n\s*/g, ' '))}`;
 }
 const NO_READING = 'it held only references to issues or pull requests, which are not shown';
 
@@ -332,4 +334,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, TEST_HOLD, taskLine, testHoldFound, testHoldEffects, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
+module.exports = { HOLDS, TEST_HOLD, taskLine, testHoldFound, testHoldEffects, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, NEED_LINE, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
