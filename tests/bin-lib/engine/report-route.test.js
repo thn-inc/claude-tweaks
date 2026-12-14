@@ -458,12 +458,12 @@ test('scoring: an entry of only null runs has null points; unreadable stamps are
   assert.deepStrictEqual(rr.scoringFigures({ ok: false, error: 'scored.json is missing' }), { notRead: 'scored.json is missing' });
 });
 
-const mediumCol = (o = {}) => ({ spend: 14.2, laneGivenBack: 3, engineMerged: 20, laneMerged: 3, laneGivenMerged: 3, ...o });
+const mediumCol = (o = {}) => ({ spend: 14.2, givenBack: 3, engineMerged: 20, laneMerged: 3, laneGivenMerged: 3, ...o });
 const allIn = (o = {}) => rr.allInFigures({ medium: mediumCol(), scoring: { total: 24.1 }, mediumBase: { median: 5.2, count: 9, date: '2027-01-01' }, window: { open: true }, ...o });
 
 test('all in: 14.2 + 24.1 + 3 x 5.2 over 23 is 2.34, met against 2.60', () => {
   const a = allIn();
-  assert.ok(Math.abs(a.givenBackCost - 15.6) < 1e-9);
+  assert.strictEqual(a.givenBackCost, 15.6);
   assert.strictEqual(a.mergedByEither, 23);
   assert.strictEqual(a.guard, 2.6);
   assert.strictEqual(Math.round(a.perItem * 100) / 100, 2.34);
@@ -492,10 +492,41 @@ test('all in: a session-lane merge the engine never took is not counted, a given
   assert.strictEqual(allIn({ medium: mediumCol({ laneMerged: 5, laneGivenMerged: 2 }) }).mergedByEither, 22);
 });
 
+test('all in: the real routeFigures medium column feeds the all-in line', () => {
+  const gb = () => item({ route: 'medium', extra: [{ kind: 'given-back', need: 'large', where: 'plan', points: 3 }], merged: false });
+  const list = [...many(2, { route: 'medium' }), gb()];
+  const lane = { bySize: { small: [], medium: [{ key: list[2].key, number: 9, closedAt: '2027-01-14T00:00:00Z', olderRelease: false, givenBack: true, order: null }] }, givenBack: [{ key: list[2].key }] };
+  const medium = figs(list, { lane }).medium;
+  assert.strictEqual(medium.spend, 30);
+  const a = rr.allInFigures({ medium, scoring: { total: 10 }, mediumBase: { median: 20 }, window: { open: true } });
+  assert.strictEqual(a.building, 30);
+  assert.strictEqual(a.givenBackCost, 20);
+  assert.strictEqual(a.mergedByEither, 3);
+  assert.strictEqual(a.total, 60);
+  assert.strictEqual(a.perItem, 20);
+  assert.strictEqual(a.verdict, 'not met'); // 20 against a guard of 10
+});
+
+test('laneGivenMerged: a lane merge of an item given back before the window is not counted', () => {
+  const taken = item({ route: 'medium' });
+  const lane = { bySize: { small: [], medium: [
+    { key: taken.key, number: 1, closedAt: '2027-01-14T00:00:00Z', olderRelease: false, givenBack: true, order: null },
+    { key: 'A#900', number: 900, closedAt: '2027-01-14T00:00:00Z', olderRelease: false, givenBack: true, order: null }] }, givenBack: [] };
+  assert.strictEqual(figs([taken], { lane }).medium.laneGivenMerged, 1);
+});
+
+test('all in: the lane unread still prints the cost, only the divisor needs it', () => {
+  const a = allIn({ medium: mediumCol({ laneGivenMerged: null }) });
+  assert.strictEqual(a.givenBackCost, 15.6);
+  assert.strictEqual(a.total, 53.9);
+  assert.strictEqual(a.perItem, null);
+  assert.strictEqual(a.verdict, null);
+});
+
 test('all in: nothing merged or the lane unread gives no per item and no verdict', () => {
   assert.strictEqual(allIn({ medium: mediumCol({ engineMerged: 0, laneMerged: 0, laneGivenMerged: 0 }) }).perItem, null);
-  const a = allIn({ medium: mediumCol({ laneGivenMerged: null, laneGivenBack: null }) });
-  assert.strictEqual(a.total, null);
+  const a = allIn({ medium: mediumCol({ laneGivenMerged: null }) });
+  assert.strictEqual(a.perItem, null);
   assert.strictEqual(a.verdict, null);
 });
 

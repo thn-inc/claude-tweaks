@@ -266,11 +266,12 @@ function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGive
   }
   const hasLeft = (x) => x !== undefined && x !== null;
   return {
+    spend,
     engineMerged: basics.engineMerged,
     laneMerged,
     laneOlder: laneIn === null ? null : laneIn.filter((x) => x.olderRelease === true).length,
     laneGivenBack: laneGiven,
-    laneGivenMerged: laneIn === null ? null : laneIn.filter((x) => x.givenBack === true).length,
+    laneGivenMerged: laneIn === null ? null : laneIn.filter((x) => x.givenBack === true && items.some((f) => f.key === x.key)).length,
     medianPoints: basics.medianPoints,
     spendPerMerged, baseline: base, bar,
     barVerdict: bar === null || spendPerMerged === null ? null : verdict(spendPerMerged <= bar),
@@ -370,11 +371,10 @@ function allInFigures({ medium, scoring, mediumBase, window }) {
   const base = mediumBase && typeof mediumBase.median === 'number' ? mediumBase.median : null;
   const scored = scoring && typeof scoring.total === 'number' ? scoring.total : null;
   const has = (x) => x !== null && x !== undefined;
-  const laneRead = has(medium.laneGivenMerged) && has(medium.laneGivenBack);
-  const givenBackCount = laneRead ? medium.laneGivenBack : null;
-  const givenBackCost = givenBackCount === null || base === null ? null : givenBackCount * base;
-  const mergedByEither = laneRead ? medium.engineMerged + medium.laneGivenMerged : null;
-  const total = scored === null || givenBackCost === null ? null : medium.spend + scored + givenBackCost;
+  const givenBackCount = medium.givenBack;
+  const givenBackCost = base === null ? null : round1(givenBackCount * base);
+  const mergedByEither = has(medium.laneGivenMerged) ? medium.engineMerged + medium.laneGivenMerged : null;
+  const total = scored === null || givenBackCost === null ? null : round1(medium.spend + scored + givenBackCost);
   const perItem = total === null ? null : ratio(total, mergedByEither);
   const guard = base === null ? null : base / 2;
   const judged = perItem !== null && guard !== null && !(window && window.open === false);
