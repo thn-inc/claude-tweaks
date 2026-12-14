@@ -38,6 +38,7 @@ function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, 
     if (isRepoRelative(rel) && !files.includes(rel) && exists(rel) && !refused(rel)) files.push(rel);
   }
   const tasks = plan.tasks;
+  if (files.length === 0 && tasks.length > 0) files.push(...tasks[tasks.length - 1].files);
   // the title passes the path scrub before its cut, so a machine path is never cut short of the scrub's reach
   const said = typeof scrub === 'function' ? scrub(text) : text;
   const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(said);
@@ -45,7 +46,7 @@ function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, 
   return {
     n: tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1,
     title,
-    files: files.length > 0 ? files : (tasks.length > 0 ? [...tasks[tasks.length - 1].files] : []),
+    files,
     doneWhen: [],
     tests: [],
     after: [...built].sort((a, b) => a - b),

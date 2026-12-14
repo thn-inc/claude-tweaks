@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const shapes = require(path.join(LIB, 'shapes'));
-const { sizeReviewRead, splitDiff, cutDiff } = require(path.join(LIB, 'review-size'));
+const { sizeReviewRead, splitDiff, cutDiff, cutPieces } = require(path.join(LIB, 'review-size'));
 
 const proc = shapes.loadProcess();
 const FIXED = [{ kind: 'brief', chars: 3000 }, { kind: 'card', chars: 3000 }, { kind: 'plan', chars: 30000 }, { kind: 'finding', chars: 6000 }];
@@ -50,7 +50,7 @@ test('splitDiff round-trips and names deleted, binary and quoted paths', () => {
 test('a piece with no readable path is left under its header text, never null', () => {
   const pieces = [{ path: 'a.js', text: 'aaaa' }, { path: null, text: 'diff --git weird header \n+x\n' }, { path: null, text: 'no header at all' }];
   assert.deepStrictEqual(cutDiff('', () => true).left, []);
-  const { kept, left } = require(path.join(LIB, 'review-size')).cutPieces(pieces, (c) => c <= 4);
+  const { kept, left } = cutPieces(pieces, (c) => c <= 4);
   assert.strictEqual(kept, 'aaaa');
   assert.deepStrictEqual(left, ['weird header', 'no header at all']);
 });

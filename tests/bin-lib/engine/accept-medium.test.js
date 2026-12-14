@@ -224,14 +224,14 @@ const { toAccept } = require('./accept-fixture');
 const { makeState } = require(path.join(LIB, 'item-state'));
 const stateOf = (w) => makeState({ ctx: w.ctx(), deps: w.deps() });
 const readingsNo = { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'what the item asked for' };
+const REVIEW_BASE = {
+  repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
+  yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
+};
+const review = (over) => accept.questionText({ ...REVIEW_BASE, ...over }).split('\n').find((l) => l.startsWith('Review:'));
 const putFindings = (w, list) => fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify({ v: 1, readings: readingsNo, findings: list }));
 
 test('#7024: the medium route\'s Review line says what one read covered and the notes made tasks; a small route\'s line is unchanged', () => {
-  const base = {
-    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
-    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
-  };
-  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
   const tail = 'No defect found outside this item.';
   assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0 } }), `Review: the whole change in one read · no note left as is. ${tail}`);
   assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 1 } }), `Review: the whole change in one read · 1 note made a task and fixed · no note left as is. ${tail}`);
@@ -244,11 +244,6 @@ test('#7024: the medium route\'s Review line says what one read covered and the 
 });
 
 test('#7024: a note whose fix read was cut or had no room is named after the notes part; with none, the forms are unchanged', () => {
-  const base = {
-    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
-    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
-  };
-  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
   const tail = 'No defect found outside this item.';
   assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 1, fixLeft: [{ n: 6, of: 2, left: ['src/c.js'] }] } }),
     `Review: the whole change in one read · 1 note made a task and fixed · no note left as is · the fix of task 6 read in part: 1 of 2 files read; not read: src/c.js. ${tail}`);
@@ -259,16 +254,12 @@ test('#7024: a note whose fix read was cut or had no room is named after the not
 });
 
 test('#7024: findings that could not be read keep the medium read part beside the words saying so; the small route\'s line is unchanged', () => {
-  const base = {
-    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
-    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false }, findingsUnread: true,
-  };
-  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
-  assert.strictEqual(review({ reviewRead: { of: 3, left: ['src/c.js'], fixed: 0 } }), 'Review: 2 of 3 files read in one read; not read: src/c.js · the review\'s findings could not be read.');
-  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0 } }), 'Review: the whole change in one read · the review\'s findings could not be read.');
-  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0, fixLeft: [{ n: 6, of: 1, left: ['src/b.js'] }] } }),
+  const unread = (over) => review({ findingsUnread: true, ...over });
+  assert.strictEqual(unread({ reviewRead: { of: 3, left: ['src/c.js'], fixed: 0 } }), 'Review: 2 of 3 files read in one read; not read: src/c.js · the review\'s findings could not be read.');
+  assert.strictEqual(unread({ reviewRead: { of: 3, left: [], fixed: 0 } }), 'Review: the whole change in one read · the review\'s findings could not be read.');
+  assert.strictEqual(unread({ reviewRead: { of: 3, left: [], fixed: 0, fixLeft: [{ n: 6, of: 1, left: ['src/b.js'] }] } }),
     'Review: the whole change in one read · the fix of task 6 not read: 0 of 1 files read; not read: src/b.js · the review\'s findings could not be read.');
-  assert.strictEqual(review({ reviewRead: null }), 'Review: the review\'s findings could not be read.');
+  assert.strictEqual(unread({ reviewRead: null }), 'Review: the review\'s findings could not be read.');
 });
 
 test('#7024 with #7025: a medium question reads the route, the plan lines, What changed, then the Review line, in that order', () => {

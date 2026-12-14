@@ -337,9 +337,10 @@ function gather(s, cp, ask) {
   // the medium route's one read (#7024): the checkpoint's file count and unread files, and the notes made tasks that their fix read found fixed
   let reviewRead = null;
   if (cp.route === 'medium' && Number.isInteger(cp.reviewFiles)) {
-    const taskIds = new Set(((cp.reviewFix && cp.reviewFix.notes) || []).map((x) => x.id));
+    const fixNotes = (cp.reviewFix && cp.reviewFix.notes) || [];
+    const taskIds = new Set(fixNotes.map((x) => x.id));
     // each note whose fix read left files unread (run-item's fixRead): its task, the files that read covered and those it left
-    const fixLeft = ((cp.reviewFix && cp.reviewFix.notes) || []).filter((x) => Array.isArray(x.readLeft) && x.readLeft.length > 0)
+    const fixLeft = fixNotes.filter((x) => Array.isArray(x.readLeft) && x.readLeft.length > 0)
       .map((x) => ({ n: x.n, of: x.readFiles, left: x.readLeft.map((p) => files.collapse(s.scrub(p), 200)) }));
     reviewRead = { of: cp.reviewFiles, left: Array.isArray(cp.reviewLeft) ? cp.reviewLeft.map((p) => files.collapse(s.scrub(p), 200)) : [], fixed: all.filter((f) => taskIds.has(f.id) && f.state === 'fixed').length, ...(fixLeft.length > 0 ? { fixLeft } : {}) };
   }

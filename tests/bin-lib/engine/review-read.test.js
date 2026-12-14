@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const shapes = require(path.join(LIB, 'shapes'));
@@ -26,7 +27,7 @@ test('a thrown value that is not an object is a SizingError too, never propagate
 });
 
 test('a fix read\'s path that the range does not change is no piece and no file, so "k of n files" counts changed files only', () => {
-  const workDir = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'review-read-')), 'work');
+  const workDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'review-read-')), 'work');
   fs.mkdirSync(workDir);
   try {
     // git as a fake: a.js and c.js have a diff in the range, b.js none
@@ -51,7 +52,7 @@ test('a fix read\'s path that the range does not change is no piece and no file,
 });
 
 test('an empty paths list reads the whole change, as null does: never an empty diff', () => {
-  const workDir = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'review-read-')), 'work');
+  const workDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'review-read-')), 'work');
   fs.mkdirSync(workDir);
   try {
     const whole = 'diff --git a/a.js b/a.js\n+x\ndiff --git a/b.js b/b.js\n+y\n';
