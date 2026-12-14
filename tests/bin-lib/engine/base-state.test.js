@@ -1236,3 +1236,39 @@ test('runBaseAt with a command function that throws answers unrunnable with the 
   assert.ok(r.detail.includes('no package.json here'), r.detail);
   assert.deepStrictEqual(w.runs, []);
 });
+
+test('runBaseAt with a command function returning undefined, an empty or a non-string value runs nothing and answers unrunnable', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  for (const bad of [undefined, '', 7, {}]) {
+    const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: () => bad });
+    assert.deepStrictEqual([r.outcome, r.detail], ['unrunnable', 'no test command to run'], String(bad));
+  }
+  assert.deepStrictEqual(w.runs, []);
+});
+
+test('runBaseAt runs a string command as given', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const seen = [];
+  const run = w.ctx.runTestCommand;
+  w.ctx.runTestCommand = async (a) => { seen.push(a.command); return run(a); };
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: 'npm run as-given' });
+  assert.strictEqual(r.outcome, 'passed');
+  assert.deepStrictEqual(seen, ['npm run as-given']);
+});
+
+test('recordFixRun refuses a row without an integer issue and pr or a head, and writes nothing', () => {
+  const dir = tmp();
+  for (const bad of [{ issue: null }, { issue: '7000' }, { pr: undefined }, { pr: 1.5 }, { head: '' }, { head: undefined }]) {
+    assert.strictEqual(bs.recordFixRun(dir, REPO, FIXROW(bad)), false, JSON.stringify(bad));
+  }
+  assert.strictEqual(fs.existsSync(path.join(dir, bs.BASES_FILE)), false);
+});
+
+test('dropFixRun deletes the issue key once no rows remain', () => {
+  const dir = tmp();
+  bs.recordFixRun(dir, REPO, FIXROW());
+  assert.strictEqual(bs.dropFixRun(dir, REPO, { issue: 7000, pr: 71, head: 'h1' }), true);
+  assert.deepStrictEqual(bs.readBases(dir).repos[REPO].fixRuns, {});
+});

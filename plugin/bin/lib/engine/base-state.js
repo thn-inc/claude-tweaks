@@ -139,7 +139,8 @@ function fixRunsOf(dir, repo, issue = null, { say = noSay } = {}) {
   const keys = issue === null || issue === undefined ? Object.keys(runs) : [String(issue)];
   return keys.flatMap((k) => (Array.isArray(runs[k]) ? runs[k].filter(isObject) : []));
 }
-const recordFixRun = (dir, repo, row, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+const validFixRow = (row) => isObject(row) && Number.isInteger(row.issue) && Number.isInteger(row.pr) && typeof row.head === 'string' && row.head !== '';
+const recordFixRun = (dir, repo, row, { say = noSay } = {}) => (!validFixRow(row) ? false : update(dir, repo, say, (entry) => {
   if (!isObject(entry.fixRuns)) entry.fixRuns = {};
   const key = String(row.issue);
   const rows = Array.isArray(entry.fixRuns[key]) ? entry.fixRuns[key] : [];
@@ -147,14 +148,14 @@ const recordFixRun = (dir, repo, row, { say = noSay } = {}) => update(dir, repo,
   if (at === -1) rows.push(row); else rows[at] = row;
   entry.fixRuns[key] = rows;
   return true;
-});
+}));
 // false when no such row is kept or the file may not be written
 const dropFixRun = (dir, repo, { issue, pr, head }, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
   const key = String(issue);
   const rows = isObject(entry.fixRuns) && Array.isArray(entry.fixRuns[key]) ? entry.fixRuns[key] : [];
   const kept = rows.filter((r) => !(isObject(r) && sameRun(r, { pr, head })));
   if (kept.length === rows.length) return false;
-  entry.fixRuns[key] = kept;
+  if (kept.length) entry.fixRuns[key] = kept; else delete entry.fixRuns[key];
   return true;
 });
 
@@ -260,7 +261,7 @@ async function runBaseAt(ctx, { repo, commit, card, baseRef, command }) {
   if (typeof command === 'string') toRun = command;
   else if (typeof command === 'function') {
     try { toRun = command(copy.workDir); } catch (err) { return unrunnable(files.faultText(err)); }
-    if (toRun === null) return unrunnable('no test command to run');
+    if (typeof toRun !== 'string' || toRun === '') return unrunnable('no test command to run');
   }
   const run = await runTest({
     ctx: { dir: ctx.dir, exec: ctx.exec, github: ctx.github, proc: ctx.proc, workDir: copy.workDir, projectCard: card, itemDir: baseDir, outDir: baseDir },
