@@ -871,9 +871,9 @@ function taskPassed(s, cp, { plan, ms, fields, tree }) {
     try {
       fixed = { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files: taskChanged(s, cp, tree), card: checkpoint.readCard(s.itemDir) || '' }) };
     } catch (err) {
-      // `engine` is cleared before the throw reaches failure(): no restart is counted for it
+      // as a trip's preparation: `engine` is cleared (no restart is counted) and the step is a fault of the setup, repeated next run
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
-      throw err;
+      throw new SetupFault(`the review note's fix could not be recorded: ${messageOf(err)}`, AFFECTED);
     }
   }
   const of = plan.tasks.length;
@@ -1488,7 +1488,7 @@ async function noteTrips(s, cp, doc) {
       return hold(s, {
         reason: 'third-trip-back', where: READ, cause: 'finding',
         found: [`${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`],
-        checked: `the item has made ${itemTrips} of its ${tripsPerItem} trips back (${open.length} more would be the next)`,
+        checked: `the item has made ${itemTrips} of its ${tripsPerItem} trips back (${open.length} more would pass it)`,
       });
     }
     put(s, { reviewFix: { base: cp.commit, notes: open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i })), sent: 0 } });

@@ -15,6 +15,7 @@ const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
 const { go, edit, secondEngine } = require('./run-item-harness');
+const { readText } = require('../../helpers/read-skill');
 
 const proc = shapes.loadProcess();
 const { tripsPerItem } = proc.limits.medium;
@@ -183,7 +184,7 @@ test('a continued try sizes its earlier-try: a change that fits exactly without 
   checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp0, { route: 'medium', models: modelsFor(proc, {}, 'medium'), planState: 'written', last: AT_CHECK, ends: [] }), new Date(w.now));
   const card = cardText('done');
   // the diff's characters that fill the read's room to the last token beside the brief, the card and the plan
-  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8');
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'review.md'));
   const plan = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
   const { sizes } = review.reviewInput({ proc, brief, card, material: { diff: '', plan }, route: 'medium' });
   const fixed = [sizes.brief, sizes.card, sizes.material.plan].reduce((n, chars) => n + shapes.tokensFor(chars, proc.fit.charsPerToken), 0);
