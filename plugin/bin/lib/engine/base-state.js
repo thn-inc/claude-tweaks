@@ -129,6 +129,36 @@ const recordIssue = (dir, repo, patch, { say = noSay } = {}) => update(dir, repo
   return true;
 });
 
+// Fix runs (#7002): the tests run on a pull request's head that closes a failing-base issue, kept beside `failing` under
+// `fixRuns[String(issue)]` so clearing the failing state leaves them. One row per pr and head.
+const sameRun = (a, b) => a.pr === b.pr && a.head === b.head;
+// issue null lists the rows of every issue
+function fixRunsOf(dir, repo, issue = null, { say = noSay } = {}) {
+  const entry = readBases(dir, { say }).repos[repo];
+  const runs = entry && isObject(entry.fixRuns) ? entry.fixRuns : {};
+  const keys = issue === null || issue === undefined ? Object.keys(runs) : [String(issue)];
+  return keys.flatMap((k) => (Array.isArray(runs[k]) ? runs[k].filter(isObject) : []));
+}
+const validFixRow = (row) => isObject(row) && Number.isInteger(row.issue) && Number.isInteger(row.pr) && typeof row.head === 'string' && row.head !== '';
+const recordFixRun = (dir, repo, row, { say = noSay } = {}) => (!validFixRow(row) ? false : update(dir, repo, say, (entry) => {
+  if (!isObject(entry.fixRuns)) entry.fixRuns = {};
+  const key = String(row.issue);
+  const rows = Array.isArray(entry.fixRuns[key]) ? entry.fixRuns[key] : [];
+  const at = rows.findIndex((r) => isObject(r) && sameRun(r, row));
+  if (at === -1) rows.push(row); else rows[at] = row;
+  entry.fixRuns[key] = rows;
+  return true;
+}));
+// false when no such row is kept or the file may not be written
+const dropFixRun = (dir, repo, { issue, pr, head }, { say = noSay } = {}) => update(dir, repo, say, (entry) => {
+  const key = String(issue);
+  const rows = isObject(entry.fixRuns) && Array.isArray(entry.fixRuns[key]) ? entry.fixRuns[key] : [];
+  const kept = rows.filter((r) => !(isObject(r) && sameRun(r, { pr, head })));
+  if (kept.length === rows.length) return false;
+  if (kept.length) entry.fixRuns[key] = kept; else delete entry.fixRuns[key];
+  return true;
+});
+
 // The machine's facts: git's version (null when unreadable), the system as os.release()'s major.minor, node without the "v".
 function machineFacts({ runCmd = execRun, run = (file, args) => runCmd(file, args, { env: { PATH: process.env.PATH || '' } }), release = os.release, version = process.version } = {}) {
   let git = null;
@@ -213,21 +243,30 @@ const tailLine = (scrub) => (l) => files.collapse(redactOrWithhold(scrub(l)).tex
 // ctx: { dir, github, exec, proc, signal, now, scrub, runTestCommand, runInstallCommand, openPackages }; the verdict and the retry
 // also read account, machineFacts (absent: the facts are read here) and sayOnce (absent: the process-wide once). Its two builders,
 // run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`)
-async function runBaseAt(ctx, { repo, commit, card }) {
+// Two optional parameters run a pull request's head in this working copy (#7002): baseRef (default: the default branch) is fetched, and
+// command is a string or (workDir) => string|null called once the copy is at `commit` (null or a throw: unrunnable, nothing runs).
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`;
+// an unrunnable one adds `code`: the WorkspaceError code of a copy that could not be put at the commit, such as fetch-failed or lost, else null)
+async function runBaseAt(ctx, { repo, commit, card, baseRef, command }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
   // the detail stays unscrubbed: the item's wait scrubs its event and its line itself, and a printed line goes through the caller's printer
-  const unrunnable = (detail) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(String(detail), 300), endedAt: ctx.now() });
+  const unrunnable = (detail, code = null) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(String(detail), 300), code, endedAt: ctx.now() });
   let copy;
   try {
-    copy = workspace.baseCopyAt({ exec: ctx.exec, github: ctx.github, slug: repo, baseDir, baseRef: ctx.github.defaultBranch(repo), commit });
+    copy = workspace.baseCopyAt({ exec: ctx.exec, github: ctx.github, slug: repo, baseDir, baseRef: baseRef || ctx.github.defaultBranch(repo), commit });
   } catch (err) {
-    return unrunnable(files.faultText(err));
+    return unrunnable(files.faultText(err), err instanceof workspace.WorkspaceError ? err.code : null);
   }
+  let toRun = baseTest.baselineCommand(card);
+  if (typeof command === 'string') toRun = command;
+  else if (typeof command === 'function') {
+    try { toRun = command(copy.workDir); } catch (err) { return unrunnable(files.faultText(err)); }
+  }
+  if (command !== undefined && (typeof toRun !== 'string' || toRun === '')) return unrunnable('no test command to run');
   const run = await runTest({
     ctx: { dir: ctx.dir, exec: ctx.exec, github: ctx.github, proc: ctx.proc, workDir: copy.workDir, projectCard: card, itemDir: baseDir, outDir: baseDir },
-    tree: copy.tree, command: baseTest.baselineCommand(card), signal: ctx.signal,
+    tree: copy.tree, command: toRun, signal: ctx.signal,
     runTestCommand: ctx.runTestCommand, runInstallCommand: ctx.runInstallCommand, openPackages: ctx.openPackages,
   });
   const endedAt = ctx.now();
@@ -498,7 +537,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, fixRunsOf, recordFixRun, dropFixRun, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

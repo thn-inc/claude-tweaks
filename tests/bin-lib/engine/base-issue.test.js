@@ -12,6 +12,7 @@ const { markerLine } = require(path.join(engine, 'base-failed-marker'));
 const { pathScrubber } = require(path.join(engine, 'item-state'));
 const { shapeGate } = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'issues', 'materialize-format'));
 
+const FIX_RUN = 'The engine runs these tests on a pull request that closes this issue and comments the result there, before the merge.';
 const BASE = 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f';
 const LAST = 'f3c2d10aa1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
 // What the producer stores for a real TAP failure: the name, then the first line of its error from the diagnostic block
@@ -65,8 +66,8 @@ test('the main body carries walk 4b\'s lines in order', () => {
     '7 items of this repository wait for this. No question was asked.',
     'Done when: these 11 tests pass on the engine\'s machine at main. A session cannot run that machine: it works',
     'from the failures above.',
+    FIX_RUN,
   ]);
-  assert.ok(!text.includes('The engine runs these tests'));
   assert.equal(text.split('\n').pop(), '<!-- engine-base-failed claude-tweaks a0f99e6 main -->');
 });
 
@@ -92,6 +93,15 @@ test('every form passes shapeGate, before and after the number', () => {
       assert.ok(text.includes('### Key Files'));
       assert.ok(issue.issueTitle(forForm(f)).length > 0);
     }
+  }
+});
+
+test("AC13.1/AC13.2: every form's Done-when lines end with the fix-run sentence", () => {
+  for (const f of FORMS) {
+    const text = body(forForm(f));
+    const acceptance = text.slice(text.indexOf('## Acceptance Criteria'), text.indexOf('## Release Note'));
+    assert.ok(acceptance.trimEnd().endsWith('\n' + FIX_RUN), f.join(' ') + '\n' + acceptance);
+    assert.strictEqual(text.split(FIX_RUN).length - 1, 1, f.join(' '));
   }
 });
 
@@ -141,7 +151,7 @@ test('the install forms', () => {
   assert.equal(text.split('\n')[0], 'Main changed: the install step fails.');
   assert.ok(text.includes('fails its install step on the engine\'s machine'));
   assert.ok(text.includes('The install step\'s last lines:\n```\ninstall line 11\n'));
-  assert.ok(text.endsWith('install line 30\n```\n\n### Key Files\n\n- none named by the failing output\n\n7 items of this repository wait for this. No question was asked.\n\n## Deliverables\n\n- [ ] Make the install step pass on the engine\'s machine at main\n\n## Acceptance Criteria\n\nDone when: the install step passes on the engine\'s machine at main. A session cannot run that machine: it works\nfrom the failures above.\n\n## Release Note\n\nNo user-visible change: the engine\'s test setup is repaired\n\n<!-- engine-base-failed claude-tweaks a0f99e6 main -->'));
+  assert.ok(text.endsWith('install line 30\n```\n\n### Key Files\n\n- none named by the failing output\n\n7 items of this repository wait for this. No question was asked.\n\n## Deliverables\n\n- [ ] Make the install step pass on the engine\'s machine at main\n\n## Acceptance Criteria\n\nDone when: the install step passes on the engine\'s machine at main. A session cannot run that machine: it works\nfrom the failures above.\nThe engine runs these tests on a pull request that closes this issue and comments the result there, before the merge.\n\n## Release Note\n\nNo user-visible change: the engine\'s test setup is repaired\n\n<!-- engine-base-failed claude-tweaks a0f99e6 main -->'));
   assert.ok(!text.includes('install line 10\n'));
   assert.equal(issue.listLines(main).length, 20);
   const machine = forForm(['machine', 'install']);
