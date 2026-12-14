@@ -74,7 +74,7 @@ const replies = (list) => { let n = 0; return () => list[Math.min(n++, list.leng
 // A card the Build worker leaves, with `status`; a gap's question goes in Open:.
 const cardText = (status, open = 'none') => `CARD 1\nItem: #42 Fix a\nDid: edited src/a.js\nChanged: src/a.js\nDecided: none\nFor the next step: none\nOpen: ${open}\nSTATUS: ${status}\n`;
 
-// A launcher fake: a build appends a line to src/a.js and leaves a card; a review answers `reply`. Each writes its
+// A launcher fake: a build (a build-* or a task-* worker) appends a line to src/a.js and leaves a card; a review answers `reply`. Each writes its
 // stream-json output file. `build`, `edit` and `card` may be functions of the build's try number (1, 2, ...): `card`
 // is a status, or null for no card.
 // `noResult`: a build's stream has no closing `result` line (a stream cut short).
@@ -84,7 +84,7 @@ function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', rep
   const at = (v, n) => (typeof v === 'function' ? v(n) : v);
   const fn = async (opts) => {
     calls.push(opts);
-    const isBuild = opts.name.startsWith('build-');
+    const isBuild = /^(build|task)-/.test(opts.name); // a medium route's task visit is a Build worker too
     if (isBuild && buildThrows) throw new Error(buildThrows);
     if (isBuild) builds += 1;
     const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
@@ -1213,7 +1213,8 @@ function planLauncher({ plan = () => ({}), reply = () => JSON.stringify(PLAN), s
   fn.inner = inner;
   return fn;
 }
-const builds = (l) => l.inner.calls.filter((c) => c.name.startsWith('build-'));
+// Build's workers: build.implement's, or on the medium route build.task's (#7023)
+const builds = (l) => l.inner.calls.filter((c) => /^(build|task)-/.test(c.name));
 const planPath = (scratch) => path.join(scratch, 'items', 'replay-42', 'plan.json');
 
 test('AC17: a medium item is planned first by a worker on the write model, and plan.json is written to the item folder; a small one is not', async () => {
@@ -1363,7 +1364,7 @@ test('AC15.1: a medium run whose scripted plan has a task that does not fit runs
   assert.strictEqual(r.line.planState, 'written');
   assert.ok(builds(l).length >= 1, 'Build ran after the check');
   assert.strictEqual(JSON.parse(fs.readFileSync(planPath(scratch), 'utf8')).tasks.length, 3, 'the changed plan is the one on disk');
-  assert.deepStrictEqual(r.line.tokens, { input: 10 * 4, output: 2 * 4, cacheWrite: 3 * 4, cacheRead: 4 * 4 }, 'the plan try, the split, Build and Review each count');
+  assert.deepStrictEqual(r.line.tokens, { input: 10 * 6, output: 2 * 6, cacheWrite: 3 * 6, cacheRead: 4 * 6 }, 'the plan try, the split, a Build visit for each of the three tasks (#7023) and Review each count');
 });
 
 test('AC15.2: a run without --route medium does not run the plan check or a split', async () => {
@@ -1460,6 +1461,94 @@ test('a replan whose tries are used up is held no-valid-card before its visit is
     assert.strictEqual(r.line.givenBack, undefined, JSON.stringify(r.line));
     assert.strictEqual(r.line.held, 'no usable plan in 2 tries (replan)');
   } finally { planMod.planVisit = real; }
+});
+
+// ---- Build, one task a visit, on the medium route (#7023) ----
+
+const tasksOfName = (l) => l.calls.filter((c) => c.name.startsWith('task-'));
+const THREE = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/b.js']), task(3, ['src/c.js'])] };
+const threeFixture = () => fixture({ files: { 'src/b.js': 'b\n', 'src/c.js': 'c\n' } });
+// A launcher over planLauncher in which a task-{item}-{n}-{starts} worker appends a line to its task's first file and leaves a
+// done card, unless taskEnd(n, k) (k: that task's launch count) gives its end instead (an outcome and reason, `edit: false`).
+function taskLauncher({ plan = THREE, taskEnd = () => ({}), ...rest } = {}) {
+  const inner = planLauncher({ reply: () => JSON.stringify(plan), ...rest });
+  const per = {};
+  const fn = async (opts) => {
+    const m = /^task-\d+-(\d+)-\d+$/.exec(opts.name);
+    if (!m) return inner(opts);
+    const n = Number(m[1]);
+    per[n] = (per[n] || 0) + 1;
+    fn.calls.push(opts);
+    const { edit = true, card = 'done', ...end } = taskEnd(n, per[n]);
+    const file = JSON.parse(fs.readFileSync(path.join(opts.outDir, 'plan.json'), 'utf8')).tasks[n - 1].files[0];
+    if (edit) fs.appendFileSync(path.join(opts.workingCopy, file), `task ${n} try ${per[n]}\n`);
+    if (card) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(card));
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: 'done' })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...end };
+  };
+  fn.calls = inner.calls; // the plan and split workers' launches and the tasks'
+  fn.inner = inner.inner; // the fake behind them, whose calls hold Build's and Review's
+  return fn;
+}
+
+test('AC19.1: --route medium over a one-item set with a fake launcher runs one build visit for each task of the plan', async () => {
+  const l = taskLauncher();
+  const runner = fakeRunner();
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const visits = tasksOfName(l);
+  assert.deepStrictEqual(visits.map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3'], 'one visit a task, in plan order');
+  assert.strictEqual(new Set(visits.map((c) => c.name)).size, 3, 'a new worker name each visit');
+  assert.ok(visits.every((c) => c.step.step === 'task' && c.model === MEDIUM_MODELS.task.model), 'each visit is build.task on its model');
+  // the shared part is the same bytes for every task: everything before "## Your task"
+  const shared = visits.map((c) => c.input.slice(0, c.input.indexOf('## Your task\n')));
+  assert.ok(shared.every((p) => p === shared[0] && p.endsWith('## The plan\n' + fs.readFileSync(path.join(visits[0].outDir, 'plan.json'), 'utf8') + '\n\n')));
+  assert.strictEqual(l.inner.calls.filter((c) => c.name.startsWith('build-')).length, 0, 'no build.implement visit on the medium route');
+  assert.strictEqual(runner.calls.length, 4, "each task's Test, then the whole change's");
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js', 'src/b.js', 'src/c.js']);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+  assert.strictEqual(r.line.trips, 0);
+  // the plan try, three task visits and Review
+  assert.deepStrictEqual(r.line.tokens, { input: 10 * 5, output: 2 * 5, cacheWrite: 3 * 5, cacheRead: 4 * 5 });
+});
+
+test('AC19.2: a run without --route medium does not', async () => {
+  const l = taskLauncher();
+  const { r } = await score({ fx: threeFixture(), launcher: l, models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(tasksOfName(l).length, 0);
+  assert.ok(builds(l).length >= 1, 'the small route builds through build.implement');
+});
+
+test("a task's failing Test on a green base goes back to that task; the whole change's failure to the task naming its file", async () => {
+  const l = taskLauncher();
+  // per-task runs: task 1 fails once, then every task passes; the whole change fails once in src/b.js, then passes
+  const fail = (file) => ({ outcome: 'failed', output: `test at ${file}:1:1\n✖ broken (1ms)\n` });
+  const runner = withBase(fakeRunner((k) => ({ 1: fail('src/a.js'), 5: fail('src/b.js') })[k] || PASSED));
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2', 'task-42-3', 'task-42-2']);
+  assert.match(tasksOfName(l)[1].input, /### failing-output\n/);
+  assert.strictEqual(r.line.trips, 2);
+  assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test('a task visit that ends at the context ceiling is split by the planner, never sent again; with no split left the item is given back as large', async () => {
+  const split = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/a.js'])] };
+  const l = taskLauncher({ plan: PLAN, splitReply: () => JSON.stringify(split), taskEnd: (n, k) => (n === 1 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 1);
+  assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2']);
+  assert.strictEqual(r.line.ceilings, 1);
+  const always = taskLauncher({ plan: PLAN, taskEnd: () => ({ outcome: 'ceiling', reason: 'context', card: 'partial' }) });
+  const b = await score({ launcher: always, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(b.r.notRun, undefined, b.r.notRun);
+  assert.strictEqual(splitsOf(always).length, PROC.limits.medium.splits);
+  assert.strictEqual(b.r.line.givenBack, 'large');
+  assert.strictEqual(b.r.line.failed, 'given back');
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----
