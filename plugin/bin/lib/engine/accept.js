@@ -41,6 +41,9 @@ const holds = require('./holds');
 const about = require('./about');
 const question = require('./question');
 const workspace = require('./workspace');
+const report = require('./report');
+const planModule = require('./plan');
+const { WITHHELD_TEXT } = require('../walkthrough/redact');
 const claim = require('./claim');
 const standInModule = require('./stand-in');
 const settingsModule = require('./settings');
@@ -101,7 +104,7 @@ function routeLine(events, route, extra) {
   if (!medium) return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
   let tasks = 0;
   for (const e of events) if (e.task !== null && typeof e.task === 'object' && Number.isInteger(e.task.of)) tasks = e.task.of;
-  const pointsLine = extra && typeof extra.points === 'number' ? `${extra.points.toFixed(2)} points` : 'points not known';
+  const pointsLine = extra && Number.isFinite(extra.points) ? `${extra.points.toFixed(2)} points` : 'points not known';
   return `Medium route · ${counted(stations, 'station')}, ${counted(tasks, 'task')}, ${trip}, ${restart} · ${counted(workers, 'worker')}\n  · ${pointsLine}`;
 }
 
@@ -140,7 +143,7 @@ function cardFields(text) {
 // The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files, the item's branch),
 // shared with the stand-in's comment: `head` goes before the lines about the merge, `tail` after them. `branch`: holds.branchLinesOf
 // the checkpoint (#6957): its branchVisits, which the question's held move resets, and a remembered update.
-function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [] }) {
+function factLines({ routeLine: route, plan = [], findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [] }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -160,7 +163,7 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   return {
     head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
-    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
+    tail: [route ?? 'The route could not be read.', ...plan, ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
   };
 }
 
@@ -257,6 +260,18 @@ function editsLeftOf(s) {
   return collectEdits([checkpoint.readCard(s.itemDir)]).map((words) => editWords(s, words));
 }
 
+// The plan's task titles as the comment shows them, or null when there is no plan; a read that cannot be made throws.
+function planTitles(s) {
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (!admitted || !admitted.issue) return null;
+  const plan = planModule.readPlan(s.itemDir, { doneWhenCount: planModule.doneWhenLines(admitted.issue.body).length });
+  if (plan === null) return null;
+  return plan.tasks.map((t) => {
+    const words = holds.publicWords(s.scrub, t.title);
+    return files.collapse(words === null || words === WITHHELD_TEXT ? planModule.CANNOT_SHOW : words, 80);
+  });
+}
+
 // Everything the question is made of, read from the item's folder and the checkpoint (never the card on main as it is now:
 // the merged change may itself have edited its guarded list).
 function gather(s, cp, ask) {
@@ -265,6 +280,15 @@ function gather(s, cp, ask) {
   const failed = new Set();
   const readOr = (fn, fallback, name) => { try { return fn(); } catch { unread = true; failed.add(name); return fallback; } };
   const events = readOr(() => itemEvents(s.dir, s.slug, s.number), [], 'events');
+  // the medium route's points and plan lines (#7025): display only, so a failed read never touches the mark
+  const lastPlanned = events.filter((e) => e.kind === 'planned').pop();
+  const medium = Boolean(lastPlanned) && lastPlanned.route === 'medium';
+  let points = null;
+  let plan = [];
+  if (medium) {
+    try { points = report.itemPoints({ dir: s.dir, events }); } catch { points = null; }
+    try { plan = planLines(planTitles(s)); } catch { plan = []; }
+  }
   const read = events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && e.readings && typeof e.readings === 'object').pop();
   const said = read ? read.readings : null;
   const isYes = (r) => Boolean(r && r.yes === true);
@@ -328,7 +352,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events, undefined, { points }), plan, findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 
