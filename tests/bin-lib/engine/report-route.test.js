@@ -427,3 +427,110 @@ test('readLane: givenBack holds its own copies of the entries', () => {
   assert.notStrictEqual(l.givenBack[0], l.bySize.medium[0]);
   assert.deepStrictEqual(l.givenBack[0], l.bySize.medium[0]);
 });
+
+// ---- Task 5: scoring, the all-in line, readyAt and the other acts ----
+const run = (points, extra = {}) => ({ date: '2027-01-12', items: 'medium', of: 3, passes: 2, points, ...extra });
+const entry = (runs, extra = {}) => ({ hash: 'h', scored: [], files: {}, runs, ...extra });
+const stampsOf = (routes, history = {}) => ({ ok: true, v: 2, routes, history });
+
+test('scoring sums every entry, history included', () => {
+  const s = rr.scoringFigures(stampsOf({ medium: entry([run(12.4)]), small: entry([run(1.8, { items: 'small' })]) }, { medium: [entry([run(3.7)]), entry([run(6.2)], { attempt: 2 })] }));
+  assert.strictEqual(s.entries.length, 4);
+  assert.strictEqual(s.total, 24.1);
+  assert.deepStrictEqual(s.entries.map((e) => e.points), [3.7, 6.2, 12.4, 1.8]);
+});
+
+test('scoring labels: route, other items, attempt, run count', () => {
+  const s = rr.scoringFigures(stampsOf({ medium: entry([run(1), run(2)], { attempt: 2 }), small: entry([run(1, { items: 'medium' })]) }));
+  assert.strictEqual(s.entries[0].label, 'the medium route, attempt 2, two runs');
+  assert.strictEqual(s.entries[1].label, 'the small route on the medium items');
+});
+
+test('a legacy null-points run is not recorded and adds 0', () => {
+  const s = rr.scoringFigures(stampsOf({ small: entry([run(null, { items: 'small', passes: null })], { legacy: true }), medium: entry([run(2.5), run(null)]) }));
+  assert.deepStrictEqual(s.entries.map((e) => e.points), [null, 2.5]); // small's legacy run was not recorded; medium's null run adds 0
+});
+
+test('scoring: an entry of only null runs has null points; unreadable stamps are not read', () => {
+  const s = rr.scoringFigures(stampsOf({ small: entry([run(null, { items: 'small' })]) }));
+  assert.deepStrictEqual(s.entries.map((e) => e.points), [null]);
+  assert.strictEqual(s.total, 0);
+  assert.deepStrictEqual(rr.scoringFigures({ ok: false, error: 'scored.json is missing' }), { notRead: 'scored.json is missing' });
+});
+
+const mediumCol = (o = {}) => ({ spend: 14.2, laneGivenBack: 3, engineMerged: 20, laneMerged: 3, ...o });
+const allIn = (o = {}) => rr.allInFigures({ medium: mediumCol(), scoring: { total: 24.1 }, mediumBase: { median: 5.2, count: 9, date: '2027-01-01' }, window: { open: true }, ...o });
+
+test('all in: 14.2 + 24.1 + 3 x 5.2 over 23 is 2.34, met against 2.60', () => {
+  const a = allIn();
+  assert.ok(Math.abs(a.givenBackCost - 15.6) < 1e-9);
+  assert.strictEqual(a.mergedByEither, 23);
+  assert.strictEqual(a.guard, 2.6);
+  assert.strictEqual(Math.round(a.perItem * 100) / 100, 2.34);
+  assert.strictEqual(a.verdict, 'met');
+});
+
+test('one more score of 6.2 makes 2.61, not met', () => {
+  const a = allIn({ scoring: { total: 30.3 } });
+  assert.strictEqual(Math.round(a.perItem * 100) / 100, 2.61);
+  assert.strictEqual(a.verdict, 'not met');
+});
+
+test('after the window\'s end the all-in prints no verdict', () => {
+  assert.strictEqual(allIn({ window: { open: false } }).verdict, null);
+});
+
+test('no medium baseline, or a refused one: no all-in verdict', () => {
+  assert.strictEqual(allIn({ mediumBase: null }).verdict, null);
+  assert.strictEqual(allIn({ mediumBase: { refused: 'x' } }).verdict, null);
+  assert.strictEqual(allIn({ mediumBase: null }).givenBackCost, null);
+});
+
+test('all in: nothing merged or the lane unread gives no per item and no verdict', () => {
+  assert.strictEqual(allIn({ medium: mediumCol({ engineMerged: 0, laneMerged: 0 }) }).perItem, null);
+  const a = allIn({ medium: mediumCol({ laneMerged: null, laneGivenBack: null }) });
+  assert.strictEqual(a.total, null);
+  assert.strictEqual(a.verdict, null);
+});
+
+function eventsGithub(byNumber, fail) {
+  const calls = [];
+  return {
+    calls,
+    api(args, call) {
+      calls.push({ args, call });
+      assert.strictEqual(call, 'read the history of an issue');
+      if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
+      const n = Number(/issues\/(\d+)\/events/.exec(args[0])[1]);
+      return { stdout: (byNumber[n] || []).map((e) => JSON.stringify({ id: e.id, event: e.event, label: e.label ? { name: e.label } : null, actor: { login: 'x' }, created_at: e.at })).join('\n'), failure: null, status: null };
+    },
+  };
+}
+
+test('readyAtOf: the first ready label\'s time, null when never labelled, notRead on a failed read', () => {
+  const g = eventsGithub({
+    1: [{ id: 1, event: 'labeled', label: 'bug', at: day(2) }, { id: 2, event: 'labeled', label: 'ready', at: day(3) }, { id: 3, event: 'labeled', label: 'ready', at: day(5) }],
+    2: [{ id: 4, event: 'labeled', label: 'bug', at: day(2) }],
+  });
+  const m = rr.readyAtOf({ githubFor: () => g, issues: [{ slug: 'a/b', number: 1 }, { slug: 'a/b', number: 2 }] });
+  assert.strictEqual(m.get('a/b#1'), day(3));
+  assert.strictEqual(m.get('a/b#2'), null);
+  assert.strictEqual(g.calls.length, 2);
+  assert.deepStrictEqual(rr.readyAtOf({ githubFor: () => eventsGithub({}, true), issues: [{ slug: 'a/b', number: 1 }] }), { notRead: 'HTTP 403' });
+});
+
+const win = { state: 'on', start: day(10), earliest: day(9), end: day(20), open: true, repos: ['a/b'] };
+
+test('made ready counts only times in the window; scores started counts runs dated in it', () => {
+  const readyAt = new Map([['a/b#1', day(12)], ['a/b#2', day(3)], ['a/b#3', null], ['a/b#4', day(19)]]);
+  const stamps = stampsOf({ medium: entry([run(1, { date: '2027-01-12' }), run(1, { date: '2027-01-02' })]) }, { medium: [entry([run(1, { date: '2027-01-20' })])] });
+  const g = fake({ commits: [{ sha: 'c3', at: day(15), text: '{}' }, { sha: 'c2', at: day(11), text: '{}' }, { sha: 'c1', at: day(2), text: '{}' }] });
+  const o = rr.readOtherActs({ githubFor: () => g, repos: ['a/b'], window: win, stamps, readyAt });
+  assert.deepStrictEqual(o, { madeReady: 2, scoresStarted: 2, stampsCommitted: 2 });
+});
+
+test('other acts: a failed read marks only its own act, a notRead readyAt or stamps likewise', () => {
+  const g = fake({ commits: [], fail: true });
+  const o = rr.readOtherActs({ githubFor: () => g, repos: ['a/b'], window: win, stamps: { ok: false, error: 'scored.json is missing' }, readyAt: { notRead: 'HTTP 500' } });
+  assert.deepStrictEqual(o, { madeReady: { notRead: 'HTTP 500' }, scoresStarted: { notRead: 'scored.json is missing' }, stampsCommitted: { notRead: 'HTTP 403' } });
+});

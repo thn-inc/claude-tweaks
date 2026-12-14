@@ -334,4 +334,96 @@ function routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small
   return { small: column('small', small), medium: column('medium', medium), parts };
 }
 
-module.exports = { readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+const COUNT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const round1 = (x) => Math.round(x * 10) / 10;
+
+// Settled reading 8: `the {route} route`, ` on the {items} items` when the runs' items differ from the route, `, attempt {n}` past the first,
+// `, {count} run(s)` when more than one.
+function scoringLabel(route, e) {
+  const items = [...new Set(e.runs.map((x) => x.items))];
+  let label = `the ${route} route`;
+  if (items.length !== 1 || items[0] !== route) label += ` on the ${items.join(' and ')} items`;
+  if (e.attempt > 1) label += `, attempt ${e.attempt}`;
+  if (e.runs.length > 1) label += `, ${COUNT_WORDS[e.runs.length] || e.runs.length} runs`;
+  return label;
+}
+
+// stamps: readStamps's result. Every entry of routes and history, each route's history (oldest first) before its current entry.
+// points: the sum of the runs' points, null when none of them recorded any (a null run adds 0). -> { entries: [{ label, points }], total } | { notRead }.
+function scoringFigures(stamps) {
+  if (!stamps || stamps.ok !== true) return { notRead: stamps && stamps.error ? String(stamps.error) : 'scored.json is not read' };
+  const entries = [];
+  for (const route of Object.keys(stamps.routes)) {
+    for (const e of [...(stamps.history[route] || []), stamps.routes[route]]) {
+      const recorded = e.runs.filter((x) => typeof x.points === 'number');
+      entries.push({ label: scoringLabel(route, e), points: recorded.length === 0 ? null : round1(sum(recorded.map((x) => x.points))) });
+    }
+  }
+  return { entries, total: round1(sum(entries.map((e) => e.points || 0))) };
+}
+
+// medium: routeFigures' medium column; scoring: scoringFigures' result; mediumBase: report.js's tagged baseline. The all-in per item is what the
+// engine spent building medium items, scoring them, and the medium items it gave back would have cost at the baseline median, over the medium
+// items either lane merged; the guard is half the baseline median. Any piece unread makes the figures that need it null.
+function allInFigures({ medium, scoring, mediumBase, window }) {
+  const base = mediumBase && typeof mediumBase.median === 'number' ? mediumBase.median : null;
+  const scored = scoring && typeof scoring.total === 'number' ? scoring.total : null;
+  const laneRead = medium.laneMerged !== null && medium.laneMerged !== undefined && medium.laneGivenBack !== null && medium.laneGivenBack !== undefined;
+  const givenBackCount = laneRead ? medium.laneGivenBack : null;
+  const givenBackCost = givenBackCount === null || base === null ? null : givenBackCount * base;
+  const mergedByEither = laneRead ? medium.engineMerged + medium.laneMerged : null;
+  const total = scored === null || givenBackCost === null ? null : medium.spend + scored + givenBackCost;
+  const perItem = total === null ? null : ratio(total, mergedByEither);
+  const guard = base === null ? null : base / 2;
+  const judged = perItem !== null && guard !== null && !(window && window.open === false);
+  return { building: medium.spend, scoring: scored, givenBackCost, givenBackCount, total, mergedByEither, perItem, guard, verdict: judged ? verdict(perItem <= guard) : null };
+}
+
+const SCORED_PATH = 'plugin/engine/scored.json';
+const notReadOf = (err) => ({ notRead: err.status ? `HTTP ${err.status}` : err.message });
+const isReadFault = (err) => err instanceof GithubError || err instanceof NoCredentialError;
+
+// issues: [{ slug, number }] -> Map of `${slug}#${number}` to the time the issue was first labelled `ready` (null when never), or { notRead }.
+function readyAtOf({ githubFor, issues }) {
+  const out = new Map();
+  for (const { slug, number } of issues) {
+    try {
+      const first = pulls.issueEvents(githubFor(slug), slug, number).filter((e) => e.event === 'labeled' && e.label === 'ready' && typeof e.createdAt === 'string')
+        .reduce((a, e) => (a === null || Date.parse(e.createdAt) < Date.parse(a) ? e.createdAt : a), null);
+      out.set(`${slug}#${number}`, first);
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  return out;
+}
+
+// The acts of the window the report counts besides merges: issues made ready, scores started (stamp runs dated in the window), stamp commits to main.
+// Each is a number or { notRead }. window: a windowOf result in state 'on'.
+function readOtherActs({ githubFor, repos, window, stamps, readyAt }) {
+  const from = Date.parse(window.start);
+  const to = Date.parse(window.end);
+  const inWindow = (t) => t >= from && t <= to;
+  const madeReady = readyAt instanceof Map ? [...readyAt.values()].filter((t) => t !== null && inWindow(Date.parse(t))).length : { notRead: readyAt.notRead };
+  let scoresStarted;
+  if (stamps && stamps.ok === true) {
+    const days = Math.floor(from / 864e5) * 864e5;
+    const runs = [...Object.values(stamps.routes), ...Object.values(stamps.history).flat()].flatMap((e) => e.runs);
+    scoresStarted = runs.filter((x) => { const t = Date.parse(x.date); return t >= days && t <= to; }).length;
+  } else {
+    scoresStarted = { notRead: stamps && stamps.error ? String(stamps.error) : 'scored.json is not read' };
+  }
+  let stampsCommitted = 0;
+  for (const repo of repos) {
+    try {
+      stampsCommitted += fileHistory({ github: githubFor(repo), slug: repo, path: SCORED_PATH }).filter((c) => inWindow(Date.parse(c.at))).length;
+    } catch (err) {
+      if (isReadFault(err)) { stampsCommitted = notReadOf(err); break; }
+      throw err;
+    }
+  }
+  return { madeReady, scoresStarted, stampsCommitted };
+}
+
+module.exports = { scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
