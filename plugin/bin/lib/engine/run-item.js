@@ -97,7 +97,7 @@ const deputy = require('./deputy');
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview, reviewInput } = require('./review');
-const { sizeReviewRead, splitDiff, cutPieces } = require('./review-size');
+const { sizeReviewRead, splitDiff, cutPieces, noteTask } = require('./review-size');
 const planMod = require('./plan');
 const taskMod = require('./task');
 const report = require('./report');
@@ -734,6 +734,15 @@ const taskChanged = (s, cp, tree) => withKept(cp, workspace.changedFiles({ ...at
 // A tasks entry without the files of the task before: what a task that becomes current starts from. A built task keeps its
 // `from` and `kept`: the last task's are what a trip after every task is built sends back.
 const ownTasks = (t) => { const { kept: _kept, ...rest } = t; return rest; };
+// The review note (#7024) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
+const noteOfTask = (cp, n) => ((cp.reviewFix && cp.reviewFix.notes) || []).find((x) => n >= x.n && n <= (x.last || x.n));
+const withNote = (fix, id, patch) => ({ ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
+// A review note as its task's `finding` material: findingMaterial's entry for that one open finding of `doc`.
+function noteFinding(doc, id) {
+  const one = findings.findingMaterial({ findings: ((doc && doc.findings) || []).filter((f) => f.id === id) });
+  if (one.length !== 1) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${id} is not an open finding of findings.json`);
+  return one;
+}
 
 // The output streams of task n's workers, oldest first (task-{item}-{n}-{starts}).
 function taskStreamsOf(s, n) {
@@ -764,10 +773,14 @@ async function taskPhase(s, cp) {
     const tasks = checkpoint.tasksOf(cp);
     const next = plan.tasks.find((t) => !tasks.built.includes(t.n) && t.after.every((a) => tasks.built.includes(a)));
     if (!next) throw checkpoint.named('CHECKPOINT_INVALID', 'no task of plan.json is left to build');
-    // the task's first visit: an earlier task's failing output, note and card are not its own
-    checkpoint.writeMaterial(s.itemDir, baseMaterial(s));
+    // the task's first visit: an earlier task's failing output, note and card are not its own. A review note's task (#7024) is
+    // handed its note as `finding`, and the note records the commit its task begins at (`start`, the first split task's)
+    const note = noteOfTask(cp, next.n);
+    const from = cp.commit || cp.base;
+    checkpoint.writeMaterial(s.itemDir, note ? { ...baseMaterial(s), finding: noteFinding(findings.readFindings(s.itemDir), note.id) } : baseMaterial(s));
+    const started = note && note.start === undefined ? { reviewFix: withNote(cp.reviewFix, note.id, { start: from }) } : {};
     // a new visit: its first started event reads the branch again (branchBeforeVisit)
-    put(s, { tasks: { ...ownTasks(tasks), current: next.n, from: cp.commit || cp.base }, visit: (cp.visit || 1) + 1, last: { ...TASK, try: 0 }, ends: [], startTree: cp.startTree, startCard: null });
+    put(s, { tasks: { ...ownTasks(tasks), current: next.n, from }, visit: (cp.visit || 1) + 1, last: { ...TASK, try: 0 }, ends: [], startTree: cp.startTree, startCard: null, ...started });
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
   const n = checkpoint.tasksOf(cp).current;
@@ -846,17 +859,29 @@ async function splitPath(s, cp, n) {
   });
 }
 
-// A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move.
-function taskPassed(s, cp, { plan, ms, fields }) {
+// A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move. The last task
+// of a review note (#7024) records its fix in the same move: from its `start` to the tested commit, its files and its card.
+function taskPassed(s, cp, { plan, ms, fields, tree }) {
   const tasks = checkpoint.tasksOf(cp);
   const n = tasks.current;
   if (n === null) throw checkpoint.named('CHECKPOINT_INVALID', 'no task is current at its Test');
+  const note = noteOfTask(cp, n);
+  let fixed = {};
+  if (note && (note.last || note.n) === n) {
+    try {
+      fixed = { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files: taskChanged(s, cp, tree), card: checkpoint.readCard(s.itemDir) || '' }) };
+    } catch (err) {
+      // `engine` is cleared before the throw reaches failure(): no restart is counted for it
+      try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
+      throw err;
+    }
+  }
   const of = plan.tasks.length;
   const built = tasks.built.includes(n) ? tasks.built : [...tasks.built, n];
   const next = plan.tasks.some((t) => !built.includes(t.n));
   mv(s, {
     engine: null, ends: [], last: next ? { ...TASK, try: 0 } : { ...AFFECTED, try: 0 }, tasks: { ...tasks, built, current: null },
-    restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields),
+    restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields), ...fixed,
   }, { kind: 'finished', ...AFFECTED, try: 1, outcome: 'passed', ms, ...fields, task: { n, of } });
   s.say(`${stepColumn(AFFECTED)}task ${n} of ${of} passed · ${minutes(ms)}`);
   return null;
@@ -1220,7 +1245,7 @@ async function testPhase(s, cp) {
     if (entered.blocked) return waitSetup(s, `the base ${String(cp.base).slice(0, 7)} fails on this machine, but ${baseState.BASES_FILE} may not be written: no failing state is kept for ${s.slug}`, AFFECTED, { replace: true });
     return waitsOnBase();
   }
-  if (perTask) return taskPassed(s, cp, { plan, ms, fields });
+  if (perTask) return taskPassed(s, cp, { plan, ms, fields, tree });
   mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
@@ -1435,12 +1460,85 @@ async function routePhase(s, cp) {
     const size = findings.openSize(doc);
     const limit = readStep(s.proc).material.finding;
     if (size > limit) return findingsOver(s, size, limit);
+    // the medium route's change read (#7024): each open note becomes a task of its own; a restart goes on with the notes sent so far
+    if (cp.route === 'medium' && (!cp.reviewFix || cp.reviewFix.sent < cp.reviewFix.notes.length)) return noteTrips(s, cp, doc);
     ensureCopy(s, cp);
     return tripBack(s, cp, { reason: 'finding', where: READ, tryNo: cp.last.try, startTree: workspace.headTree(at(s)), material: () => ({ ...materialOf(s, cp), finding: findings.findingMaterial(doc) }), added: [] });
   }
   // routed with none open: Merge's `open` comes next (checkpoint.phaseOf), in this run
   put(s, { reviewed: true });
   s.say(`${stepColumn(READ)}passed`);
+  return null;
+}
+
+// The open notes of the medium route's change read made tasks (#7024): each appended to plan.json by code (review-size.js
+// noteTask) and sent back as one trip of the item, with its own sent-back event. All or nothing: when the item's trips and the
+// notes would pass limits.medium.tripsPerItem, no note makes a task and the item is held with today's third-trip hold, cause
+// `finding`. In order, so a restart at any point goes on where it stopped: (1) reviewFix names the notes and their task numbers,
+// none sent; (2) plan.json gains the note tasks unless it already ends with them; (3) one move a note from `sent`, each counting
+// one trip, the last also making the first note's task current (its material on disk before that move, as a trip's) and
+// spending the change read (reviewReads.change). Later note tasks become current in taskPhase.
+async function noteTrips(s, cp, doc) {
+  const { tripsPerItem } = s.proc.limits.medium;
+  let plan = writtenPlan(s);
+  if (!cp.reviewFix) {
+    const open = findings.openFindings(doc);
+    const { itemTrips } = checkpoint.tasksOf(cp);
+    if (itemTrips + open.length > tripsPerItem) {
+      return hold(s, {
+        reason: 'third-trip-back', where: READ, cause: 'finding',
+        found: [`${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`],
+        checked: `the item has made ${itemTrips} of its ${tripsPerItem} trips back (${open.length} more would be the next)`,
+      });
+    }
+    put(s, { reviewFix: { base: cp.commit, notes: open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i })), sent: 0 } });
+    cp = checkpoint.readCheckpoint(s.itemDir);
+  }
+  const fix = cp.reviewFix;
+  const first = fix.notes[0].n;
+  const last = fix.notes[fix.notes.length - 1].n;
+  if (plan.tasks.length === first - 1) {
+    const tasks = [...plan.tasks];
+    for (const note of fix.notes) {
+      const f = ((doc && doc.findings) || []).find((x) => x.id === note.id);
+      if (!f) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} is not in findings.json`);
+      const task = noteTask(f, { ...plan, tasks }, { workDir: s.workDir, built: checkpoint.tasksOf(cp).built });
+      if (task.n !== note.n) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} would be task ${task.n}, not ${note.n}`);
+      tasks.push(task);
+    }
+    planMod.writePlan(s.itemDir, { ...plan, tasks });
+    plan = writtenPlan(s);
+  } else if (plan.tasks.length !== last) {
+    throw checkpoint.named('CHECKPOINT_INVALID', `plan.json holds ${plan.tasks.length} tasks; the review notes' tasks are ${first} to ${last}`);
+  }
+  const of = plan.tasks.length;
+  for (let i = fix.sent; i < fix.notes.length; i += 1) {
+    const now = checkpoint.readCheckpoint(s.itemDir);
+    const tasks = checkpoint.tasksOf(now);
+    const note = fix.notes[i];
+    const itemTrips = tasks.itemTrips + 1;
+    const trips = { ...tasks.trips, [note.n]: 0 };
+    const event = { kind: 'sent-back', ...READ, try: now.last.try, to: TASK.station, reason: 'finding', task: { n: note.n, of } };
+    if (i < fix.notes.length - 1) mv(s, { tasks: { ...tasks, itemTrips, trips }, reviewFix: { ...now.reviewFix, sent: i + 1 } }, event);
+    else {
+      const head = fix.notes[0];
+      const from = now.commit || now.base;
+      let startTree;
+      try {
+        checkpoint.writeMaterial(s.itemDir, { ...baseMaterial(s), finding: noteFinding(doc, head.id) });
+        startTree = workspace.headTree(at(s));
+      } catch (err) {
+        put(s, { engine: null });
+        throw new SetupFault(`the review note's task could not be prepared: ${messageOf(err)}`, READ);
+      }
+      mv(s, {
+        visit: (now.visit || 1) + 1, ends: [], restarts: {}, last: { ...TASK, try: 0 }, tasks: { ...ownTasks(tasks), itemTrips, trips, current: head.n, from },
+        startTree, startCard: null, worker: null, engine: null, reviewReads: { change: 1, fix: (now.reviewReads && now.reviewReads.fix) || 0 },
+        reviewFix: { ...withNote(now.reviewFix, head.id, { start: from }), sent: i + 1 }, ...(now.tested ? { tested: false } : {}), ...(now.reviewed ? { reviewed: false } : {}),
+      }, event);
+    }
+    s.say(`${stepColumn(READ)}finding → task ${note.n} of ${of}, a review note made a task (trip ${itemTrips} of ${tripsPerItem} for the item)`);
+  }
   return null;
 }
 

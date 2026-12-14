@@ -14,9 +14,10 @@ const planMod = require(path.join(LIB, 'engine', 'plan'));
 const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
-const { go } = require('./run-item-harness');
+const { go, edit, secondEngine } = require('./run-item-harness');
 
 const proc = shapes.loadProcess();
+const { tripsPerItem } = proc.limits.medium;
 const BODY = 'A medium thing.\n\n## Acceptance Criteria\n\n- one\n\n### Key Files\n\n- `src/a.js`\n';
 const ONE_TASK = { v: 1, tasks: [{ n: 1, title: 'the step 1', files: ['src/a.js'], doneWhen: [1], tests: [], after: [], needs: [] }] };
 const AT_CHECK = { station: 'plan', step: 'check', try: 1 };
@@ -263,4 +264,183 @@ test('AC11.1: a small item of 60,001 diff characters is still held diff-too-larg
   assert.deepStrictEqual(held.map((e) => [e.station, e.step, e.reason]), [['review', 'read', 'diff-too-large']]);
   assert.strictEqual(w.reviewLaunches.length, 0);
   assert.ok(w.comments.some((c) => String(c.body).includes('the diff is 60001 characters')), w.comments.map((c) => c.body).join('\n---\n'));
+});
+
+// ---- a note made a task, a trip of the item (Task 6) ----
+
+const BODY5 = 'A medium thing.\n\n## Acceptance Criteria\n\n- one\n- two\n- three\n- four\n- five\n\n### Key Files\n\n- `src/a.js`\n';
+const aTask = (n) => ({ n, title: `the step ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: n > 1 ? [n - 1] : [], needs: [] });
+const FIVE = { v: 1, tasks: [1, 2, 3, 4, 5].map(aTask) };
+const READINGS = { instruction: { yes: false, why: 'none seen' }, sensitive: { yes: false, why: 'none seen' }, asked: 'what the item asked for' };
+const noteReply = (notes) => ({ reply: JSON.stringify({ readings: READINGS, findings: notes.map((n) => ({ inside: true, ship: false, ...n })), verdicts: {} }) });
+const NOTE_1 = { where: 'src/a.js:2', text: 'The retry loop never stops on a 4xx. Stop it in `src/b.js` as well.' };
+const NOTE_2 = { where: 'src/b.js:1', text: 'The timeout is read twice. Read it once.' };
+const atPhase = (phase) => (s, cp) => (checkpointMod.phaseOf(cp) === phase ? { end: `at-${phase}`, reason: null } : null);
+const sentBack = (w) => w.events().filter((e) => e.kind === 'sent-back');
+const planTasks = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')).tasks;
+
+// A medium item whose five-task plan is built and tested, at Review; task 1 writes src/a.js and src/b.js, the others append.
+async function fiveAtReview(t, patch = {}) {
+  const w = world(t);
+  const atWorkspace = (s, cp) => (cp.last.station === 'schedule' && cp.last.step === 'workspace' ? { end: 'at-workspace', reason: null } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atWorkspace } })).end, 'at-workspace');
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY5 }, keyFiles: ['src/a.js'] });
+  planMod.writePlan(w.itemDir, FIVE);
+  const cp = checkpointMod.readCheckpoint(w.itemDir);
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp, { route: 'medium', models: modelsFor(proc, {}, 'medium'), planState: 'written', last: AT_CHECK, ends: [] }), new Date(w.now));
+  w.queue.push(writes({ 'src/a.js': 300, 'src/b.js': 300 }), ...[2, 3, 4, 5].map((i) => writes({ 'src/a.js': 300 + i * 100 })));
+  const r = await go(w, { deps: { beforeStep: afterTest } });
+  assert.deepStrictEqual([r.end, r.reason], ['tested', null]);
+  if (Object.keys(patch).length > 0) {
+    const at = checkpointMod.readCheckpoint(w.itemDir);
+    checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(at, { tasks: { ...checkpointMod.tasksOf(at), ...patch } }), new Date(w.now));
+  }
+  return w;
+}
+
+test('AC9.1/AC9.2/AC9.3: a reply with one open note naming two existing files', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  const r = await go(w, { deps: { beforeStep: atPhase('task') } });
+  assert.strictEqual(r.end, 'at-task');
+  const tasks = planTasks(w);
+  assert.strictEqual(tasks.length, 6);
+  assert.deepStrictEqual(tasks[5], { n: 6, title: 'The retry loop never stops on a 4xx.', files: ['src/a.js', 'src/b.js'], doneWhen: [], tests: [], after: [1, 2, 3, 4, 5], needs: [] });
+  const back = sentBack(w);
+  assert.strictEqual(back.length, 1);
+  assert.deepStrictEqual([back[0].station, back[0].step, back[0].to, back[0].reason, back[0].task], ['review', 'read', 'build', 'finding', { n: 6, of: 6 }]);
+  const cp = w.cp();
+  assert.strictEqual(cp.tasks.current, 6);
+  assert.strictEqual(cp.tasks.itemTrips, 1);
+  assert.strictEqual(cp.tasks.trips[6], 0);
+  assert.deepStrictEqual(cp.last, { station: 'build', step: 'task', try: 0 });
+  assert.deepStrictEqual(cp.reviewReads, { change: 1, fix: 0 });
+  assert.deepStrictEqual(cp.reviewFix, { base: cp.tasks.from, notes: [{ id: 'f1', n: 6, start: cp.tasks.from }], sent: 1 });
+  // the note task's visit: a build.task worker named for task 6, handed the note
+  w.queue.push(edit('the fix'));
+  const built = await go(w, { deps: { beforeStep: afterTest } });
+  assert.strictEqual(built.end, 'tested');
+  const launch = w.launches[w.launches.length - 1];
+  assert.match(launch.name, /^task-7-6-\d+$/);
+  assert.ok(launch.input.includes('The retry loop never stops on a 4xx.'), launch.input.slice(-2000));
+  assert.ok(w.events().some((e) => e.kind === 'started' && e.station === 'build' && e.step === 'task' && e.task && e.task.n === 6 && e.task.of === 6));
+  validAll(w);
+});
+
+test('a note task\'s tested commit records its fix range', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  const start = w.cp().tasks.from;
+  w.queue.push(writes({ 'src/b.js': 900 }));
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  const cp = w.cp();
+  const [note] = cp.reviewFix.notes;
+  assert.strictEqual(note.start, start);
+  assert.strictEqual(note.from, start);
+  assert.notStrictEqual(note.to, start);
+  const pass = w.events().find((e) => e.kind === 'finished' && e.station === 'test' && e.task && e.task.n === 6);
+  assert.ok(pass, 'task 6 passed its Test');
+  assert.strictEqual(note.to, cp.commit);
+  assert.deepStrictEqual(note.files, ['src/b.js']);
+  assert.strictEqual(note.card, cardText('done'));
+  validAll(w);
+});
+
+test('two notes are two tasks and two trips', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  const tasks = planTasks(w);
+  assert.deepStrictEqual(tasks.slice(5).map((x) => [x.n, x.title, x.files, x.after]), [
+    [6, 'The retry loop never stops on a 4xx.', ['src/a.js', 'src/b.js'], [1, 2, 3, 4, 5]],
+    [7, 'The timeout is read twice.', ['src/b.js'], [1, 2, 3, 4, 5]],
+  ]);
+  assert.deepStrictEqual(sentBack(w).map((e) => [e.reason, e.task]), [['finding', { n: 6, of: 7 }], ['finding', { n: 7, of: 7 }]]);
+  assert.strictEqual(w.cp().tasks.itemTrips, 2);
+  assert.strictEqual(w.cp().tasks.current, 6);
+  w.queue.push(edit('fix one'), edit('fix two'));
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  const six = w.launches.find((l) => /^task-7-6-/.test(l.name));
+  const seven = w.launches.find((l) => /^task-7-7-/.test(l.name));
+  assert.ok(six.input.includes(NOTE_1.text) && !six.input.includes(NOTE_2.text));
+  assert.ok(seven.input.includes(NOTE_2.text) && !seven.input.includes(NOTE_1.text), seven.input.slice(-2000));
+  const notes = w.cp().reviewFix.notes;
+  assert.deepStrictEqual(notes.map((x) => [x.id, x.n, typeof x.start, typeof x.to]), [['f1', 6, 'string', 'string'], ['f2', 7, 'string', 'string']]);
+  assert.strictEqual(notes[1].start, notes[0].to, 'the second note task begins where the first one\'s Test passed');
+  validAll(w);
+});
+
+test('a kill after plan.json is written and before the sent-back moves', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  let killed = false;
+  t.mock.method(checkpointMod, 'move', ((real) => (args) => {
+    if (!killed && args.event.kind === 'sent-back') { killed = true; throw new Error('killed'); }
+    return real(args);
+  })(checkpointMod.move));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'faulted');
+  assert.ok(killed);
+  assert.strictEqual(planTasks(w).length, 6);
+  assert.strictEqual(sentBack(w).length, 0);
+  t.mock.restoreAll();
+  secondEngine(w);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  assert.strictEqual(planTasks(w).length, 6, 'the note task is appended once');
+  assert.strictEqual(sentBack(w).length, 1);
+  assert.strictEqual(w.cp().tasks.itemTrips, 1);
+  assert.strictEqual(w.reviewLaunches.length, 1, 'no second reviewer');
+  validAll(w);
+});
+
+test('a kill between two notes\' sent-back moves, after the first event was appended: each trip is spent once', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2]));
+  const real = checkpointMod.move;
+  let killed = false;
+  t.mock.method(checkpointMod, 'move', (args) => {
+    const out = real(args);
+    if (!killed && args.event.kind === 'sent-back') {
+      killed = true;
+      checkpointMod.writeCheckpoint(args.itemDir, checkpointMod.bump(out.checkpoint, { pending: out.event }), args.now);
+      throw new Error('killed');
+    }
+    return out;
+  });
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'faulted');
+  t.mock.restoreAll();
+  secondEngine(w);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  assert.strictEqual(planTasks(w).length, 7);
+  assert.deepStrictEqual(sentBack(w).map((e) => e.task.n), [6, 7]);
+  assert.strictEqual(w.cp().tasks.itemTrips, 2);
+  assert.strictEqual(w.cp().reviewFix.sent, 2);
+  validAll(w);
+});
+
+test('AC2.1: a note on an item already at 6 trips', async (t) => {
+  const w = await fiveAtReview(t, { itemTrips: tripsPerItem });
+  const before = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'held');
+  assert.strictEqual(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8'), before);
+  const held = w.events().filter((e) => e.kind === 'held');
+  assert.deepStrictEqual(held.map((e) => [e.station, e.step, e.reason]), [['review', 'read', 'third-trip-back']]);
+  assert.strictEqual(sentBack(w).length, 0);
+  assert.ok(!('reviewFix' in w.cp()));
+  assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
+  validAll(w);
+});
+
+test('AC2.2: two notes with one trip left', async (t) => {
+  const w = await fiveAtReview(t, { itemTrips: tripsPerItem - 1 });
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2]));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'held');
+  assert.strictEqual(planTasks(w).length, 5, 'no note made a task: all or nothing');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'held').map((e) => [e.station, e.step, e.reason]), [['review', 'read', 'third-trip-back']]);
+  assert.strictEqual(sentBack(w).length, 0);
+  assert.strictEqual(w.cp().tasks.itemTrips, tripsPerItem - 1);
 });

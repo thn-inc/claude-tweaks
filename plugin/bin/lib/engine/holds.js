@@ -241,13 +241,14 @@ function taskLine({ n, of, title }) {
   const words = modelWords(title);
   return `task ${n} of ${of}, from the plan: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
 }
-// The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known.
+// The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known;
+// `doneWhenLine` undefined (a review note's task has none, #7024) leaves the done-when part out.
 function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failing, built, workers, points }) {
   const named = failing ? [failing.file, failing.name].map(modelWords).filter((w) => w !== null) : [];
   const ok = built.length === 0 ? 'no task is built yet'
     : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} built and ${built.length === 1 ? 'its' : 'their'} tests pass`;
   return [
-    `${taskLine({ n, of, title })} · done-when line ${doneWhenLine}`,
+    `${taskLine({ n, of, title })}${doneWhenLine === undefined ? '' : ` · done-when line ${doneWhenLine}`}`,
     `${trips} ${trips === 1 ? 'trip' : 'trips'} back for this ${scope === 'item' ? 'item' : 'task'}, of at most ${limit} · failing: ${named.length === 0 ? '(not named)' : named.join(' › ')}`,
     ok,
     `so far: ${workers} workers · ${points === null ? 'points not known' : `${points.toFixed(2)} points`}`,
