@@ -33,6 +33,7 @@ const { guardedGlobs } = require('./facts');
 const { matchesAny } = require('./paths');
 const baseState = require('./base-state');
 const pullWait = require('./pull-wait');
+const { readClosedOrders } = require('./order-close');
 const { forTerminal } = require('./holds');
 const { engineLabelState } = require('./admin-labels');
 
@@ -49,6 +50,7 @@ const SECTIONS = Object.freeze({
   tokens: 'waiting for tokens',
   you: 'waiting for you · answer in a comment on the issue, as its first line',
   claimed: 'claimed by the engine, with no checkpoint on this machine',
+  closed: 'orders the engine closed',
 });
 
 const { hhmm } = files;
@@ -547,8 +549,9 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
     }
   }
 
+  const closedRows = readClosedOrders(dir).map((o) => row(label({ repo: o.repo, number: o.number }), `${o.parts} of ${o.parts} parts merged · closed ${o.closedAt.slice(0, 10)}`));
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
-  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...(waitRows.length ? section(SECTIONS.waits, waitRows) : []), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
+  const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...(waitRows.length ? section(SECTIONS.waits, waitRows) : []), ...(closedRows.length ? section(SECTIONS.closed, closedRows) : []), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
   for (const b of doorBlocks) {
     const y = yoursBlocks.find((x) => x.repo === b.repo);
     const yoursLines = ['', YOURS_TITLE, ...(y.error !== undefined ? [`  (could not be read: ${y.error})`] : [...(y.rows.length ? y.rows : [`${EDIT_LEAD}none`]), ...(y.more ? [MORE_LINE] : [])])];

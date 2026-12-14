@@ -27,6 +27,7 @@ const shapes = require('./shapes');
 const pulls = require('./pulls');
 const facts = require('./facts');
 const files = require('./files');
+const orderClose = require('./order-close');
 const pathGlobs = require('./paths');
 const end = require('./end');
 const workspace = require('./workspace');
@@ -373,6 +374,12 @@ async function landStep(s, cp) {
   const owed = checkpoint.draftOwed(cp, 'merged'); // a sent draft's outcome: written once, on the land event
   mv(s, { mergeCommit, guardedTouched, screenTouched, squashedByEngine, last: { ...LAND, try: 1 }, ...owed.patch }, { ...finished(s, LAND, began), ...owed.event });
   say(s, `${word(LAND)}         merged as ${sha7(mergeCommit)} (pull request #${cp.pr})`);
+  // The look at the part's order (#7027): the move is written, so a kill during it leaves the hourly look to close the order.
+  let plan = null;
+  try { plan = checkpoint.readAdmit(s.itemDir); } catch { /* a damaged admit plan names no order */ }
+  if (plan && plan.order && Number.isInteger(plan.order.number)) {
+    orderClose.lookAfterLand({ github: s.github, slug: s.slug, parent: plan.order.number, dir: s.dir, now: s.now, say: (l) => s.say(s.sayScrub(l)) }); // no event beside these lines: the terminal scrubber
+  }
   return null;
 }
 

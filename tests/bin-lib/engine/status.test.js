@@ -21,6 +21,7 @@ const pause = require(path.join(LIB, 'engine', 'pause'));
 const checkpoint = require(path.join(LIB, 'engine', 'checkpoint'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const admitModule = require(path.join(LIB, 'engine', 'admit'));
+const orderClose = require(path.join(LIB, 'engine', 'order-close'));
 const { world, cliDeps: cli, cardText, goodIssue, SLUG, HOST, MACHINE, SKILL_DOC } = require('./engine-world');
 
 const VERSION = JSON.parse(readText(path.join(ROOT, 'plugin', '.claude-plugin', 'plugin.json'))).version;
@@ -1833,7 +1834,7 @@ test('AC6.1: engine status prints the waits section as walk 2 draws it', (t) => 
     '  acme/widgets #7012   waits for #7010 · with no lane for 2 days: not `ready` since a stop on 2026-11-28',
     '  acme/widgets #7021   waits for thn-inc/dispatch #655 · with the session lane, claimed 3 h ago',
   ]);
-  assert.ok(!r.lines.includes('orders the engine closed'), 'not printed until Engine closes the parent of an order writes them');
+  assert.ok(!r.lines.includes('orders the engine closed'), 'not printed while closed-orders.json holds no rows');
   assert.strictEqual(r.code, 0);
 });
 
@@ -2247,4 +2248,32 @@ test('status prints the block and writes nothing', (t) => {
   const before = snapshot(w.dir);
   ask(w);
   assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {
+  const w = world(t);
+  orderClose.recordClosed(w.dir, { repo: 'thn-inc/claude-tweaks', number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' });
+  const r = ask(w);
+  const at = r.lines.indexOf('orders the engine closed');
+  assert.ok(at > 0, r.lines.join('\n'));
+  assert.deepStrictEqual(r.lines.slice(at - 1, at + 2), ['', 'orders the engine closed', '  thn-inc/claude-tweaks #6980   5 of 5 parts merged · closed 2026-12-15']);
+  assert.ok(r.lines.indexOf('working') < at, 'after working');
+});
+
+test('#7027: the orders section comes right after the waits section', (t) => {
+  const w = walkWorld(t);
+  orderClose.recordClosed(w.dir, { repo: 'thn-inc/claude-tweaks', number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' });
+  const r = ask(w);
+  const waitsAt = r.lines.indexOf(WAITS_HEADING);
+  const closedAt = r.lines.indexOf('orders the engine closed');
+  assert.ok(waitsAt > 0 && closedAt > waitsAt, r.lines.join('\n'));
+  const between = r.lines.slice(waitsAt + 1, closedAt - 1);
+  assert.ok(between.every((l) => l.startsWith('  ')), 'only the waits rows between the two headings');
+  assert.strictEqual(r.lines[closedAt - 1], '');
+});
+
+test('#7027: no orders section for a broken closed-orders.json', (t) => {
+  const w = world(t);
+  fs.writeFileSync(path.join(w.dir, 'closed-orders.json'), 'not json');
+  assert.ok(!ask(w).lines.includes('orders the engine closed'));
 });

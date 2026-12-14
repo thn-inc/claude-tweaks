@@ -90,7 +90,7 @@ test('gatherDoor: behind the setting line a blocker waits until merged, and wait
   const on = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
   const open = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN' }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
   assert.deepStrictEqual([open.facts.blockedBy, open.waits], [['#5'], [{ repo: SLUG, number: 5, text: '#5', unreadable: false }]]);
-  const done = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN', prs: [{ number: 9, merged: true, baseRefName: 'main' }] }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
+  const done = door.gatherDoor({ github: serveMergedState(blockedWorld(), { state: 'OPEN', prs: [{ number: 9, merged: true, baseRefName: 'main', repository: { nameWithOwner: SLUG } }] }).github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: on });
   assert.deepStrictEqual([done.facts.blockedBy, done.waits], [[], []]);
   const off = door.gatherDoor({ github: blockedWorld().github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: {} });
   assert.deepStrictEqual([off.facts.blockedBy, off.waits], [['#5'], []]);

@@ -792,7 +792,7 @@ test('AC3.1: with the setting line absent a part is refused part-of-an-order and
 });
 
 test('AC1.1 (admit): with the setting line on, a part whose blocker has a merged closing pull request but is open is admitted', () => {
-  const w = partWorld({ issue: { state: 'OPEN' }, prs: [{ number: 9, merged: true, baseRefName: 'main' }] });
+  const w = partWorld({ issue: { state: 'OPEN' }, prs: [{ number: 9, merged: true, baseRefName: 'main', repository: { nameWithOwner: SLUG } }] });
   const r = run(w, { policy: WIDER_POLICY });
   assert.deepStrictEqual([r.ok, r.plan && r.plan.route], [true, 'small']);
 });
