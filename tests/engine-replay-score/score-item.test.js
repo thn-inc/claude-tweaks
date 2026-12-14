@@ -1707,7 +1707,7 @@ test("notes that would pass the item's trips make no task: held, and no task lau
   const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
   assert.strictEqual(r.notRun, undefined, r.notRun);
   assert.strictEqual(tasksOfName(tasks).length, 3, 'no note became a task');
-  assert.match(r.line.held, /2 review notes would each need a trip back to build \(finding\); no note is made a task, and it takes a decision from you/, "the engine's noteTrips hold");
+  assert.strictEqual(r.line.held, '2 review notes would each need a trip back to build (finding); no note is made a task, and it takes a decision from you', "the engine's noteTrips hold, word for word");
   assert.strictEqual(r.line.trips, 0);
   assert.strictEqual(l.reviews.length, 1);
 });
