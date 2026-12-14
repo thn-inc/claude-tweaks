@@ -21,9 +21,11 @@ class SizingError extends Error {
 // The pieces of the change `base`..`commit`, one a file, in the diff's order. A diff git cannot hand back in one piece is read
 // file by file (changedFiles, then fileDiff each); from the first file whose own diff is too large for git's buffer, every file
 // is `over`: it never fits. `paths` (a fix read's files) limits the change to those files, read file by file in path order; a
-// path whose diff is empty is left out of the pieces and of `files`.
+// path whose diff is empty is left out of the pieces and of `files`. An empty `paths` is read as null, the whole change: a list
+// of no file would send an empty diff.
 // `where` is { exec?, github, workDir }. -> { pieces: [{ path, text }], over: [path], files }
-function changePieces(where, { base, commit, paths = null }) {
+function changePieces(where, { base, commit, paths: given = null }) {
+  const paths = given !== null && given.length === 0 ? null : given;
   if (paths === null) {
     try {
       const pieces = splitDiff(workspace.diffText({ ...where, base, commit }));

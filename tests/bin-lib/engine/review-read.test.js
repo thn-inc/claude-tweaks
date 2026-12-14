@@ -49,3 +49,20 @@ test('a fix read\'s path that the range does not change is no piece and no file,
     assert.deepStrictEqual([cut.pieces.map((p) => p.path), cut.over, cut.files], [['a.js'], ['c.js', 'd.js'], 3]);
   } finally { fs.rmSync(path.dirname(workDir), { recursive: true, force: true }); }
 });
+
+test('an empty paths list reads the whole change, as null does: never an empty diff', () => {
+  const workDir = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'review-read-')), 'work');
+  fs.mkdirSync(workDir);
+  try {
+    const whole = 'diff --git a/a.js b/a.js\n+x\ndiff --git a/b.js b/b.js\n+y\n';
+    const asked = [];
+    // git as a fake: the whole diff (nothing after its `--`) holds both files
+    const exec = (cmd, argv) => { asked.push(argv[argv.length - 1]); return { code: 0, stdout: argv[argv.length - 1] === '--' ? whole : '' }; };
+    const where = { exec, github: { gitEnv: () => ({}) }, workDir };
+    const range = { base: 'a'.repeat(40), commit: 'b'.repeat(40) };
+    const got = changePieces(where, { ...range, paths: [] });
+    assert.deepStrictEqual(asked, ['--'], 'one read of the whole change');
+    assert.deepStrictEqual([got.pieces.map((p) => p.path), got.over, got.files], [['a.js', 'b.js'], [], 2]);
+    assert.deepStrictEqual(got, changePieces(where, { ...range, paths: null }));
+  } finally { fs.rmSync(path.dirname(workDir), { recursive: true, force: true }); }
+});
