@@ -17,7 +17,7 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
-// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021),
+// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more), splitFrom (the sha256 of the plan that split began on, a 64-hex string) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
 // tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
 // kept: the files the current task changed before a merge from main moved its from),
 // reviewLeft (the change's files a cut or no-room read did not read), reviewFiles (the change's file count at the change read),
@@ -117,6 +117,10 @@ const ADDITIVE = Object.freeze({
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
+  splits: [isCount, 'a non-negative integer'],
+  splitting: [(v) => Number.isInteger(v) && v >= 1, 'an integer of 1 or more'],
+  splitFrom: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
+  planEnds: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
   // #7024, the medium route's Review read; each key is optional and a checkpoint without it reads as no read yet. Written: reviewFiles and reviewLeft by
@@ -124,14 +128,14 @@ const ADDITIVE = Object.freeze({
   // (noteTrips), each note's start and its from, to, files and card by its task, and a note's reads and reviewReads.fix by its fix read's routing (a fix
   // read's cut rides only on its finished event). reviewLeft is present only after a cut or a no-room read; reviewReads.fix counts the fix reads done, all
   // notes together. Lifetime of all four, against every move that changes the visit or the branch (run-item.js READ_RECORDS_CLEARED removes them):
-  // - kept by taskTrip on the item's branch without resetTrips: a task's own trips, a note task's tests-failed trip that tripBack hands it included, so
-  //   a fix is read from the commit its task began at;
+  // - kept by taskTrip on the item's branch without resetTrips, on a task's own trips (tests-failed, convention-not-read: a note task's tests-failed trip
+  //   that tripBack hands it included), so a fix is read from the commit its task began at;
   // - kept by a hold (item-state.js hold, whose move writes none of them) and by a run-again answer to it, which repeats the step with them;
   // - kept by Accept's question (accept.js) and by the question askAgain asks once more (take-out.js): the item stays as merged, read as recorded;
-  // - removed by taskTrip with resetTrips (a change answer at a hold, at Accept or in its window) and by taskTrip to a fresh branch (Accept's change
-  //   re-cuts the branch at made.base, so no recorded fix range names a commit of it);
-  // - removed by tripBack's small path, below its medium hand-off to taskTrip, with or without a fresh branch (a small item's trips, a medium item's
-  //   ci-red, and Merge's conflict, which re-cuts the branch);
+  // - removed by taskTrip with resetTrips (a change answer at a hold, at Accept or in its window), by taskTrip to a fresh branch (Accept's change
+  //   re-cuts the branch at made.base, so no recorded fix range names a commit of it), and by taskTrip's trips from Review or Merge (a medium item's
+  //   finding, ci-red, and Merge's conflict, which re-cuts the branch: #7023 sends each to a task);
+  // - removed by tripBack's small path (a small item's trips);
   // so a changed change is read and sized again.
   reviewLeft: [(v) => Array.isArray(v) && v.every(isStr), 'a list of paths'],
   reviewFiles: [isCount, 'a non-negative integer'],
@@ -330,12 +334,13 @@ const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => i
 // (run-item.js), by Merge (merge.js phaseOfMerge) and by `engine status`. A routed Review pass (`reviewed`) leads to
 // Merge's `open` (#6386), each Merge step to the next, and the last, clean-up, to `accept` (the acceptance part's).
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, TASK, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
+  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, TASK, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return cp.route === 'medium' ? 'plan' : 'implement'; // #7021: the medium route plans first
   if (is(PLAN_WRITE)) return cp.planState ? 'plan-check' : 'plan';
-  if (is(PLAN_CHECK)) return 'task'; // #7022 adds this same row; #7023 needs it
+  if (is(PLAN_CHECK)) return 'task'; // #7022: the medium route's first build phase
+  if (is(PLAN_SPLIT)) return cp.last.try > (cp.ends || []).length ? 'plan-check' : 'split';
   if (cp.route === 'medium') { // #7023: one plan task a visit; the small route's rows below are unchanged
     if (is(TASK)) return cp.last.try > (cp.ends || []).length ? 'task-checks' : 'task';
     if (is(COMMIT)) return 'task-test';

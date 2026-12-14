@@ -18,6 +18,7 @@ Rules
 The card
 - After your first edit, write the card to HANDOFF-CARD.txt in the working copy root, and keep it current.
 - STATUS: done when your task's own criteria are shown with the commands you may run, or rest on the Test step. STATUS: partial, with what is left in Open:, only for work left undone.
+- A task whose done-when lines are already met takes no edit: write the card with STATUS: done, and say in Did: why nothing was left.
 - STATUS: gap only for a design-level gap you cannot decide yourself: put the question in Open:, then a line Reading: your suggested reading.
 - At most {card} characters, in this form:
 

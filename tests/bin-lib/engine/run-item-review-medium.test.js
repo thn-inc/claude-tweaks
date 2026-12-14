@@ -724,8 +724,10 @@ test('a fix read routed with no reviewReads is a damaged checkpoint: nothing is 
   assert.ok(!('reviewReads' in cp) && cp.reviewFix.notes[0].reads === undefined && cp.reviewed !== true, 'nothing counted');
 });
 
-// To Merge's CI step with the pull request open (merge-run-again.test.js's opened), then made a medium item holding read records.
-async function mediumAtCi(t, { roundTrips = 0 } = {}) {
+// To Merge's CI step with the pull request open (merge-run-again.test.js's opened), then made a medium item holding read records:
+// a six-task plan every task of which is built (the seeded note's task the sixth), `itemTrips` of the item's trips made.
+const SIX_TASKS = { v: 1, tasks: Array.from({ length: 6 }, (_, i) => ({ n: i + 1, title: `the step ${i + 1}`, files: ['src/a.js'], doneWhen: [1], tests: [], after: i === 0 ? [] : [i], needs: [] })) };
+async function mediumAtCi(t, { itemTrips = 0 } = {}) {
   const w = mergeHarness.bounded(t);
   w.queue.push(mergeHarness.edit());
   assert.strictEqual((await mergeHarness.go(w)).end, 'tested');
@@ -738,7 +740,11 @@ async function mediumAtCi(t, { roundTrips = 0 } = {}) {
   const r = await mergeHarness.go(w);
   assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci']);
   const cp = w.cp();
-  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp, { route: 'medium', models: modelsFor(proc, {}, 'medium'), roundTrips, ...SEEDED(cp.commit) }), new Date(w.now));
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY } });
+  planMod.writePlan(w.itemDir, SIX_TASKS);
+  const tasks = { current: null, built: [1, 2, 3, 4, 5, 6], trips: {}, itemTrips, from: cp.base };
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp, { route: 'medium', models: modelsFor(proc, {}, 'medium'), tasks, ...SEEDED(cp.commit) }), new Date(w.now));
   return w;
 }
 const ciRun = (w, conclusion = 'success') => {
@@ -748,7 +754,7 @@ const ciRun = (w, conclusion = 'success') => {
 const atBuildAgain = (s, cp) => (cp.last.station === 'build' ? { end: 'at-build' } : null);
 
 test('a run-again answer to a hold keeps the read records', async (t) => {
-  const w = await mediumAtCi(t, { roundTrips: 2 });
+  const w = await mediumAtCi(t, { itemTrips: tripsPerItem });
   ciRun(w, 'failure');
   assert.deepStrictEqual((await mergeHarness.go(w)).end, 'held');
   assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
@@ -761,7 +767,7 @@ test('a run-again answer to a hold keeps the read records', async (t) => {
   assert.deepStrictEqual(readKeys(w.cp()), before);
 });
 
-test('a medium item\'s ci-red removes the read records: tripBack\'s small path', async (t) => {
+test('a medium item\'s ci-red removes the read records: taskTrip\'s trip from Merge', async (t) => {
   const w = await mediumAtCi(t);
   ciRun(w, 'failure');
   assert.strictEqual((await mergeHarness.go(w, { deps: { beforeStep: atBuildAgain } })).end, 'at-build');
@@ -769,7 +775,7 @@ test('a medium item\'s ci-red removes the read records: tripBack\'s small path',
   assert.deepStrictEqual(readKeys(w.cp()), {});
 });
 
-test('Merge\'s conflict re-cuts the branch and removes the read records: tripBack\'s small path to a fresh branch', async (t) => {
+test('Merge\'s conflict re-cuts the branch and removes the read records: taskTrip\'s trip to a fresh branch', async (t) => {
   const w = await mediumAtCi(t);
   const old = w.cp();
   w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');

@@ -160,8 +160,9 @@ function setupOf(root, route) {
   }
   const models = {};
   const named = proc.routes && Object.hasOwn(proc.routes, route) ? route : 'small';
-  // The small route's tiers underneath: the harness replays Build through build.implement on every route, so a medium run
-  // keeps `implement` beside the plan station's `write`.
+  // The small route's tiers underneath: the harness replays Build through build.implement on the small route, and on the
+  // medium route after a trip back from Review (its tasks are built through build.task), so a medium run keeps `implement`
+  // beside the plan station's `write` and Build's `task`.
   const policy = parsePolicyModelConfig(policyText);
   for (const [step, value] of Object.entries({ ...modelsFor(proc, policy, 'small'), ...modelsFor(proc, policy, named) })) {
     const [model, effort = null] = value.split('/');

@@ -6,7 +6,8 @@
 //   givenBackMarker(repoName, number, need)    the marker line
 //   lastLine(body)                             the last non-empty line of a comment body, trimmed
 //   markerNeed(line, repoName, number)         the need when the line is exactly this issue's marker, else null
-//   readGivenBack(body)                        { station, need, words, points } read from a comment, or null
+//   readGivenBack(body)                        { station, need, words, points } read from a comment, or null; station 'Plan' or 'Build',
+//                                              a large form's read from its closing sentence
 //
 // Requires shapes.js alone (a leaf), so the read-only door and `engine status` load none of the act's write path.
 
@@ -52,7 +53,9 @@ function readGivenBack(body) {
   if (large !== (first[1] === undefined)) return null;
   const spent = lines.map((l) => /^ {2}Spent (\d+\.\d+) points\./.exec(l)).find(Boolean);
   if (!spent) return null;
-  if (large) return { station: 'Build', need, words: null, points: spent[1] };
+  // the two large forms share their first line's shape; the closing sentence names the station that gave it back (give-back.js's
+  // lastSentence): the planner's for a plan given back with nothing built, a builder's for a build visit that ended at the ceiling
+  if (large) return { station: lines.some((l) => /Otherwise the planner gives$/.test(l)) ? 'Plan' : 'Build', need, words: null, points: spent[1] };
   const prefix = `not checked: ${NEED_LABELS[need]}, `;
   const needs = lines.find((l) => /^ {2}Needs, in the (?:planner's|builder's) words and not checked: /.test(l));
   if (!needs || !needs.includes(prefix)) return null;

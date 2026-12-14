@@ -38,12 +38,28 @@ function closeBuildPackages(s) {
 }
 
 // A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another. On the medium route
-// it is a new visit of the task being built (#7023).
+// it is a new visit of the task being built (#7023); with no task current and every task of plan.json built (a changed
+// process version at Review), the whole change's Test runs again instead: a rebuild would throw the built tasks away, and
+// the Test proves them again.
 function buildAgain(s, extra = {}) {
   closeBuildPackages(s);
   const cp = checkpoint.readCheckpoint(s.itemDir);
-  const step = cp.route === 'medium' ? STEPS.TASK : STEPS.IMPLEMENT;
+  let step = STEPS.IMPLEMENT;
+  if (cp.route === 'medium') step = allBuilt(s, cp) ? STEPS.AFFECTED : STEPS.TASK;
   put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...step, try: 0 }, committing: null, worker: null, engine: null, ...extra });
+}
+
+// Whether no task is current and every task of plan.json is built. plan.js is required here, not at the top: it is loaded
+// after this file by the modules that load both.
+function allBuilt(s, cp) {
+  const t = checkpoint.tasksOf(cp);
+  if (t.current !== null || t.built.length === 0) return false;
+  const planMod = require('./plan');
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (admitted === null) throw checkpoint.named('CHECKPOINT_INVALID', 'admit.json is missing');
+  const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length });
+  if (plan === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
+  return plan.tasks.every((task) => t.built.includes(task.n));
 }
 
 // Build begins again at the checkpoint's commit: the edits since are gone, and the card that told of them with them.

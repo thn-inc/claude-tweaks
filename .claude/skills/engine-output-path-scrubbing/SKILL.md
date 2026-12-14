@@ -93,6 +93,10 @@ found `wordsOf` was the third hand-written copy of the chain and folded all thre
 
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
+### Runner and file text in a published comment goes in a code span
+
+A test name, a failure line, a file name or a runner's detail is not a model's words, but it is as untrusted once it leaves the machine: a test title can hold an `@` mention, an issue reference or markdown. Such text in a comment or issue body takes the path scrub with `s.scrub` (never `sayScrub`), then `redactOrWithhold`, then its cut, and is then wrapped whole in `codeSpan` (`plugin/bin/lib/engine/files.js`), which folds newlines to spaces and picks a fence longer than any backtick run inside, so the text cannot close its own span. GitHub links no mention, reference or URL inside a code span and renders no markdown there. Text the engine writes itself (the lead line, `... N more`, `not run here:`) stays outside the span. #7002's fix-run comment (`commentOf` in `plugin/bin/lib/engine/fix-run.js`) renders each failing line, the not-run file and the setup or install detail as `'  ' + codeSpan(text)`; the failing-base issue's Key Files (`issueBody` in `base-issue.js`, #7001) and a filed finding's `Where:` line (`findings.js`) do the same. A new published line that carries runner or file text does the same. Pins: `tests/bin-lib/engine/fix-run.test.js`, "AC3.1: could not be run: first line and the Test step's one-line detail" and "a passed run with a file left out is the failing form with its not-run line".
+
 ### A maintainer tool that runs engine steps scrubs at its own edge
 
 A tool under `tools/` that runs the engine's steps outside the engine's folder prints worker and git text naming paths `pathScrubber` does not know: the replay set, the tool's scratch directory, this checkout. Such a tool builds its own scrubber over its own roots. `scrubOf` in `tools/engine-replay-score/score-item.js` (#6390) is the reference:
