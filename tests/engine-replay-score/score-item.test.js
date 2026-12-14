@@ -1647,21 +1647,89 @@ function reviewing(l, replyOf) {
   return fn;
 }
 
-test('a finding after Review on the medium route goes back to the last task through taskBuilds, never build.implement, and Review reads again', async () => {
+// The medium route's Review (#7024): the change read is sized and cut, each open note is a task of its own, and each note's fix
+// is read once on its own.
+const EMPTY_REPLY = JSON.stringify({ readings: READINGS, findings: [], verdicts: {} });
+const twoOpen = () => JSON.stringify({ readings: READINGS, findings: [
+  { inside: true, ship: false, where: 'src/a.js:2', text: 'line two of a is wrong. More words.' },
+  { inside: true, ship: false, where: 'src/b.js:2', text: 'line two of b is wrong.' },
+], verdicts: {} });
+// the material's `### diff` section: the brief and the other sections (the plan names every file) are not the diff
+const diffOf = (input) => { const from = input.indexOf('### diff\n'); const to = input.indexOf('\n### ', from + 1); return input.slice(from, to < 0 ? input.length : to); };
+
+test('AC12.1/AC12.2: --route medium runs the sized review read, a note made a task, and the read of that note\'s fix alone; a run without it makes no task launch', async () => {
   const tasks = taskLauncher();
   const l = reviewing(tasks, (k) => (k === 1 ? openReply() : FIXED_REPLY));
   const runner = fakeRunner();
   const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
   assert.strictEqual(r.notRun, undefined, r.notRun);
   const visits = tasksOfName(tasks);
-  assert.deepStrictEqual(visits.map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-3']);
+  assert.deepStrictEqual(visits.map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-4'], "the note's task is the fourth; none goes back to task 3");
   assert.match(visits[3].input, /### finding\n/);
+  assert.match(visits[3].input, /line two is wrong/);
   assert.strictEqual(tasks.inner.calls.filter((c) => c.name.startsWith('build-')).length, 0, 'no build.implement visit');
-  assert.strictEqual(runner.calls.length, 6, "three tasks' Tests and the whole change's, then task 3's again and the whole change's");
-  assert.strictEqual(l.reviews.length, 2);
-  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(runner.calls.length, 6, "three tasks' Tests and the whole change's, then the note task's and the whole change's");
+  assert.strictEqual(l.reviews.length, 2, 'the change read, then the fix read');
+  const [change, fix] = l.reviews.map((c) => diffOf(c.input));
+  assert.ok(change.includes('src/b.js') && change.includes('src/c.js'), 'the change read holds every file');
+  assert.ok(/^\+task 4 try 1$/m.test(fix) && !/^\+task 1 try 1$/m.test(fix), "the fix read adds the note task's line only");
+  assert.ok(!fix.includes('src/b.js') && !fix.includes('src/c.js'), "limited to the note task's files");
+  assert.strictEqual(r.line.trips, 1, 'one trip for the note');
   assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
   assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+  // no --route medium: Review's finding goes back to build.implement, no task launch
+  const small = taskLauncher();
+  const ls = reviewing(small, (k) => (k === 1 ? openReply() : FIXED_REPLY));
+  const { r: rs } = await score({ fx: threeFixture(), launcher: ls, models: MEDIUM_MODELS });
+  assert.strictEqual(rs.notRun, undefined, rs.notRun);
+  assert.strictEqual(tasksOfName(small).length, 0);
+});
+
+test('two notes are two tasks in order, one trip each, and each fix is read on its own; a note still open after its read is listed', async () => {
+  const tasks = taskLauncher();
+  const l = reviewing(tasks, (k) => [twoOpen(), JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }), JSON.stringify({ readings: READINGS, findings: [], verdicts: { f2: 'still open' } })][k - 1]);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(tasks).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-4', 'task-42-5']);
+  assert.strictEqual(l.reviews.length, 3);
+  const [, first, second] = l.reviews.map((c) => diffOf(c.input));
+  assert.ok(/^\+task 4 try 1$/m.test(first) && !/^\+task 5 try 1$/m.test(first), "the first fix read is the first note's task");
+  assert.ok(/^\+task 5 try 1$/m.test(second) && !/^\+task 4 try 1$/m.test(second), "the second is the second note's");
+  assert.strictEqual(r.line.trips, 2);
+  assert.deepStrictEqual(r.line.findings.findings.map((f) => f.state), ['fixed', 'listed']);
+});
+
+test("notes that would pass the item's trips make no task: held, and no task launch past the plan's", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.tripsPerItem = 1;
+  const tasks = taskLauncher();
+  const l = reviewing(tasks, () => twoOpen());
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(tasksOfName(tasks).length, 3, 'no note became a task');
+  assert.match(r.line.held, /2 review notes would each need a trip back to build \(finding\)/);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(l.reviews.length, 1);
+});
+
+test('a change over the review read is cut at whole files, never held for its size; the files left are not sent', async () => {
+  const tasks = taskLauncher();
+  const big = async (opts) => {
+    const out = await tasks(opts);
+    if (/^task-/.test(opts.name)) {
+      const n = Number(/^task-\d+-(\d+)-/.exec(opts.name)[1]);
+      fs.appendFileSync(path.join(opts.workingCopy, ['src/a.js', 'src/b.js', 'src/c.js'][n - 1]), `${'x'.repeat(40000)}\n`);
+    }
+    return out;
+  };
+  big.calls = tasks.calls;
+  const l = reviewing(Object.assign(big, { inner: tasks.inner }), () => EMPTY_REPLY);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(l.reviews.length, 1);
+  const sent = diffOf(l.reviews[0].input);
+  assert.ok(sent.includes('src/a.js') && sent.includes('src/b.js') && !sent.includes('src/c.js'), 'a and b are read, c is left');
 });
 
 test('a task whose worker ends done with no change commits nothing and goes to its own Test', async () => {

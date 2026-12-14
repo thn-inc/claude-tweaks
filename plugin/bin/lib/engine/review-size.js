@@ -7,7 +7,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isRepoRelative, PLAN_TITLE_MAX, tokensFor } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
-const { newSidePath } = require('./findings');
+const findings = require('./findings');
+const checkpoint = require('./checkpoint');
+const { newSidePath } = findings;
 
 const ROUTE = 'medium';
 const STEP = 'review.read';
@@ -110,4 +112,14 @@ function noteTask(finding, plan, { workDir, built = [], fileExists } = {}) {
   };
 }
 
-module.exports = { sizeReviewRead, splitDiff, cutPieces, cutDiff, noteTask };
+// The review note (reviewFix.notes) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
+const noteOf = (reviewFix, n) => ((reviewFix && reviewFix.notes) || []).find((x) => n >= x.n && n <= (x.last || x.n));
+
+// A review note as its task's `finding` material: findingMaterial's entry for that one finding of `doc`.
+function noteFinding(doc, id) {
+  const one = findings.findingMaterial({ findings: ((doc && doc.findings) || []).filter((f) => f.id === id) });
+  if (one.length !== 1) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${id} is not an open finding of findings.json`);
+  return one;
+}
+
+module.exports = { sizeReviewRead, splitDiff, cutPieces, cutDiff, noteTask, noteOf, noteFinding };

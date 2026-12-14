@@ -99,8 +99,9 @@ const deputy = require('./deputy');
 
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
-const { readStep, replyText, runReview, reviewInput } = require('./review');
-const { sizeReviewRead, splitDiff, cutPieces, noteTask } = require('./review-size');
+const { readStep, replyText, runReview } = require('./review');
+const { noteTask, noteOf, noteFinding } = require('./review-size');
+const reviewRead = require('./review-read');
 const planMod = require('./plan');
 const taskMod = require('./task');
 const planCheck = require('./plan-check');
@@ -894,14 +895,8 @@ const taskChanged = (s, cp, tree) => withKept(cp, workspace.changedFiles({ ...at
 // `from` and `kept`: the last task's are what a trip after every task is built sends back.
 const ownTasks = (t) => { const { kept: _kept, ...rest } = t; return rest; };
 // The review note (#7024) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
-const noteOfTask = (cp, n) => ((cp.reviewFix && cp.reviewFix.notes) || []).find((x) => n >= x.n && n <= (x.last || x.n));
+const noteOfTask = (cp, n) => noteOf(cp.reviewFix, n);
 const withNote = (fix, id, patch) => ({ ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
-// A review note as its task's `finding` material: findingMaterial's entry for that one open finding of `doc`.
-function noteFinding(doc, id) {
-  const one = findings.findingMaterial({ findings: ((doc && doc.findings) || []).filter((f) => f.id === id) });
-  if (one.length !== 1) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${id} is not an open finding of findings.json`);
-  return one;
-}
 
 // The output streams of task n's workers, oldest first (task-{item}-{n}-{starts}).
 function taskStreamsOf(s, n) {
@@ -1646,64 +1641,27 @@ async function findingsOver(s, size, limit) {
   });
 }
 
-// The pieces of the change `base`..`commit`, one a file, in the diff's order (#7024). A diff git cannot hand back in one piece
-// is read file by file (changedFiles, then fileDiff each); from the first file whose own diff is too large for git's buffer,
-// every file is `over`: it never fits. `paths` (a fix read's files) limits the change to those files, read file by file in
-// path order. -> { pieces: [{ path, text }], over: [path], files }
-function changePieces(s, { base, commit, paths = null }) {
-  if (paths === null) {
-    try {
-      const pieces = splitDiff(workspace.diffText({ ...at(s), base, commit }));
-      return { pieces, over: [], files: pieces.length };
-    } catch (err) {
-      if (!(err && err.code === 'too-large')) throw err;
-    }
-  }
-  const files = paths === null ? workspace.changedFiles({ ...at(s), base, tree: commit }) : [...paths].sort();
-  const pieces = [];
-  for (const [i, file] of files.entries()) {
-    try { pieces.push({ path: file, text: workspace.fileDiff({ ...at(s), base, commit, path: file }) }); } catch (err) {
-      if (!(err && err.code === 'too-large')) throw err;
-      return { pieces, over: files.slice(i), files: files.length };
-    }
-  }
-  return { pieces, over: [], files: files.length };
-}
-
-// The medium route's read of a change (#7024): the diff sized in tokens beside what the read is sent besides it (the brief
-// filled, the card's slot, plan.json's text, the finding material), as reviewInput sizes them with an empty diff, so the
-// sizing counts what is sent. Whole when it fits; else whole files in order while they fit, the rest `left`. `card` null is
-// the `#{n} {title}` slot; `earlierTry` (a continued try's earlier account) is sent, so it is sized too. A material kind
-// reviewInput refuses as over its limit (a plan over limits.medium.plan) is not sized: the read goes on whole and runReview
-// refuses it, as for any read that sends it. Any other failure of the sizing is a
-// fault of the setup at review · read.
-// `paths` limits the change to those files (a fix read, changePieces).
+// The medium route's read of a change (#7024): review-read.js's sizeRead, the code the replay harness calls too, over the
+// pieces of the change (changePieces) and what the read is sent besides it (plan.json's text, the card's slot, the finding
+// material). `card` null is the `#{n} {title}` slot; `earlierTry` (a continued try's earlier account) is sent, so it is sized too.
+// A failure of the sizing other than a material over its limit (a brief that cannot be read, process data without the plan's
+// limit) is a fault of the setup at review · read. `paths` limits the change to those files (a fix read).
 // -> { material, left, files } | { none: true, left, files } (no room for the first file)
 function mediumRead(s, cp, { base, commit, paths = null, card, finding, earlierTry }) {
-  const step = readStep(s.proc);
   writtenPlan(s); // a missing or invalid plan.json is a damaged checkpoint
   const plan = readText(path.join(s.itemDir, 'plan.json'));
-  const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }), ...(earlierTry === undefined ? {} : { 'earlier-try': earlierTry }) };
-  const { pieces, over, files } = changePieces(s, { base, commit, paths });
+  const change = changePieces(s, { base, commit, paths });
   const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card; // a missing admit.json is a damaged checkpoint
-  let sizes = null;
   try {
-    const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    ({ sizes } = reviewInput({ proc: s.proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
+    return reviewRead.sizeRead({ proc: s.proc, plan, slot, change, finding, earlierTry });
   } catch (err) {
-    // the refusal is runReview's to say; any other failure (a brief that cannot be read, process data without the plan's
-    // limit) is a fault of the setup at review · read, before any worker starts
-    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw new SetupFault(messageOf(err), READ);
+    if (err && err.sizing === true) throw new SetupFault(messageOf(err), READ);
+    throw err;
   }
-  const all = pieces.map((p) => p.text).join('');
-  if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };
-  const fixed = [{ kind: 'brief', chars: sizes.brief }, { kind: 'card', chars: sizes.card }, ...['plan', 'finding', 'earlier-try'].map((kind) => ({ kind, chars: sizes.material[kind] || 0 }))];
-  const sized = sizeReviewRead({ proc: s.proc, diff: all.length, fixed });
-  const cut = over.length === 0 && sized.verdict === 'whole' ? { kept: all, left: [] } : cutPieces(pieces, sized.room);
-  const left = [...cut.left, ...over];
-  if (cut.kept === '' && left.length > 0) return { none: true, left, files };
-  return { material: { diff: cut.kept, ...fixedMaterial }, left, files };
 }
+
+// The pieces of the change (review-read.js's changePieces, shared with the replay harness) of the item's working copy.
+const changePieces = (s, range) => reviewRead.changePieces(at(s), range);
 
 // The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
 function readDoc(s) {
