@@ -802,6 +802,30 @@ test('(review fix 1) a merged row whose pull request cannot be read does not sto
   assert.strictEqual(rows.find((r) => r.pr === 7201).replied, true);
 });
 
+test('(review fix 1b) two pull requests whose files cannot be read: each line said once while it comes back, again after a clean pass', (t) => {
+  const w = acWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }, { number: 7201, head: 'h2', base: 'b1' }], filesAt: { b1: SMALL_ON, h1: WIDE_ON, h2: WIDE_ON } });
+  const api = w.github.api;
+  let down = true;
+  w.github.api = (args, call) => {
+    if (down && call === 'list the files of a pull request') { w.calls.push(call); return { stdout: null, failure: null, status: 502, error: 'gh: Bad Gateway (HTTP 502)' }; }
+    return api(args, call);
+  };
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 2);
+  assert.ok(w.said[0].includes('#7200') && w.said[1].includes('#7201'), w.said.join('\n'));
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 2, 'both lines kept quiet on the next failing pass');
+  down = false;
+  run(w, dir, { memo });
+  assert.deepStrictEqual(w.posts.map((p) => p.n), [7200, 7201]);
+  down = true;
+  w.prs.push({ number: 7202, head: 'h3', base: 'b1' }); w.filesAt.h3 = WIDE_ON;
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 3, 'a failure after a clean pass is said again');
+});
+
 test('(review fix 2) the claims branch is read for exactly the last 7 days', (t) => {
   const w = acWorld();
   run(w, passDir(t));

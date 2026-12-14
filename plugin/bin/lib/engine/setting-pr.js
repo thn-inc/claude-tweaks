@@ -297,39 +297,43 @@ function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir
 // One cycle over one repository's settings pull requests (#7030): the before-merge comment on an open pull request that adds or
 // removes the line, and the reply once it merged. `say(line)` prints (the caller scrubs for the terminal); `scrub` is the event
 // scrubber for posted text; `memo` (a Map the caller keeps across cycles) holds the pull requests read quiet at a head and base,
-// and the repository's last could-not-be-read line, said once until its text changes or a pass reads the pull requests again.
+// and each could-not-be-read line, said once while it comes back pass after pass (a pass that does not meet it again forgets it).
 // `deps.gather` stands in for door.gatherDoor, `deps.version` for files.engineVersion. A NoCredentialError is rethrown.
 function settingPrPass({ github, slug, dir, now, doorWho, say, scrub, memo, repos, deps = {} }) {
-  const failed = (err) => sayFailure(err, { slug, say, memo });
+  // the lines said in the last pass, and this pass's: one pull request's or row's failure is local, so several can fail in one
+  // pass, each with its own text; each is said once while it keeps coming back
+  const before = memo.get(unreadKey(slug));
+  const saidBefore = before instanceof Set ? before : new Set();
+  const unread = new Set();
+  const sayUnread = (err) => {
+    const line = `${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`;
+    unread.add(line);
+    if (!saidBefore.has(line)) say(line);
+    return true;
+  };
+  const failed = (err) => sayFailure(err, { say, sayUnread });
   try {
-    const clean = passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, failed, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
-    if (clean) memo.delete(unreadKey(slug));
+    passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, failed, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
   } catch (err) {
-    if (!failed(err) && !(err && err.passFailure === true && sayUnread(err, { slug, say, memo }))) throw err;
+    if (!failed(err) && !(err && err.passFailure === true && sayUnread(err))) throw err;
+  } finally {
+    if (unread.size > 0) memo.set(unreadKey(slug), unread);
+    else memo.delete(unreadKey(slug));
   }
 }
 
-// One failure's line: a refused post names the pull request; a GithubError is the repository's could-not-be-read line, said once
-// until its text changes or a pass reads the pull requests again. -> true when said (or kept quiet as said before), false for any
-// other error (a NoCredentialError, a bug), which the caller rethrows.
-function sayFailure(err, { slug, say, memo }) {
+// One failure's line: a refused post names the pull request; a GithubError is a could-not-be-read line (sayUnread). -> true when
+// said (or kept quiet as said before), false for any other error (a NoCredentialError, a bug), which the caller rethrows.
+function sayFailure(err, { say, sayUnread }) {
   if (err && typeof err.postFailure === 'string') {
     say(`${err.postFailure}: the comment could not be posted (${files.oneLine(err.message)}); tried again next cycle`);
     return true;
   }
-  if (err instanceof GithubError) return sayUnread(err, { slug, say, memo });
+  if (err instanceof GithubError) return sayUnread(err);
   return false;
 }
 
-function sayUnread(err, { slug, say, memo }) {
-  const line = `${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`;
-  if (memo.get(unreadKey(slug)) === line) return true;
-  memo.set(unreadKey(slug), line);
-  say(line);
-  return true;
-}
-
-// The memo key of a repository's last could-not-be-read line (no `#`: the pass's pruning of closed pull requests leaves it alone).
+// The memo key of a repository's could-not-be-read lines of the last pass (no `#`: the pass's pruning of closed pull requests leaves it alone).
 const unreadKey = (slug) => `${slug} unread`;
 
 // Whether the pull request's own change to the settings file (GitHub's patch, against the merge base) adds or removes a line
@@ -339,9 +343,8 @@ function patchNamesKey(rows) {
   return rows.some((f) => f.patch.split('\n').some((l) => /^[+-]/.test(l) && l.includes(WIDER_KEY)));
 }
 
-// -> true when no pull request or reply row failed. One pull request's or row's failure (a GithubError from its reads, a refused
-// post) is said by `failed` and the pass goes on to the next; any other error, and a failure of the reads before the loop (the
-// open list, the pending rows), leaves the pass.
+// One pull request's or row's failure (a GithubError from its reads, a refused post) is said by `failed` and the pass goes on to
+// the next; any other error, and a failure of the reads before the loop (the open list, the pending rows), leaves the pass.
 function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, failed, gather, version }) {
   const nowMs = files.msOf(now);
   const state = readState(dir);
@@ -362,11 +365,9 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, fa
     if (m && !openNumbers.has(Number(m[1]))) memo.delete(k);
   }
   const sayOnce = (k, line) => { if (memo.has(k)) return; memo.set(k, true); say(line); };
-  let clean = true;
   const local = (step) => {
     try { step(); } catch (err) {
       if (!failed(err)) throw err;
-      clean = false;
     }
   };
 
@@ -400,7 +401,6 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, fa
       const text = publish(beforeText(f), scrub);
       state.prs.push(row); // pending: written before the post, so a kill after it still leaves the pull request known
       write();
-      memo.delete(unreadKey(slug)); // the reads have succeeded: only an unbroken run of read failures is de-duplicated
       const posted = pulls.postComment(github, slug, p.number, text);
       if (!posted.ok) {
         state.prs = state.prs.filter((r) => r !== row);
@@ -446,13 +446,11 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, fa
         return read.settingUnread || !lineOn(read.flat);
       });
       const text = afterText({ slug, pr: row.pr, direction: row.direction, missing, mergedAt: pr.mergedAt || new Date(nowMs).toISOString() });
-      memo.delete(unreadKey(slug));
       const posted = pulls.postComment(github, slug, row.pr, publish(text, scrub));
       if (!posted.ok) throw postFailure(rowKey, posted.detail);
     }
     done();
   });
-  return clean;
 }
 
 module.exports = { WIDER_KEY, COUNT_OF, COUNT_DAYS, flatOrNull, lineOn, beforeMarker, afterMarker, ago, beforeText, afterText, publish, settingPrPass, readState, writeState, STATE_FILE };
