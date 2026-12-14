@@ -15,10 +15,10 @@ const { routeLine, planLines } = accept;
 const ev = (kind, f = {}) => ({ kind, repo: 'acme/widgets', item: 7, ...f });
 const worker = (f = {}) => ev('finished', { station: 'build', step: 'task', worker: { model: 'sonnet', tokens: {} }, ...f });
 const planned = (route, stations) => ev('planned', { route, stations });
-const mediumEvents = () => [
+const mediumEvents = (make = worker) => [
   planned('medium', ['plan', 'build', 'test', 'review', 'merge', 'land', 'accept']),
-  ...Array.from({ length: 9 }, () => worker()),
-  worker({ task: { n: 5, of: 5 } }),
+  ...Array.from({ length: 9 }, () => make()),
+  make({ task: { n: 5, of: 5 } }),
   ev('sent-back', { to: 'build', reason: 'tests-failed' }),
   ev('sent-back', { to: 'build', reason: 'finding' }),
 ];
@@ -121,9 +121,7 @@ function fixture({ events, titles = TITLES, weights = true, plan, admit = true }
   const facts = accept.gather(s, cp, 1);
   return { s, cp, facts, dir, body: accept.questionText(facts).split('\n') };
 }
-const full = () => [planned('medium', ['plan', 'build', 'test', 'review', 'merge', 'land', 'accept']),
-  ...Array.from({ length: 9 }, () => tokened()), tokened({ task: { n: 5, of: 5 } }),
-  ev('sent-back', { to: 'build', reason: 'tests-failed' }), ev('sent-back', { to: 'build', reason: 'finding' })];
+const full = () => mediumEvents(tokened);
 
 test('AC1: a medium item\'s question reads as walk 1 draws it', () => {
   const f = fixture({ events: full() });
