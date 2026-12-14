@@ -1,8 +1,10 @@
 'use strict';
-// The medium route's Review read, sized by code (#7024). Pure but for the default file-existence check of noteTask.
+// The medium route's Review read, sized by code (#7024). Pure but for the default file-existence check of noteTask and the
+// CHECKPOINT_INVALID throw of noteFinding (a note that is not a finding of findings.json).
 // sizeReviewRead sizes the diff beside the brief, card, plan and open findings through sizeVisit (the one place that
-// divides by charsPerToken); cutDiff keeps whole files of the diff, in order, while they fit; noteTask turns a review
-// note into a plan task so the task loop builds it.
+// divides by charsPerToken); splitDiff, cutPieces and cutDiff keep whole files of the diff, in order, while they fit; noteTask
+// turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is, and
+// noteFinding is that note as its task's `finding` material.
 const fs = require('node:fs');
 const path = require('node:path');
 const { isRepoRelative, PLAN_TITLE_MAX, tokensFor } = require('./shapes');

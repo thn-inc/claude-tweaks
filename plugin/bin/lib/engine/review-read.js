@@ -9,6 +9,15 @@ const shapes = require('./shapes');
 const { readStep, reviewInput } = require('./review');
 const { sizeReviewRead, splitDiff, cutPieces } = require('./review-size');
 
+// A failure of the sizing that is not a material over its limit; the engine says it is a fault of the setup at review · read.
+class SizingError extends Error {
+  constructor(cause) {
+    super(cause && cause.message ? cause.message : String(cause));
+    this.name = 'SizingError';
+    this.cause = cause;
+  }
+}
+
 // The pieces of the change `base`..`commit`, one a file, in the diff's order. A diff git cannot hand back in one piece is read
 // file by file (changedFiles, then fileDiff each); from the first file whose own diff is too large for git's buffer, every file
 // is `over`: it never fits. `paths` (a fix read's files) limits the change to those files, read file by file in path order.
@@ -37,7 +46,7 @@ function changePieces(where, { base, commit, paths = null }) {
 // "#{n} {title}" line), plan.json's text `plan`, the finding material and a continued try's `earlierTry`, as reviewInput sizes
 // them with an empty diff, so the sizing counts what is sent. Whole when it fits; else whole files in order while they fit,
 // the rest `left`. A material kind reviewInput refuses as over its limit (a plan over limits.medium.plan) is not sized: the
-// read goes on whole and runReview refuses it. Any other failure of that sizing is thrown with `sizing: true`.
+// read goes on whole and runReview refuses it. Any other failure of that sizing (whatever was thrown) is a SizingError.
 // -> { material, left, files } | { none: true, left, files } (no room for the first file)
 function sizeRead({ proc, plan, slot, change, finding, earlierTry }) {
   const step = readStep(proc);
@@ -48,10 +57,7 @@ function sizeRead({ proc, plan, slot, change, finding, earlierTry }) {
     const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
     ({ sizes } = reviewInput({ proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
   } catch (err) {
-    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) {
-      if (err && typeof err === 'object') err.sizing = true;
-      throw err;
-    }
+    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw new SizingError(err);
   }
   const all = pieces.map((p) => p.text).join('');
   if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };
@@ -63,4 +69,4 @@ function sizeRead({ proc, plan, slot, change, finding, earlierTry }) {
   return { material: { diff: cut.kept, ...fixedMaterial }, left, files };
 }
 
-module.exports = { changePieces, sizeRead };
+module.exports = { changePieces, sizeRead, SizingError };

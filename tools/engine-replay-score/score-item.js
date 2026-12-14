@@ -456,7 +456,8 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         // the task's first visit: the item's own material, no card, from where the last task left the tree
         current = next.n;
         from = last;
-        // a review note's task (#7024) is handed its note as `finding`, and the note records the commit its task begins at
+        // taskPhase's note material (#7024): a review note's task is handed its note as `finding` (noteFinding), and the note records the
+        // commit its first task begins at (`start`)
         const note = noteOf(fix, next.n);
         handed = note ? { ...first, finding: noteFinding(noteDoc, note.id) } : first;
         if (note && note.start === undefined) withNote(note.id, { start: from });
@@ -525,10 +526,12 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       if (passed) {
         // run-item's taskPassed: the last task of a review note records its fix, from `start` to the tested commit, with its files and card
         const note = noteOf(fix, n);
-        if (note && (note.last || note.n) === n) {
-          const own = workspace.changedFiles({ github, workDir, base: from, tree: chk.tree });
-          const files = note.last !== undefined && note.last > note.n ? [...new Set([...own, ...workspace.changedFiles({ github, workDir, base: note.start, tree: chk.tree })])].sort() : own;
-          withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '' });
+        // each task of a note a split made of it adds the files it changed itself to the note's partFiles; the last records the fix
+        // with all of them as its files, and clears them
+        if (note) {
+          const files = [...new Set([...(note.partFiles || []), ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
+          if ((note.last || note.n) === n) withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '', partFiles: undefined });
+          else withNote(note.id, { partFiles: files });
         }
         tasks = { ...tasks, built: [...tasks.built, n] };
         current = null;
@@ -545,7 +548,8 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   const notes = async (doc) => {
     const open = findings.openFindings(doc);
     if (tasks.itemTrips + open.length > tripsPerItem) {
-      return `${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding): ${tasks.itemTrips} of ${tripsPerItem} trips for the item used; no note is made a task`;
+      // the engine's third-trip-back hold, cause finding (noteTrips): its found line, which the item's held words carry
+      return `${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you (${tasks.itemTrips} of ${tripsPerItem} trips back used)`;
     }
     const made = open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i }));
     const list = [...plan.tasks];
@@ -591,7 +595,8 @@ async function reviewTries({ reviewCtx, material: given, openIds, workDir, signa
       if (account !== undefined) material['earlier-try'] = account;
     }
     const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, openIds, signal, route }));
-    if (read.refused) stop(overLimit);
+    // the medium route's only refusal is a plan over limits.medium.plan, not a diff (its diff is cut, never refused)
+    if (read.refused) stop(route === 'medium' ? 'the plan is over the review material limit (limits.medium.plan)' : overLimit);
     const early = judgeTry.launchEnd(read);
     if (early && early.fault !== undefined) stop(`the Review worker gave no usable reply (${early.fault})`);
     if (early) stop(`the Review worker gave no usable reply (${read.outcome})`);
@@ -912,6 +917,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let taskTrips = 0;
   let tasker = null; // the medium route's task builds (taskBuilds), kept across Review's trips back
   let wave = false; // the medium route's review notes are tasks, built; their fixes are read next
+  let changeReads = 0; // the change reads made: reviewReads.change, which noteTrips and the no-room end set to 1
+  const { reviewReads } = proc.limits.medium;
   let ceilings = 0;
   let doc = null;
   let testsFirstTime = null;
@@ -1031,7 +1038,10 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
 
     // the medium route's note tasks are built: the fix of each note is read, once and on its own (reviewPhase's fixRead and
     // routePhase's fixRouted), unless the item was held building them
-    if (wave) {
+    // (reviewPhase reads the change while reviewReads.change < limits.medium.reviewReads; with every read spent and no note a task,
+    // the item is not reviewed, which the engine calls a damaged checkpoint)
+    if (route === 'medium' && changeReads >= reviewReads) {
+      if (!wave) stop('every review read of the change is spent, yet the item is not reviewed');
       if (!held) {
         doc = await fixReads({ doc, commit, tasker, reviewCtx: reviewCtx0(built), reviewBlocks });
       }
@@ -1062,6 +1072,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit, route });
     reviewBlocks.push(...read.blocks);
     // reviewPhase's no-room end: no worker, nothing merged into findings, the change read spent
+    changeReads = 1;
     if (read.none) break;
     const prev = doc;
     doc = await step('Review', () => findings.mergePass(prev, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
@@ -1071,7 +1082,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       if (route === 'medium') {
         // routePhase's noteTrips: each open note a task, or the hold (all or nothing against the item's trips)
         held = await tasker.notes(doc);
-        if (!held) { wave = true; continue; }
+        if (!held) { wave = true; changeReads = 1; continue; }
       } else if (tripBack('finding', { finding: findings.findingMaterial(doc) })) continue;
     }
     break;

@@ -1707,7 +1707,7 @@ test("notes that would pass the item's trips make no task: held, and no task lau
   const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
   assert.strictEqual(r.notRun, undefined, r.notRun);
   assert.strictEqual(tasksOfName(tasks).length, 3, 'no note became a task');
-  assert.match(r.line.held, /2 review notes would each need a trip back to build \(finding\)/);
+  assert.match(r.line.held, /2 review notes would each need a trip back to build \(finding\); no note is made a task, and it takes a decision from you/, "the engine's noteTrips hold");
   assert.strictEqual(r.line.trips, 0);
   assert.strictEqual(l.reviews.length, 1);
 });
@@ -1730,6 +1730,42 @@ test('a change over the review read is cut at whole files, never held for its si
   assert.strictEqual(l.reviews.length, 1);
   const sent = diffOf(l.reviews[0].input);
   assert.ok(sent.includes('src/a.js') && sent.includes('src/b.js') && !sent.includes('src/c.js'), 'a and b are read, c is left');
+});
+
+test("a plan over limits.medium.plan is the medium Review's refusal, and the stop names the plan, not a diff", async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  const tasks = taskLauncher();
+  // the limit shrinks after the plan was admitted, so only Review's material is over it
+  const shrinking = async (opts) => { if (/^task-42-3-/.test(opts.name)) proc.limits.medium.plan = 10; return tasks(opts); };
+  shrinking.calls = tasks.calls;
+  shrinking.inner = tasks.inner;
+  const l = reviewing(shrinking, () => EMPTY_REPLY);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.match(r.notRun, /the plan is over the review material limit \(limits\.medium\.plan\)/);
+  assert.doesNotMatch(r.notRun, /the diff is over/);
+});
+
+test('the change is read while limits.medium.reviewReads allows it: none allowed is a stop, as the engine\'s damaged checkpoint', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.reviewReads = 0;
+  const l = reviewing(taskLauncher(), () => EMPTY_REPLY);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.match(r.notRun, /every review read of the change is spent, yet the item is not reviewed/);
+  assert.strictEqual(l.reviews.length, 0);
+});
+
+test("a note whose task is split is read from the files of every part: the fix read holds each part's change", async () => {
+  const two = { v: 1, tasks: [task(4, ['src/a.js']), task(5, ['src/b.js'])] }; // the parts, numbered from the task they replace
+  const tasks = taskLauncher({ splitReply: () => JSON.stringify(two), taskEnd: (n, k) => (n === 4 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const l = reviewing(tasks, (k) => (k === 1 ? openReply() : FIXED_REPLY));
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(tasks).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-4', 'task-42-4', 'task-42-5']);
+  assert.strictEqual(l.reviews.length, 2);
+  const fix = diffOf(l.reviews[1].input);
+  assert.ok(/^\+task 4 try 2$/m.test(fix) && /^\+task 5 try 1$/m.test(fix), "both parts' lines are in the fix read");
+  assert.ok(fix.includes('src/a.js') && fix.includes('src/b.js') && !fix.includes('src/c.js'));
+  assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
 });
 
 test('a task whose worker ends done with no change commits nothing and goes to its own Test', async () => {

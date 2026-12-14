@@ -1659,7 +1659,7 @@ function mediumRead(s, cp, { base, commit, paths = null, card, finding, earlierT
   try {
     return reviewRead.sizeRead({ proc: s.proc, plan, slot, change, finding, earlierTry });
   } catch (err) {
-    if (err && err.sizing === true) throw new SetupFault(messageOf(err), READ);
+    if (err instanceof reviewRead.SizingError) throw new SetupFault(messageOf(err), READ);
     throw err;
   }
 }
