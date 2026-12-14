@@ -15,6 +15,7 @@
 //  - makeTokenGate: with the hub chosen (#6457), the repositories with no usable token file, left out of a pass; on either
 //    identity, a repository whose token GitHub refused on the backlog read, left out until the hub's token file holds another
 //    token (on the keychain, until the engine is started again).
+//  - the order look (#7027): once an hour per repository the loop may take, order-close.js's lookRepo closes each order whose parts are all merged.
 //  - listPass: one pass's list, the token gate first.
 //  - loginWaitOf (#6668, loop-setup.js): the open setup wait of a worker that could not log in, in a repository the loop may take this cycle,
 //    for an item whose folder holds a readable checkpoint; while one stands the picker admits nothing new, and the item it names
@@ -41,6 +42,7 @@ const checkpoint = require('./checkpoint');
 const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
+const orderClose = require('./order-close');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
 const door = require('./door');
@@ -621,6 +623,7 @@ async function runLoop(args, deps, engine) {
     const stayUp = new Set(engine.STAY_UP);
     const noted = new Map(); // repository -> the last note printed for it
     const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
+    const ordersLookedAt = new Map(); // repository -> ms of its last order look (#7027), set before the look so a failed one waits the hour too
     const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
     const lineSaid = new Map(); // repository -> the canonical text of the last `line` event written for it (a repository not read this pass keeps its entry)
     // repository -> the `orderBy` of its last `line` event, seeded from the events already in the folder: a note line after a restart keeps the order
@@ -850,6 +853,23 @@ async function runLoop(args, deps, engine) {
           if (!credential && !(err instanceof claim.GithubError)) throw err;
           if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
           failed('a read', err.message);
+        }
+      }
+
+      // the orders of each repository the loop may take, looked at once an hour (#7027): an order whose parts are all merged is closed
+      for (const repo of list.repos || []) {
+        if (list.notes.has(repo) || !mayTake(repo)) continue;
+        const last = ordersLookedAt.get(repo);
+        const nowMs = msOf(deps.now);
+        if (last !== undefined && nowMs - last < orderClose.ORDER_LOOK_MS) continue;
+        ordersLookedAt.set(repo, nowMs);
+        try {
+          (deps.lookOrders || orderClose.lookRepo)({ github, slug: repo, dir, now: deps.now, say: (l) => out(collapse(sayScrub(l), 300)) });
+        } catch (err) {
+          const credential = err && err.name === 'NoCredentialError';
+          if (!credential && !(err instanceof claim.GithubError)) throw err;
+          if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
+          out(collapse(sayScrub(`${repo}: the orders could not be read (${collapse(err.message, 200)}); looked at again in an hour`), 300));
         }
       }
 
