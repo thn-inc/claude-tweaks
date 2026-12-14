@@ -207,3 +207,397 @@ test('--exclude-from=path is read like --exclude-from path', () => {
 test('base-issue exports nameOf', () => {
   assert.strictEqual(require(path.join(engine, 'base-issue')).nameOf('thn-inc/claude-tweaks'), 'claude-tweaks');
 });
+
+// ---- one cycle (Task 4): the engine world's real git origin and fake GitHub, a fake runner, no worker ----
+
+const { mock } = require('node:test');
+const { world, SLUG } = require('./engine-world');
+const baseState = require(path.join(engine, 'base-state'));
+const workspace = require(path.join(engine, 'workspace'));
+
+const ISSUE = 44;
+const ISSUE_TESTS = Array.from({ length: 11 }, (_, i) => 'not ok ' + (i + 1) + ' - tests/t' + (i % 3) + '.test.js › case ' + i);
+const CYCLE_CARD = { tests: { affected: 'npm test' } };
+const TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+const lead = (sha) => 'On the engine\'s machine at ' + sha.slice(0, 7) + ': ';
+const markerFor = (pr, sha) => '<!-- engine-fix-run widgets#' + pr + ' ' + sha.slice(0, 7) + ' -->';
+const span = (text) => '  \u0060' + text + '\u0060';
+
+// The repository failing at trunk with issue #44 open; the base copy a base run left at trunk; branches pushed to the bare origin.
+function fixWorld(t, { failure = 'tests', tests = ISSUE_TESTS, card = CYCLE_CARD, prime = true } = {}) {
+  const w = world(t);
+  t.after(() => mock.restoreAll());
+  w.trunk = w.sh(w.seed, 'rev-parse', 'HEAD');
+  baseState.recordFailing(w.dir, SLUG, { failure, tests, base: w.trunk, issue: ISSUE, installTail: [] });
+  w.copy = path.join(baseState.baseDirOf(w.dir, SLUG), 'work');
+  if (prime) workspace.baseCopyAt({ exec: w.exec, github: w.github, slug: SLUG, baseDir: baseState.baseDirOf(w.dir, SLUG), baseRef: 'trunk', commit: w.trunk });
+  // a branch from trunk holding the issue's test files and the extra files given, pushed -> its head
+  w.branch = (name, extra = {}) => {
+    w.sh(w.seed, 'checkout', '-B', name, 'trunk');
+    fs.mkdirSync(path.join(w.seed, 'tests'), { recursive: true });
+    for (const f of ['tests/t0.test.js', 'tests/t1.test.js', 'tests/t2.test.js']) fs.writeFileSync(path.join(w.seed, f), '// ' + f + '\n');
+    for (const [f, text] of Object.entries(extra)) fs.writeFileSync(path.join(w.seed, f), text);
+    w.sh(w.seed, 'add', '-A');
+    w.sh(w.seed, 'commit', '--allow-empty', '-m', 'fix ' + Math.random());
+    w.sh(w.seed, 'push', '-f', 'origin', name);
+    const head = w.sh(w.seed, 'rev-parse', 'HEAD');
+    w.sh(w.seed, 'checkout', 'trunk');
+    return head;
+  };
+  w.pr = (number, branch, head, extra = {}) => ({ number, headRefName: branch, headSha: head, headRepo: SLUG, ...extra });
+  w.closingPulls = { [ISSUE]: [] };
+  w.cardReads = 0;
+  w.said = [];
+  w.installResult = { outcome: 'passed' };
+  w.clockBreaks = false;
+  w.fx = () => ({
+    dir: w.dir, github: w.github, exec: (f, a, o) => w.exec(f, a, o), proc: { worker: { commandOutput: null, silence: null } }, signal: undefined,
+    now: () => { if (w.clockBreaks) throw new Error('the clock broke'); return w.now; },
+    scrub: pathScrubber(w.dir), account: 'primary',
+    runTestCommand: w.testRunner, runInstallCommand: async () => w.installResult,
+    openPackages: (outDir) => { const p = path.join(outDir, 'pk'); fs.mkdirSync(p, { recursive: true }); return { store: p, home: p, close: () => null }; },
+    readCard: () => { w.cardReads++; return card; },
+  });
+  w.cycle = (ctx = w.fx()) => fixRun.cycle(ctx, { repo: SLUG, say: (l) => w.said.push(l) });
+  w.rows = () => baseState.fixRunsOf(w.dir, SLUG);
+  w.prComments = (pr) => w.comments.filter((c) => c.number === pr);
+  w.copyAt = () => [w.sh(w.copy, 'rev-parse', 'HEAD'), w.sh(w.copy, 'rev-parse', 'HEAD^{tree}')];
+  w.fetches = () => w.calls.filter((c) => c.file === 'git' && (c.args.includes('fetch') || c.args.includes('clone')));
+  return w;
+}
+const failedRun = (lines) => ({ result: { outcome: 'failed', reason: null, code: 1, output: lines.join('\n') + '\n' } });
+const ROW = (extra) => ({ issue: ISSUE, pr: 45, n: 11, install: false, outcome: 'passed', notRun: [], at: '2026-12-14T08:00:00.000Z', failing: [], k: 0, detail: null, commented: false, ...extra });
+
+test('AC1.1/AC5.1: a branch of the repository closing the issue is run once and commented once across two cycles', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.baseRuns[0].command, 'npm test tests/t0.test.js tests/t1.test.js tests/t2.test.js');
+  const posted = w.prComments(45);
+  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(posted[0].body, lead(head) + 'the 11 tests pass\n\n' + markerFor(45, head));
+  assert.strictEqual(w.launchCount, 0);
+  const [row] = w.rows();
+  assert.deepStrictEqual([row.issue, row.pr, row.head, row.outcome, row.n, row.k, row.commented], [ISSUE, 45, head, 'passed', 11, 0, true]);
+});
+
+test('AC2.1: some still fail posts the failing form', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  const again = [ISSUE_TESTS[0], ISSUE_TESTS[4], ISSUE_TESTS[8]].map((l) => l.replace(/^not ok \d+/, 'not ok 9'));
+  w.baseQueue.push(failedRun(again));
+  await w.cycle();
+  const [c] = w.prComments(45);
+  const lines = c.body.split('\n');
+  assert.strictEqual(lines[0], lead(head) + '3 of the 11 tests still fail');
+  assert.deepStrictEqual(lines.slice(1, 4), again.map((l) => span(l.replace(/^not ok 9 - /, ''))));
+  assert.strictEqual(lines[lines.length - 1], markerFor(45, head));
+  const [row] = w.rows();
+  assert.deepStrictEqual([row.outcome, row.k, row.failing, row.detail], ['failed', 3, again, null]);
+});
+
+test('AC3.1: a setup fault posts the could-not-run form', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.baseQueue.push({ result: { outcome: 'failed', reason: 'launch-error', code: null, output: '', detail: 'the sandbox could not start' } });
+  await w.cycle();
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.strictEqual(lines[0], lead(head) + 'the tests could not be run');
+  assert.ok(lines[1].startsWith('  \u0060') && lines[1].includes('the sandbox could not start'), lines[1]);
+  assert.strictEqual(w.rows()[0].outcome, 'setup');
+});
+
+test('AC4.1: a fork\'s pull request gets no run and no comment', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  const before = w.fetches().length;
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head, { headRepo: 'mallory/widgets' }), w.pr(46, 'fix-44', head, { headRepo: null }), w.pr(47, 'fix-44', head, { headRepo: undefined })];
+  let ran = 0;
+  const fx = w.fx();
+  fx.runTestCommand = async (o) => { ran++; return w.testRunner(o); };
+  assert.strictEqual(await w.cycle(fx), 'idle');
+  assert.strictEqual(await w.cycle(fx), 'idle');
+  assert.strictEqual(ran, 0);
+  assert.strictEqual(w.comments.length, 0);
+  assert.strictEqual(w.fetches().length, before, 'a fork\'s code is never fetched');
+  assert.deepStrictEqual(w.rows(), []);
+  for (const n of [45, 46, 47]) {
+    assert.strictEqual(w.said.filter((l) => l === SLUG + ': pull request #' + n + ' comes from a fork; the engine leaves it alone').length, 1, String(n));
+  }
+});
+
+test('AC10.1: a null head repository gets no run; ACME/Widgets gets a run', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head, { headRepo: null }), w.pr(46, 'fix-44', head, { headRepo: 'ACME/Widgets' })];
+  await w.cycle();
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.deepStrictEqual(w.comments.map((c) => c.number), [46]);
+});
+
+test('AC5.2: a new head commit is run again', async (t) => {
+  const w = fixWorld(t);
+  const h1 = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', h1)];
+  await w.cycle();
+  const h2 = w.branch('fix-44', { 'b.txt': 'b\n' });
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', h2)];
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.baseRuns.length, 2);
+  assert.deepStrictEqual(w.prComments(45).map((c) => c.body.split('\n').pop()), [markerFor(45, h1), markerFor(45, h2)]);
+  assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome, r.commented]), [[h1, 'passed', true], [h2, 'passed', true]]);
+});
+
+test('AC5.1: after an engine restart (a fresh cycle over the same folder) the same head is not run again', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  await w.cycle();
+  const id = require.resolve(path.join(engine, 'fix-run'));
+  delete require.cache[id];
+  const fresh = require(id);
+  t.after(() => { require.cache[id] = { id, filename: id, loaded: true, exports: fixRun }; });
+  assert.strictEqual(await fresh.cycle(w.fx(), { repo: SLUG, say: () => {} }), 'idle');
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.comments.length, 1);
+});
+
+test('AC6.1: a pull request that does not close the issue, or a repository whose base passes, gets no run', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls = { 99: [w.pr(45, 'fix-44', head)] };
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.baseRuns.length, 0);
+  w.closingPulls = { [ISSUE]: [w.pr(45, 'fix-44', head)] };
+  baseState.clearFailing(w.dir, SLUG);
+  const gh = w.ghCalls;
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.ghCalls, gh, 'a passing base makes no GitHub call');
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.strictEqual(w.comments.length, 0);
+  assert.strictEqual(w.cardReads, 0);
+});
+
+// AC7.1: four ends of a run, each with the runner leaving an untracked file in the copy
+for (const [name, arrange, outcome] of [
+  ['a pass', () => ({}), 'passed'],
+  ['a failure', () => failedRun([ISSUE_TESTS[0]]), 'failed'],
+  ['a setup fault', () => ({ result: { outcome: 'failed', reason: 'launch-error', code: null, output: '', detail: 'no sandbox' } }), 'setup'],
+  ['a thrown error', (w) => ({ act: () => { w.clockBreaks = true; } }), 'running'],
+]) {
+  test('AC7.1: the fake launcher is never called, and the working copy is at its earlier commit and tree after ' + name, async (t) => {
+    const w = fixWorld(t);
+    const head = w.branch('fix-44');
+    w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+    const earlier = w.copyAt();
+    const q = arrange(w);
+    const act = q.act;
+    w.baseQueue.push({ ...q, act: (a) => { fs.writeFileSync(path.join(a.opts.workingCopy, 'stray.txt'), 'x'); assert.strictEqual(w.sh(a.opts.workingCopy, 'rev-parse', 'HEAD'), head); if (act) act(a); } });
+    if (outcome === 'running') await assert.rejects(w.cycle(), /the clock broke/);
+    else await w.cycle();
+    w.clockBreaks = false;
+    assert.strictEqual(w.baseRuns.length, 1);
+    assert.strictEqual(w.launchCount, 0);
+    assert.deepStrictEqual(w.copyAt(), earlier);
+    assert.ok(!fs.existsSync(path.join(w.copy, 'stray.txt')));
+    assert.strictEqual(w.rows()[0].outcome, outcome);
+    assert.strictEqual(w.comments.length, outcome === 'running' ? 0 : 1);
+  });
+}
+
+test('AC9.1: fixRuns holds one row per run with its outcome, kept after the base passes', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.now = Date.parse('2026-12-14T08:00:00.000Z');
+  await w.cycle();
+  baseState.clearFailing(w.dir, SLUG);
+  assert.deepStrictEqual(w.rows(), [ROW({ head, commented: true })]);
+});
+
+test('AC12.1: a crash after the post and before commented gives no second comment after the restart', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  const real = baseState.recordFixRun;
+  let killed = false;
+  mock.method(baseState, 'recordFixRun', (...a) => {
+    if (a[2].commented === true && !killed) { killed = true; throw new Error('killed between the post and its mark'); }
+    return real(...a);
+  });
+  await assert.rejects(w.cycle(), /killed between/);
+  assert.strictEqual(w.comments.length, 1);
+  assert.deepStrictEqual(w.rows().map((r) => [r.outcome, r.commented]), [['passed', false]]);
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.comments.length, 1);
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.deepStrictEqual(w.rows().map((r) => [r.outcome, r.commented]), [['passed', true]]);
+});
+
+test('a marker posted by another account does not count: the engine\'s own comment is posted', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  baseState.recordFixRun(w.dir, SLUG, ROW({ head }));
+  w.comments.push({ number: 45, body: 'spoof\n' + markerFor(45, head), id: 1, login: 'mallory', type: 'User' });
+  await w.cycle();
+  assert.strictEqual(w.prComments(45).filter((c) => c.login === 'engine-bot').length, 1);
+  assert.strictEqual(w.rows()[0].commented, true);
+});
+
+test('a post that failed is posted on the next cycle', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.commentsDown = true;
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.comments.length, 0);
+  assert.strictEqual(w.rows()[0].commented, false);
+  assert.ok(w.said.some((l) => l.startsWith(SLUG + ': the fix-run comment on #45 could not be posted (') && l.endsWith('); tried again next cycle')), w.said.join('\n'));
+  w.commentsDown = false;
+  await w.cycle();
+  assert.strictEqual(w.comments.length, 1);
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.rows()[0].commented, true);
+});
+
+test('an interrupted run leaves the row running and is run again', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.baseQueue.push({ result: { outcome: 'interrupted', reason: 'pause' } });
+  assert.strictEqual(await w.cycle(), 'interrupted');
+  assert.deepStrictEqual(w.rows().map((r) => [r.outcome, r.commented]), [['running', false]]);
+  assert.strictEqual(w.comments.length, 0);
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.baseRuns.length, 2);
+  assert.strictEqual(w.comments.length, 1);
+  assert.deepStrictEqual(w.rows().map((r) => r.outcome), ['passed']);
+});
+
+test('a running row of an older head is dropped, never commented', async (t) => {
+  const w = fixWorld(t);
+  const old = 'c'.repeat(40);
+  baseState.recordFixRun(w.dir, SLUG, ROW({ head: old, outcome: 'running', k: null }));
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  await w.cycle();
+  assert.deepStrictEqual(w.rows().map((r) => r.head), [head]);
+  assert.deepStrictEqual(w.comments.map((c) => c.body.split('\n').pop()), [markerFor(45, head)]);
+});
+
+test('an install that fails at the head of a tests-failing issue posts the could-not-run form with the install\'s last line', async (t) => {
+  const w = fixWorld(t, { card: { tests: { affected: 'npm test', install: 'npm ci' } } });
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.installResult = { outcome: 'failed', code: 1, output: 'resolving\nnpm ERR! missing left-pad' };
+  await w.cycle();
+  assert.strictEqual(w.baseRuns.length, 0, 'the tests were never run');
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.strictEqual(lines[0], lead(head) + 'the tests could not be run');
+  assert.strictEqual(lines[1], span('npm ERR! missing left-pad'));
+  assert.deepStrictEqual([w.rows()[0].outcome, w.rows()[0].install], ['setup', false]);
+});
+
+test('an install-failing issue whose install still fails at the head posts the install form', async (t) => {
+  const w = fixWorld(t, { failure: 'install', tests: [], card: { tests: { affected: 'npm test', baseline: 'npm test -- --full', install: 'npm ci' } } });
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  w.installResult = { outcome: 'failed', code: 1, output: 'npm ERR! still broken' };
+  await w.cycle();
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.deepStrictEqual(lines.slice(0, 2), [lead(head) + 'the install step still fails', span('npm ERR! still broken')]);
+  assert.deepStrictEqual([w.rows()[0].outcome, w.rows()[0].install], ['failed', true]);
+});
+
+test('a head that moved before the fetch posts the could-not-run form', async (t) => {
+  const w = fixWorld(t);
+  const gone = w.branch('fix-44');
+  w.sh(w.seed, 'checkout', '-B', 'fix-44', 'trunk');
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'replaced');
+  w.sh(w.seed, 'push', '-f', 'origin', 'fix-44');
+  w.sh(w.seed, 'checkout', 'trunk');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', gone)];
+  await w.cycle();
+  assert.strictEqual(w.baseRuns.length, 0);
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.strictEqual(lines[0], lead(gone) + 'the tests could not be run');
+  assert.ok(lines[1].includes(gone.slice(0, 7)), lines[1]);
+});
+
+test('no runnable test file at the head posts the could-not-run form naming each file not run', async (t) => {
+  const w = fixWorld(t, { tests: ['not ok 1 - tests/gone.test.js › a'] });
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  await w.cycle();
+  assert.strictEqual(w.baseRuns.length, 0);
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.deepStrictEqual(lines.slice(0, 3), [lead(head) + 'the tests could not be run', span('none of the issue\'s test files can be run here'), '  not run here: \u0060tests/gone.test.js\u0060']);
+});
+
+test('a WorkspaceError thrown by the run becomes the could-not-run form; any other error reaches the loop with the row running', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  const m = mock.method(baseState, 'runBaseAt', async () => { throw new workspace.WorkspaceError('git-failed', 'the copy broke'); });
+  await w.cycle();
+  assert.ok(w.prComments(45)[0].body.includes('the copy broke'));
+  assert.strictEqual(w.rows()[0].outcome, 'setup');
+  const h2 = w.branch('fix-44', { 'c.txt': 'c\n' });
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', h2)];
+  m.mock.mockImplementation(async () => { throw new Error('a bug'); });
+  await assert.rejects(w.cycle(), /a bug/);
+  assert.strictEqual(w.rows().find((r) => r.head === h2).outcome, 'running');
+});
+
+test('with no base copy yet the run clones it at the branch and nothing is put back', async (t) => {
+  const w = fixWorld(t, { prime: false });
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.copyAt()[0], head);
+  assert.strictEqual(w.comments.length, 1);
+  assert.deepStrictEqual(w.said, []);
+});
+
+test('a card that cannot be read: no run, one printed line, nothing recorded', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  const fx = w.fx();
+  fx.readCard = () => { throw new Error('there is no project card'); };
+  assert.strictEqual(await w.cycle(fx), 'idle');
+  assert.strictEqual(await w.cycle(fx), 'idle');
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.deepStrictEqual(w.rows(), []);
+  assert.deepStrictEqual(w.said, [SLUG + ': the project card could not be read (there is no project card); the fix\'s tests are not run this cycle']);
+});
+
+test('the closing pull requests that cannot be read: one printed line, no run', async (t) => {
+  const w = fixWorld(t);
+  w.refuse = { call: /^graphql$/, needs: null };
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.said.length, 1);
+  assert.ok(w.said[0].startsWith(SLUG + ': the pull requests that close issue #44 could not be read (') && w.said[0].endsWith('); tried again next cycle'), w.said[0]);
+  assert.strictEqual(w.cardReads, 0);
+});
+
+test('Proof(auth): the run sees no token in its env, and the only fetch of the pull request\'s code is workspace.js\'s fetch of its branch', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head), w.pr(46, 'fork-branch', head, { headRepo: 'mallory/widgets' })];
+  const before = w.fetches().length;
+  await w.cycle();
+  assert.strictEqual(w.baseRuns.length, 1);
+  for (const o of w.baseRuns) for (const k of TOKENS) assert.ok(!(o.env && k in o.env), k);
+  const fetched = w.fetches().slice(before);
+  assert.strictEqual(fetched.length, 1);
+  assert.ok(fetched[0].args.includes('fetch') && fetched[0].args.includes('+refs/heads/fix-44:refs/remotes/origin/fix-44'), fetched[0].args.join(' '));
+  assert.ok(!w.calls.some((c) => c.args.some((a) => String(a).includes('fork-branch'))));
+});

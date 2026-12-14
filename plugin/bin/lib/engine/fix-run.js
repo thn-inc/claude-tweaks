@@ -1,6 +1,6 @@
 'use strict';
-// The failing tests run on a fix pull request (#7002). This half is pure: which test files the run is given, the command it
-// runs, how many of the issue's tests still fail, and the comment that carries the result. The cycle that runs them follows.
+// The failing tests run on a fix pull request (#7002): which test files the run is given, the command it runs, how many of the
+// issue's tests still fail and the comment that carries the result, then the cycle that runs them and posts it.
 //
 // The comment leaves the machine, so every line in it goes through the caller's event scrubber (pathScrubber from item-state.js,
 // never sayScrub) and then redactOrWithhold, before it is cut (skill engine-output-path-scrubbing).
@@ -10,9 +10,13 @@ const path = require('node:path');
 const { lstatType, resolveWithin } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
 const { redactOrWithhold } = require('../walkthrough/redact');
-const { collapse, codeSpan } = require('./files');
+const { collapse, codeSpan, faultText, isoOf } = require('./files');
 const { baselineCommand } = require('./base-test');
-const { keyFiles, listLines } = require('./base-issue');
+const { keyFiles, listLines, nameOf } = require('./base-issue');
+const baseState = require('./base-state');
+const pulls = require('./pulls');
+const workspace = require('./workspace');
+const { GithubError } = require('./claim');
 const { testIdOf, idSet, failingCount } = require('./base-verdict');
 
 const LIST_MAX = 10;
@@ -118,4 +122,141 @@ function commentOf(row, { repoName, scrub } = {}) {
   return lines.join('\n');
 }
 
-module.exports = { excludedFiles, chooseFiles, commandFor, countAgain, commentOf, markerOf };
+// ---- one cycle (#7002) ----
+// The write order across a restart: the row is recorded running before the run, then its outcome, then the comment is posted,
+// then the row is marked commented. A row left uncommented is finished first in the next cycle by reading the pull request's
+// comments for its marker, so a kill between the post and the mark neither posts twice nor loses the comment.
+
+const NONE_RUNNABLE = 'none of the issue\'s test files can be run here';
+const said = new Set();
+// ctx.sayOnce is (key, text); without one a process-wide set keeps a line from repeating every cycle
+const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => { if (said.has(key)) return; said.add(key); say(text); });
+const githubFault = (err) => err instanceof GithubError || (err && err.name === 'NoCredentialError');
+const messageOf = (err) => collapse(err && err.message ? err.message : String(err), 200);
+
+// Posts a finished row's comment, unless `readBack` finds the engine's own comment holding its marker, then marks the row
+// commented. A refused read or post is said and leaves the row for the next cycle.
+function postAndMark(ctx, repo, row, { readBack, say, once }) {
+  const marker = markerOf(nameOf(repo), row.pr, row.head);
+  let detail = null;
+  try {
+    let found = false;
+    if (readBack) {
+      const isMine = pulls.engineMatcher(ctx.github, repo);
+      found = pulls.comments(ctx.github, repo, row.pr).some((c) => isMine({ login: c.login, type: c.type }) && c.body.split(/\r?\n/).some((l) => l.trim() === marker));
+    }
+    if (!found) {
+      const r = pulls.postComment(ctx.github, repo, row.pr, commentOf(row, { repoName: nameOf(repo), scrub: ctx.scrub }));
+      if (!r.ok) detail = collapse(r.detail, 200);
+    }
+  } catch (err) {
+    if (!githubFault(err)) throw err;
+    detail = messageOf(err);
+  }
+  if (detail !== null) {
+    const text = `${repo}: the fix-run comment on #${row.pr} could not be posted (${detail}); tried again next cycle`;
+    once(`${ctx.dir}:${repo}:fix-run:${text}`, text);
+    return;
+  }
+  baseState.recordFixRun(ctx.dir, repo, { ...row, commented: true }, { say });
+}
+
+// The copy's commit and tree before the run, or null when it has none or they cannot be read.
+function copyState(at) {
+  if (lstatType(path.join(at.workDir, '.git')).type !== 'directory') return null;
+  try { return { commit: workspace.headAt(at), tree: workspace.headTree(at) }; } catch { return null; }
+}
+
+// One pull request's head run in the repository's base copy and recorded -> 'not-started' (bases.json refused the running row:
+// nothing ran) | 'interrupted' | 'unrecorded' (it refused the outcome) | the finished row.
+async function runHead(ctx, { repo, failing, pr, card, say }) {
+  const at = { exec: ctx.exec, github: ctx.github, workDir: path.join(baseState.baseDirOf(ctx.dir, repo), 'work') };
+  const earlier = copyState(at);
+  const running = {
+    issue: failing.issue, pr: pr.number, head: pr.headSha, n: failingCount(failing.tests), install: failing.failure === 'install',
+    outcome: 'running', notRun: [], at: isoOf(ctx.now()), failing: [], k: null, detail: null, commented: false,
+  };
+  if (!baseState.recordFixRun(ctx.dir, repo, running, { say })) return 'not-started';
+  let chosen = null;
+  let r;
+  try {
+    r = await baseState.runBaseAt(ctx, {
+      repo, commit: pr.headSha, card, baseRef: pr.headRefName,
+      command: (workDir) => { chosen = commandFor(card, failing, workDir); return chosen.command; },
+    });
+  } catch (err) {
+    if (!(err instanceof workspace.WorkspaceError) && !githubFault(err)) throw err;
+    r = { outcome: 'unrunnable', failure: null, tests: [], detail: collapse(faultText(err), DETAIL_MAX), endedAt: ctx.now() };
+  } finally {
+    if (earlier) {
+      try {
+        workspace.detachAt({ ...at, commit: earlier.commit });
+        workspace.restoreTree({ ...at, tree: earlier.tree });
+      } catch (err) {
+        say(`${repo}: the base working copy could not be put back at ${sha7(earlier.commit)} (${messageOf(err)})`);
+      }
+    }
+  }
+  if (r.outcome === 'interrupted') return 'interrupted';
+  const tail = r.installTail || [];
+  const installLine = tail.length ? tail[tail.length - 1] : (r.detail || 'the install failed');
+  const row = { ...running, notRun: chosen ? chosen.notRun : [], at: isoOf(r.endedAt), failing: r.tests || [], k: countAgain(failing.tests, r.tests || []) };
+  if (r.outcome === 'passed') row.outcome = 'passed';
+  // an install that fails at the head of a tests-failing issue: the tests were never run there
+  else if (r.outcome === 'failed' && r.failure === 'install') Object.assign(row, { outcome: running.install ? 'failed' : 'setup', detail: installLine });
+  else if (r.outcome === 'failed') row.outcome = 'failed';
+  else Object.assign(row, { outcome: 'setup', detail: chosen && chosen.command === null ? NONE_RUNNABLE : r.detail });
+  // an outcome bases.json refused stays running: posting it now could never be marked, so the next cycle runs it again
+  return baseState.recordFixRun(ctx.dir, repo, row, { say }) ? row : 'unrecorded';
+}
+
+// One cycle for a repository -> 'idle' | 'ran' | 'interrupted'. ctx is retryBases' base-run ctx plus readCard: () => card (throws
+// when the card cannot be read). Lines print through `say`; GitHub's refusals are said once and never thrown.
+async function cycle(ctx, { repo, say = () => {} }) {
+  const once = onceOf(ctx, say);
+  const sayOnceText = (text) => once(`${ctx.dir}:${repo}:fix-run:${text}`, text);
+  const failing = baseState.failingOf(ctx.dir, repo, { say });
+  const open = failing !== null && Number.isInteger(failing.issue);
+  const unposted = baseState.fixRunsOf(ctx.dir, repo, null, { say }).filter((row) => row.outcome !== 'running' && row.commented !== true);
+  if (!open && unposted.length === 0) return 'idle';
+  for (const row of unposted) postAndMark(ctx, repo, row, { readBack: true, say, once });
+  if (!open) return 'idle';
+  let list;
+  try {
+    list = pulls.closingPulls(ctx.github, repo, failing.issue);
+  } catch (err) {
+    if (!githubFault(err)) throw err;
+    sayOnceText(`${repo}: the pull requests that close issue #${failing.issue} could not be read (${messageOf(err)}); tried again next cycle`);
+    return 'idle';
+  }
+  let card;
+  let ran = false;
+  for (const pr of list) {
+    // fail closed: only a branch of the repository itself is fetched and run, never a fork's or a gone repository's
+    if (typeof pr.headRepo !== 'string' || pr.headRepo.toLowerCase() !== repo.toLowerCase()) {
+      once(`${ctx.dir}:${repo}:fix-run-fork:${pr.number}:${pr.headSha}`, `${repo}: pull request #${pr.number} comes from a fork; the engine leaves it alone`);
+      continue;
+    }
+    const rows = baseState.fixRunsOf(ctx.dir, repo, failing.issue, { say }).filter((row) => row.pr === pr.number);
+    if (rows.some((row) => row.head === pr.headSha && row.outcome !== 'running')) continue;
+    for (const row of rows) if (row.outcome === 'running' && row.head !== pr.headSha) baseState.dropFixRun(ctx.dir, repo, { issue: failing.issue, pr: pr.number, head: row.head }, { say });
+    if (card === undefined) {
+      try {
+        card = ctx.readCard();
+      } catch (err) {
+        sayOnceText(`${repo}: the project card could not be read (${messageOf(err)}); the fix's tests are not run this cycle`);
+        return ran ? 'ran' : 'idle';
+      }
+    }
+    const row = await runHead(ctx, { repo, failing, pr, card, say });
+    if (row === 'interrupted') return 'interrupted';
+    // a bases.json that refuses a row refuses the next one too
+    if (row === 'not-started') return ran ? 'ran' : 'idle';
+    ran = true;
+    if (row === 'unrecorded') return 'ran';
+    postAndMark(ctx, repo, row, { readBack: false, say, once });
+  }
+  return ran ? 'ran' : 'idle';
+}
+
+module.exports = { excludedFiles, chooseFiles, commandFor, countAgain, commentOf, markerOf, cycle };
