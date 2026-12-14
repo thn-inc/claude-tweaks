@@ -520,7 +520,10 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
       const forbidden = isGraphql(args) && forbiddenEntry(r.stdout);
       if (r.ok && !forbidden) return { stdout: r.stdout, failure: null, status: null };
       const err = ghFailure(r);
-      const { failure, status } = classifyGhApiError(err);
+      let { failure, status } = classifyGhApiError(err);
+      // a deleted issue answers 410: an answer (as a 404 is), not a failure to try again. claim-store has no 410 in its
+      // classifier and claimStoreApi hands it the shape it always saw, so only this client's own callers see the answer.
+      if (failure === 'network-failure' && /\(HTTP 410\)/.test(r.stderr)) { failure = null; status = 410; }
       // the 401 from gh's own line only: a GraphQL answer's stdout can quote an issue's text
       if (!r.ok && classifyGhApiError({ ...err, stdout: '' }).status === 401) throw credentialRefusal({ status: 401, picked: r.picked, what: call, args });
       if (forbidden || integrationRefused(r)) throw credentialRefusal({ status: 403, picked: r.picked, what: call, args });
@@ -698,7 +701,9 @@ function claimStoreApi(github) {
     if (typeof call !== 'string' || !Object.hasOwn(CALL_PERMISSIONS, call)) {
       throw new CallNameError(call === undefined ? args.map(String).join(' ') : call, 'is not a call claim-store makes');
     }
-    return github.api(args, call);
+    const r = github.api(args, call);
+    // a 410 is the client's answer; claim-store reads it as the network failure it classified it as before
+    return r.failure === null && r.status === 410 ? { ...r, failure: 'network-failure', status: null } : r;
   };
 }
 

@@ -33,6 +33,95 @@ test('failingLines picks not ok and ✖ lines, trimmed, at most max', () => {
   assert.deepStrictEqual(bt.failingLines('not ok 4 - parses key:\n✖ parses key:\n'), ['not ok 4 - parses key:', '✖ parses key:']);
 });
 
+// Real runner output (node --test), trimmed of stack lines: TAP with a nested subtest, and the spec reporter's summary.
+const TAP = [
+  'TAP version 13',
+  '# Subtest: tests/a.test.js',
+  '    # Subtest: a live pid reads as live',
+  '    not ok 1 - a live pid reads as live',
+  '      ---',
+  '      duration_ms: 0.368583',
+  "      location: '/x/tests/a.test.js:3:1'",
+  "      failureType: 'testCodeFailure'",
+  "      error: 'ps: operation not permitted'",
+  "      code: 'ERR_TEST_FAILURE'",
+  '      stack: |-',
+  '        TestContext.<anonymous> (/x/tests/a.test.js:3:48)',
+  '      ...',
+  '    # Subtest: equal',
+  '    not ok 2 - equal',
+  '      ---',
+  '      duration_ms: 0.416208',
+  "      failureType: 'testCodeFailure'",
+  '      error: |-',
+  '        Expected values to be strictly equal:',
+  '        ',
+  '        1 !== 2',
+  '        ',
+  "      code: 'ERR_ASSERTION'",
+  '      ...',
+  '    # Subtest: bare',
+  '    not ok 3 - bare',
+  '      ---',
+  '      duration_ms: 0.1',
+  '      ...',
+  '    1..3',
+  'not ok 1 - tests/a.test.js',
+  '  ---',
+  "  error: '3 subtests failed'",
+  '  ...',
+].join('\n');
+const SPEC = [
+  '✖ a live pid reads as live (0.379083ms)',
+  '✔ passes (0.075959ms)',
+  'ℹ tests 2',
+  '',
+  '✖ failing tests:',
+  '',
+  'test at tests/a.test.js:3:1',
+  '✖ a live pid reads as live (0.379083ms)',
+  '  Error: ps: operation not permitted',
+  '      at TestContext.<anonymous> (/x/tests/a.test.js:3:48)',
+  '',
+  'test at tests/a.test.js:4:1',
+  '✖ equal (0.443209ms)',
+  '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:',
+  '  ',
+  '  1 !== 2',
+].join('\n');
+const SEP = ' '.repeat(8);
+
+test('failingLinesWithText adds each failure\'s first message line from real TAP and spec-reporter output', () => {
+  assert.deepStrictEqual(bt.failingLinesWithText(TAP), [
+    'not ok 1 - a live pid reads as live' + SEP + 'ps: operation not permitted',
+    'not ok 2 - equal' + SEP + 'Expected values to be strictly equal:',
+    'not ok 3 - bare',
+    'not ok 1 - tests/a.test.js' + SEP + '3 subtests failed',
+  ]);
+  assert.deepStrictEqual(bt.failingLinesWithText(SPEC), [
+    '✖ a live pid reads as live (0.379083ms)',
+    '✖ a live pid reads as live (0.379083ms)' + SEP + 'ps: operation not permitted',
+    '✖ equal (0.443209ms)' + SEP + 'Expected values to be strictly equal:',
+  ]);
+  // failingLines is unchanged: the names alone
+  assert.deepStrictEqual(bt.failingLines(TAP, Infinity), ['not ok 1 - a live pid reads as live', 'not ok 2 - equal', 'not ok 3 - bare', 'not ok 1 - tests/a.test.js']);
+});
+
+test('the message is scrubbed as the name is, the line stays within 160, and the test id and verdict key ignore it', () => {
+  const bv = require(path.join(LIB, 'base-verdict'));
+  const scrub = (t) => t.split('/home/me').join('~');
+  const out = 'not ok 1 - reads /home/me/a\n  ---\n  error: \'cannot open /home/me/' + 'b'.repeat(300) + '\'\n  ...\n';
+  const [line] = bt.failingLinesWithText(out, Infinity, scrub);
+  assert.ok(line.startsWith('not ok 1 - reads ~/a' + SEP + 'cannot open ~/b'), line);
+  assert.ok(line.length <= 160 && line.endsWith('...'), line);
+  assert.strictEqual(bv.testIdOf(line), 'reads ~/a');
+  for (const l of [...bt.failingLinesWithText(TAP), ...bt.failingLinesWithText(SPEC)]) assert.strictEqual(bv.testIdOf(l), bv.testIdOf(l.split(SEP)[0]));
+  assert.strictEqual(bv.verdictKey('tests', bt.failingLinesWithText(TAP)), bv.verdictKey('tests', bt.failingLines(TAP, Infinity)));
+  // a name with no room left beside it keeps the bare line
+  const long = 'not ok 1 - ' + 'x'.repeat(200);
+  assert.deepStrictEqual(bt.failingLinesWithText(long + '\n  ---\n  error: \'boom\'\n  ...\n'), bt.failingLines(long));
+});
+
 test('record and lookup round trip by the whole key; any part changed misses', () => {
   const dir = tmp();
   assert.strictEqual(bt.lookup(dir, KEY), null);

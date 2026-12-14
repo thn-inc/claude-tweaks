@@ -8,12 +8,18 @@ const workspace = require('./workspace');
 const { runTest } = require('./test-step');
 const { ensureCopy } = require('./step-start');
 const { at } = require('./item-state');
+const { FAILURE_SEP } = require('./base-verdict');
 
 const MAX_PER_REPO = 20;
 const CACHE = 'base-tests.json';
 const OUT = 'base-test.out';
 const FAILING = /^(not ok |✖ )/;
 const SUMMARY_HEADER = /^✖\s+failing tests:$/;
+const LINE_MAX = 160;
+// A line under a failing one that is itself a test's line (a nested test, the runner's summary), never its message
+const TEST_LINE = /^(?:not ok |ok |✖ |✔ |▶ |﹣ |ℹ |# )/;
+// The spec reporter's lead before an error's message: `Error: `, `AssertionError [ERR_ASSERTION]: `
+const ERROR_LEAD = /^[A-Za-z]*Error(?: \[[^\]]*\])?: /;
 
 // The command run on the base: the card's tests.baseline, else its tests.affected.
 const baselineCommand = (card) => {
@@ -28,8 +34,61 @@ function failingLines(output, max = 3, scrub = (text) => text) {
   for (const raw of String(output).split('\n')) {
     const line = raw.trim();
     // the spec reporter's summary header `✖ failing tests:` is not a failing test
-    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(scrub(line), 160));
+    if (FAILING.test(line) && !SUMMARY_HEADER.test(line)) out.push(files.collapse(scrub(line), LINE_MAX));
     if (out.length >= max) break;
+  }
+  return out;
+}
+
+const indentOf = (raw) => raw.length - raw.trimStart().length;
+// A YAML scalar as TAP's diagnostic block writes it: single-quoted ('' for a quote), double-quoted, or plain.
+function unquote(v) {
+  if (/^'.*'$/.test(v)) return v.slice(1, -1).replace(/''/g, "'");
+  if (/^".*"$/.test(v)) { try { return String(JSON.parse(v)); } catch { return v.slice(1, -1); } }
+  return v;
+}
+
+// The first message line of the failure whose line is rows[i], or null: TAP's diagnostic block under it (its `error:` value, or
+// the first line of an `error: |-` block), or the spec reporter's first indented line under it, without its `Error: ` lead.
+function messageAfter(rows, i) {
+  const depth = indentOf(rows[i]);
+  let block = -1; // the indent of the diagnostic block's keys, once its `---` is read
+  for (let j = i + 1; j < rows.length; j++) {
+    const line = rows[j].trim();
+    if (line === '') continue;
+    const at = indentOf(rows[j]);
+    if (at <= depth) return null;
+    if (block < 0) {
+      if (line === '---') { block = at; continue; }
+      return TEST_LINE.test(line) ? null : line.replace(ERROR_LEAD, '') || null;
+    }
+    if (at !== block) continue;
+    if (line === '...') return null;
+    const m = /^error:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    if (!/^[|>][-+]?\d*$/.test(m[1])) return unquote(m[1]) || null;
+    const next = rows.slice(j + 1).find((r) => r.trim() !== '');
+    return next !== undefined && indentOf(next) > at ? next.trim() : null;
+  }
+  return null;
+}
+
+// The failing state's lines (#7001): failingLines' lines, each followed by FAILURE_SEP and its failure's first message line, so the
+// issue can say what failed. The message goes through the same scrub, and the whole line stays within failingLines' cut; a failure
+// with no readable message, or no room left beside its name, keeps the bare line. The test id is everything before FAILURE_SEP
+// (base-verdict's testIdOf), so the verdict key never changes with the message; failingLines and the verdict cache are unchanged.
+function failingLinesWithText(output, max = Infinity, scrub = (text) => text) {
+  const rows = String(output).split('\n');
+  const out = [];
+  for (let i = 0; i < rows.length && out.length < max; i++) {
+    const line = rows[i].trim();
+    if (!FAILING.test(line) || SUMMARY_HEADER.test(line)) continue;
+    const name = files.collapse(scrub(line), LINE_MAX);
+    const message = messageAfter(rows, i);
+    const text = message === null ? '' : files.collapse(scrub(message), LINE_MAX);
+    const room = LINE_MAX - name.length - FAILURE_SEP.length;
+    if (text === '' || room < 4) out.push(name);
+    else out.push(name + FAILURE_SEP + (text.length > room ? text.slice(0, room - 3) + '...' : text));
   }
   return out;
 }
@@ -66,7 +125,8 @@ function record(dir, key, { outcome, lines }, nowMs) {
 
 // Run `command` on the item's base in the item's own working copy, folder and sandbox, and answer what it says (#6572).
 // -> { verdict: 'red'|'green'|'setup'|'interrupted', lines, all, cached, detail, reason, ran, endedAt } (a setup verdict adds `treeMoved` and
-// `faultStep`, the step that faulted). `lines` is the first 3 failing lines, `all` every one (a cached verdict's `all` is its `lines`), `endedAt` the
+// `faultStep`, the step that faulted). `lines` is the first 3 failing lines, `all` every one with its failure's first message line
+// (failingLinesWithText: the failing state's lines; a cached verdict's `all` is its bare `lines`), `endedAt` the
 // clock in ms right after the run, null when none ran. A verdict already recorded for the
 // whole key starts nothing. A setup fault or an interrupted run is never recorded. Whatever happens, the working copy ends on
 // the item's branch, commit and `tree` again (ensureCopy, restoreTree), a throw included.
@@ -91,14 +151,14 @@ async function compareWithBase(s, cp, { tree, command, version, testCtx, runTest
   }
   putBack();
   const endedAt = s.now();
-  if (r.setupFault) return { verdict: 'setup', lines: [], all: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true, faultStep: r.faultStep || 'test', endedAt };
+  if (r.setupFault) return { verdict: 'setup', lines: [], all: [], cached: false, detail: r.detail || 'the test command could not be run on the base', reason: null, ran: true, treeMoved: r.treeMoved === true, faultStep: r.faultStep || 'test', installTail: r.installTail || [], endedAt };
   if (r.outcome === 'interrupted') return { verdict: 'interrupted', lines: [], all: [], cached: false, detail: null, reason: r.reason, ran: true, endedAt };
   // scrubbed before the cut, so the terminal shows these lines' paths named; the paths beside them stay real
-  const all = failingLines(r.output, Infinity, s.scrub);
-  const lines = all.slice(0, 3);
+  const all = failingLinesWithText(r.output, Infinity, s.scrub);
+  const lines = failingLines(r.output, 3, s.scrub);
   files.writeAtomic(outFile(s.itemDir), r.output);
   record(s.dir, key, { outcome: r.outcome, lines }, endedAt);
   return { verdict: r.outcome === 'failed' ? 'red' : 'green', lines, all, cached: false, detail: null, reason: null, ran: true, endedAt };
 }
 
-module.exports = { compareWithBase, baselineCommand, failingLines, cacheFile, lookup, record, outFile, MAX_PER_REPO };
+module.exports = { compareWithBase, baselineCommand, failingLines, failingLinesWithText, cacheFile, lookup, record, outFile, MAX_PER_REPO };
