@@ -126,6 +126,7 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
   const given = new Set(givenBackKeys);
   const sinceMs = Date.parse(since);
   const untilMs = Date.parse(until);
+  if (Number.isNaN(sinceMs) || Number.isNaN(untilMs)) throw new TypeError(`readLane: since and until must be dates, got ${JSON.stringify(since)} and ${JSON.stringify(until)}`);
   const bySize = { small: [], medium: [] };
   const givenBack = [];
   for (const repo of repos) {
@@ -150,7 +151,7 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
       return claims;
     };
     const repoName = repo.split('/')[1];
-    const isMine = github.engineMatcher(repo);
+    const isMine = pulls.engineMatcher(github, repo);
     const seen = new Set();
     for (const n of nodes) {
       const key = `${repo}#${n.number}`;
@@ -159,7 +160,13 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
       const closedMs = Date.parse(n.closedAt);
       if (!size || merged.has(key) || !closer || closer.__typename !== 'PullRequest' || closer.merged !== true || !(closedMs >= sinceMs && closedMs <= untilMs)) continue;
       const comments = n.comments && Array.isArray(n.comments.nodes) ? n.comments.nodes : [];
-      const marked = comments.some((c) => c && c.author && isMine(c.author.login) && markerNeed(lastLine(c.body), repoName, n.number) !== null);
+      let marked;
+      try {
+        marked = comments.some((c) => c && c.author && isMine(c.author.login) && markerNeed(lastLine(c.body), repoName, n.number) !== null);
+      } catch (err) { // the engine's own account is read on the first comparison
+        if (err instanceof GithubError || err instanceof NoCredentialError) return { notRead: err.status ? `HTTP ${err.status}` : err.message };
+        throw err;
+      }
       const isGiven = given.has(key) || marked;
       const all = claimsOf();
       const claim = all === false ? undefined : all.get(n.number);
@@ -168,7 +175,7 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
       const entry = { key, number: n.number, closedAt: n.closedAt, order: n.parent && Number.isInteger(n.parent.number) ? n.parent.number : null, olderRelease: older, givenBack: isGiven };
       bySize[size].push(entry);
       seen.add(key);
-      if (isGiven) givenBack.push(entry);
+      if (isGiven) givenBack.push({ ...entry });
     }
     // a given-back item the search did not return (its issue is still open, or closed some other way) counts only as given back
     for (const key of given) {

@@ -409,3 +409,21 @@ test('readLane: a claim with no release is an older release, a newer one is not,
 test('readLane: a search that fails is not read', () => {
   assert.deepStrictEqual(readIt(lane({ fail: true })), { notRead: 'HTTP 502' });
 });
+
+test('readLane: the engine account unreadable is not read', () => {
+  const { GithubError } = require(path.join(LIB, 'claim'));
+  const g = lane({ nodes: [lnode(5, { comments: [{ body: marker(5), author: { login: 'engine' } }] })] });
+  g.engineMatcher = () => () => { throw new GithubError('the engine account', 'HTTP 401', { status: 401 }); };
+  assert.deepStrictEqual(readIt(g), { notRead: 'HTTP 401' });
+});
+
+test('readLane: a date that does not parse is a programming fault', () => {
+  assert.throws(() => readIt(lane({}), { since: 'soon' }), TypeError);
+  assert.throws(() => readIt(lane({}), { until: undefined }), TypeError);
+});
+
+test('readLane: givenBack holds its own copies of the entries', () => {
+  const l = readIt(lane({ nodes: [lnode(5)] }), { givenBackKeys: new Set(['a/b#5']) });
+  assert.notStrictEqual(l.givenBack[0], l.bySize.medium[0]);
+  assert.deepStrictEqual(l.givenBack[0], l.bySize.medium[0]);
+});
