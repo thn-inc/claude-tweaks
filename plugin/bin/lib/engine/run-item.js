@@ -400,8 +400,8 @@ function planCheckPhase(s, cp) {
   const atBuild = tasks.split !== undefined && tasks.built.length > 0;
   const built = atBuild ? builtWords(tasks, plan || writtenPlan(s)) : null;
   // a give-back needs admit.json's wider: true (giveBack throws without it), which holds here: only a wider item takes the medium route
-  const at = atBuild ? 'build' : 'plan';
-  const givenBack = ({ need, words }, where = at) => {
+  const backTo = atBuild ? 'build' : 'plan';
+  const givenBack = ({ need, words }, where = backTo) => {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where, need, words, spent: giveBack.spentOf(s), built, route: cp.route });
   };
@@ -415,13 +415,13 @@ function planCheckPhase(s, cp) {
       return null; // the next phase is `task` (One task a visit)
     case 'split':
       // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan
-      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc, at));
+      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc, backTo));
       if (atBuild && !madeBySplit(verdict.tasks[0])) return noRenumber();
       planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
       return null;
     case 'give-back-large':
     case 'give-back-path':
-    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc, at));
+    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc, backTo));
     case 'replan': {
       if (atBuild) return noRenumber();
       const { text, end } = planCheck.replanOf(verdict.missing, s.proc);
@@ -1035,9 +1035,9 @@ function builtWords(tasks, plan) {
   if (tasks.built.length === 0) return null;
   const { split } = tasks;
   return [...tasks.built].sort((a, b) => a - b).map((m) => {
-    const at = split && m > split.n ? m + plan.tasks.length - split.of : m;
-    const task = plan.tasks[at - 1];
-    return task ? `task ${at} ("${task.title}")` : `task ${at}`;
+    const number = split && m > split.n ? m + plan.tasks.length - split.of : m;
+    const task = plan.tasks[number - 1];
+    return task ? `task ${number} ("${task.title}")` : `task ${number}`;
   }).join('; ');
 }
 
