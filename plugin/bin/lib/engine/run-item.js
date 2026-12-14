@@ -143,7 +143,8 @@ function materialOf(s, cp, { forWorker = false } = {}) {
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
 async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
-  if (keyOf(where) === keyOf(PLAN_WRITE)) return planAgain(s, { reason, where, tryNo, material, patch });
+  // a hold at the plan station (plan · write, or plan · split's no-valid-card) runs the planner again, never Build
+  if ([PLAN_WRITE, PLAN_SPLIT].some((w) => keyOf(where) === keyOf(w))) return planAgain(s, { reason, where, tryNo, material, patch });
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
     let failingOutput = '';
@@ -175,8 +176,9 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
 
 // A change answer to a hold at plan · write (#7021): the plan visit starts again, never Build. Its material (the note with it)
 // is on disk before the move, and planPhase hands the note to the planner. The move clears the visit's ends and the plan
-// station's record (planState, planInput, planSize); no trip is counted, and the visit and the start stay as they are. Its
-// event is a sent-back from plan · write to plan.
+// station's record (planState, planInput, planSize) and a split's (splitting, planEnds: the new visit starts its own ends);
+// `splits` stays, as it counts the item's splits. No trip is counted, and the visit and the start stay as they are. Its
+// event is a sent-back from the held step (plan · write or plan · split) to plan.
 function planAgain(s, { reason, where, tryNo, material, patch }) {
   try {
     checkpoint.writeMaterial(s.itemDir, material());
@@ -184,7 +186,7 @@ function planAgain(s, { reason, where, tryNo, material, patch }) {
     put(s, { engine: null });
     throw new SetupFault(`the plan visit could not be prepared again: ${messageOf(err)}`, where);
   }
-  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
+  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, splitting: undefined, planEnds: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
   s.say(`${stepColumn(where)}${reason} → the plan visit starts again`);
   return null;
 }
@@ -433,11 +435,20 @@ async function splitPhase(s, cp) {
   ensureCopy(s, cp); // the task's files are read from the working copy
   const n = cp.splitting;
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
-  const { input, fits, size } = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir });
-  if (!fits) {
-    s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${size.tokens} tokens, the visit may be ${size.may}`);
+  const tooLarge = (line) => {
+    s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${line}`);
     return giveBack.giveBack(s, cp, { where: 'plan', need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), built: null, route: cp.route });
+  };
+  let visit;
+  try {
+    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir });
+  } catch (err) {
+    // the plan over plan.split's material limit: the visit cannot start, and no later run makes it smaller (any other throw is a fault)
+    if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge(messageOf(err));
+    throw err;
   }
+  const { input, fits, size } = visit;
+  if (!fits) return tooLarge(`${size.tokens} tokens, the visit may be ${size.may}`);
   const tryNo = ends.length + 1;
   const { gate, pick } = await pickGate(s, PLAN_SPLIT, splitModel(cp.models[PLAN_SPLIT.step]).model);
   if (gate) return gate;
@@ -1295,7 +1306,7 @@ async function drive(s) {
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start, Build's or,
     // for a hold at the plan station, the plan visit's): written now
-    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
+    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE, PLAN_SPLIT].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
     // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
     // acceptance, where Accept reads the answers itself (#6810)
     if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);

@@ -538,6 +538,10 @@ const tooBigUntil = (t, ns, until = 5) => t.mock.method(planCheckMod, 'sizeOfTas
 // a split reply of two smaller tasks in place of task 2 (done-when line 2 each), and one that leaves task 2 as it was
 const twoOf2 = () => reply({ v: 1, tasks: [aTask(2, { title: 'task 2a' }), aTask(3, { title: 'task 2b', doneWhen: [2] })] });
 const sameTask2 = () => reply({ v: 1, tasks: [aTask(2)] });
+// every plan-station event a run wrote, and its given-back event, validate
+const validatesAll = (w) => {
+  for (const e of [...planEvents(w), ...w.events().filter((x) => x.kind === 'given-back')]) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
+};
 const stationLine = (e) => `${e.kind}:${e.step}#${e.try}${e.outcome && e.step !== 'write' ? `=${e.outcome}` : ''}`;
 
 test('AC6.1 AC6.2 run: task 2 does not fit, one split of two smaller tasks, the plan is checked again and passes: splits 1, 5 tasks', async (t) => {
@@ -583,6 +587,7 @@ test('AC7.2: a third split asked by the check gives the item back as large, no-s
   assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'split', 'given-back']);
   assert.deepStrictEqual(splitEvents(w).filter((e) => e.kind === 'finished').map((e) => e.outcome), ['passed', 'passed']);
   assert.strictEqual(givenComments(w)[0].body.split('\n')[0], `The engine gives this item back: ${planCheckMod.largeWords('no-split-left', proc, 'plan')}.`);
+  validatesAll(w);
   noBuildTask(w);
 });
 
@@ -631,6 +636,7 @@ test('a split visit at the ceiling gives back as large at once', async (t) => {
   const given = w.events().filter((e) => e.kind === 'given-back');
   assert.deepStrictEqual(given.map((e) => [e.where, e.need]), [['plan', 'large']]);
   assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=ceiling']);
+  validatesAll(w);
   noBuildTask(w);
 });
 
@@ -666,4 +672,54 @@ test('a kill during the split worker repeats plan · split', async (t) => {
   const cp = w.cp();
   assert.strictEqual(cp.splits, 1);
   assert.strictEqual(cp.restarts['plan.split'], undefined);
+});
+
+test('a plan over plan.split\'s plan material gives back as large with no launch', async (t) => {
+  const w = await mediumAt(t, { wider: true, patch: { last: { station: 'plan', step: 'split', try: 0 }, ends: [], splitting: 2, planState: 'written', planEnds: [] } });
+  const plan = aPlan();
+  plan.tasks[0].tests = ['t'.repeat(proc.stations.plan.find((x) => x.step === 'split').material.plan)]; // read back whole: readPlan does not measure it
+  planMod.writePlan(w.itemDir, plan);
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.strictEqual(givenComments(w)[0].body.split('\n')[0], 'The engine gives this item back: the split visit is too large to start.');
+  assert.ok(w.lines.some((l) => l.includes('plan · split') && /too large to start · plan is \d+ characters; the limit is \d+/.test(l)), w.lines.join(' | '));
+  assert.deepStrictEqual(splitEvents(w), []);
+  validatesAll(w);
+});
+
+test('a change answer to the no-valid-card hold at plan · split runs the planner again, never Build, and writes the decided event', async (t) => {
+  // task 2 titled 'big' does not fit; the new plan's tasks all do
+  t.mock.method(planCheckMod, 'sizeOfTaskFor', () => (task) => ({ fits: task.title !== 'big' }));
+  const w = await mediumAt(t);
+  w.queue.push(reply(withTask2({ title: 'big' })), { reply: 'not json' }, { reply: 'not json' });
+  assert.strictEqual((await go(w)).end, 'held');
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change make task 2 smaller' });
+  w.queue.push(reply());
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split', 'plan']);
+  assert.ok(!w.events().some((e) => e.station === 'build'), 'no build step');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.to, e.reason]), [['plan', 'split', 'plan', 'change']]);
+  const decided = w.events().filter((e) => e.kind === 'decided');
+  assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
+  for (const e of [...sent, ...decided]) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
+  assert.ok(w.launches[3].input.includes('make task 2 smaller'), 'the planner is handed the note');
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
+  assert.deepStrictEqual([cp.splitting, cp.planEnds, cp.held, cp.question, cp.roundTrips], [undefined, undefined, null, null, 0]);
+});
+
+test('a change at a plan · split hold whose decided event a kill took writes it before the planner starts again', async (t) => {
+  const question = { id: 1, kind: 'no-valid-card', offers: ['change', 'stop'], where: { station: 'plan', step: 'split' } };
+  // the state planAgain leaves: plan · write at try 0, the hold cleared, the question kept until the decided move
+  const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 0 }, ends: [], held: null, question, lastAnswer: 9000, splits: 1 } });
+  w.queue.push(reply());
+  unknownStep(await go(w));
+  const decided = w.events().filter((e) => e.kind === 'decided');
+  assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
+  assert.deepStrictEqual(shapes.validateEvent(decided[0]), { ok: true, errors: [] });
+  assert.strictEqual(w.cp().question, null);
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan']);
 });
