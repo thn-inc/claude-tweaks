@@ -530,6 +530,45 @@ test('a head that moved before the fetch posts the could-not-run form', async (t
   const lines = w.prComments(45)[0].body.split('\n');
   assert.strictEqual(lines[0], lead(gone) + 'the tests could not be run');
   assert.ok(lines[1].includes(gone.slice(0, 7)), lines[1]);
+  assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome, r.commented]), [[gone, 'setup', true]], 'a lost head is a verdict: it is not run again');
+});
+
+// A fetch or a clone that failed says nothing about the head: no row, no comment, one printed line, and the next cycle tries again.
+for (const [code, prime, git] of [['fetch-failed', true, 'fetch'], ['clone-failed', false, 'clone']]) {
+  test(`a ${code} run posts nothing, keeps no row, is said once and runs again next cycle`, async (t) => {
+    const w = fixWorld(t, { prime });
+    const head = w.branch('fix-44');
+    w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+    let broken = true;
+    const fx = w.fx();
+    fx.exec = (f, a, o) => (broken && f === 'git' && a.includes(git) ? { code: 128, signal: null, stdout: '', stderr: 'fatal: unable to access the remote', error: null } : w.exec(f, a, o));
+    assert.strictEqual(await w.cycle(fx), 'idle');
+    assert.strictEqual(await w.cycle(fx), 'idle');
+    assert.strictEqual(w.baseRuns.length, 0);
+    assert.strictEqual(w.comments.length, 0);
+    assert.deepStrictEqual(w.rows(), []);
+    assert.strictEqual(w.said.length, 1, w.said.join('\n'));
+    assert.ok(w.said[0].startsWith(SLUG + ': pull request #45 at ' + head.slice(0, 7) + ' could not be fetched ('), w.said[0]);
+    assert.ok(w.said[0].endsWith('; its tests are tried again next cycle'), w.said[0]);
+    broken = false;
+    assert.strictEqual(await w.cycle(fx), 'ran');
+    assert.strictEqual(w.baseRuns.length, 1);
+    assert.deepStrictEqual(w.prComments(45).map((c) => c.body.split('\n')[0]), [lead(head) + 'the 11 tests pass']);
+    assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome, r.commented]), [[head, 'passed', true]]);
+  });
+}
+
+test('with no open issue a row left running by a crash is dropped, never commented; a finished row is kept', async (t) => {
+  for (const leave of ['cleared', 'no issue']) {
+    const w = fixWorld(t);
+    baseState.recordFixRun(w.dir, SLUG, ROW({ head: 'c'.repeat(40), outcome: 'running', k: null }));
+    baseState.recordFixRun(w.dir, SLUG, ROW({ head: 'd'.repeat(40), commented: true }));
+    if (leave === 'cleared') baseState.clearFailing(w.dir, SLUG);
+    else baseState.recordFailing(w.dir, SLUG, { failure: 'tests', tests: ISSUE_TESTS, base: w.trunk, issue: null, installTail: [] });
+    assert.strictEqual(await w.cycle(), 'idle', leave);
+    assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome]), [['d'.repeat(40), 'passed']], leave);
+    assert.strictEqual(w.comments.length, 0, leave);
+  }
 });
 
 test('no runnable test file at the head posts the could-not-run form naming each file not run', async (t) => {

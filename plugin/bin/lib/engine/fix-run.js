@@ -129,6 +129,8 @@ function commentOf(row, { repoName, scrub } = {}) {
 
 const NONE_RUNNABLE = 'none of the issue\'s test files can be run here';
 const NO_DETAIL = 'the test command could not be run';
+// a copy that could not be fetched or cloned says nothing about the head: no verdict, tried again next cycle
+const NO_VERDICT = new Set(['fetch-failed', 'clone-failed']);
 const githubFault = (err) => err instanceof GithubError || (err && err.name === 'NoCredentialError');
 const messageOf = (err) => collapse(err && err.message ? err.message : String(err), 200);
 
@@ -166,7 +168,8 @@ function copyState(at) {
 }
 
 // One pull request's head run in the repository's base copy and recorded -> 'not-started' (bases.json refused the running row:
-// nothing ran) | 'interrupted' | 'unrecorded' (it refused the outcome) | the finished row.
+// nothing ran) | 'interrupted' | 'no-verdict' (the head could not be fetched: its row dropped, nothing posted) | 'unrecorded'
+// (it refused the outcome) | the finished row.
 async function runHead(ctx, { repo, failing, pr, card, say }) {
   const at = { exec: ctx.exec, github: ctx.github, workDir: path.join(baseState.baseDirOf(ctx.dir, repo), 'work') };
   const earlier = copyState(at);
@@ -184,7 +187,7 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
     });
   } catch (err) {
     if (!(err instanceof workspace.WorkspaceError) && !githubFault(err)) throw err;
-    r = { outcome: 'unrunnable', failure: null, tests: [], detail: collapse(faultText(err), DETAIL_MAX), endedAt: ctx.now() };
+    r = { outcome: 'unrunnable', failure: null, tests: [], detail: collapse(faultText(err), DETAIL_MAX), code: err instanceof workspace.WorkspaceError ? err.code : null, endedAt: ctx.now() };
   } finally {
     if (earlier) {
       try {
@@ -196,6 +199,12 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
     }
   }
   if (r.outcome === 'interrupted') return 'interrupted';
+  if (r.outcome === 'unrunnable' && NO_VERDICT.has(r.code)) {
+    baseState.dropFixRun(ctx.dir, repo, { issue: failing.issue, pr: pr.number, head: pr.headSha }, { say });
+    // the detail goes raw: ctx.sayOnce is the loop's printer, which scrubs it for the terminal
+    ctx.sayOnce(`${ctx.dir}:${repo}:fix-run-no-verdict:${pr.number}:${pr.headSha}:${r.code}`, `${repo}: pull request #${pr.number} at ${sha7(pr.headSha)} could not be fetched (${r.detail || NO_DETAIL}); its tests are tried again next cycle`);
+    return 'no-verdict';
+  }
   const tail = r.installTail || [];
   const installLine = tail.length ? tail[tail.length - 1] : (r.detail || 'the install failed');
   const row = { ...running, notRun: chosen ? chosen.notRun : [], at: isoOf(r.endedAt), failing: r.tests || [], k: countAgain(failing.tests, r.tests || []) };
@@ -209,10 +218,13 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
 }
 
 // What a repository has pending: its failing state, whether that state holds an open issue, and the finished fix runs not yet commented.
+// With no open issue a row a crash left running is dropped here: a run that never finished is not a run, and is never commented.
 function pendingOf(dir, repo, say) {
   const failing = baseState.failingOf(dir, repo, { say });
   const open = failing !== null && Number.isInteger(failing.issue);
-  const unposted = baseState.fixRunsOf(dir, repo, null, { say }).filter((row) => row.outcome !== 'running' && row.commented !== true);
+  const rows = baseState.fixRunsOf(dir, repo, null, { say });
+  if (!open) for (const row of rows) if (row.outcome === 'running') baseState.dropFixRun(dir, repo, row, { say });
+  const unposted = rows.filter((row) => row.outcome !== 'running' && row.commented !== true);
   return { failing, open, unposted };
 }
 
@@ -264,6 +276,7 @@ async function cycle(ctx, { repo, say = () => {} }) {
     if (row === 'interrupted') return 'interrupted';
     // a bases.json that refuses a row refuses the next one too
     if (row === 'not-started') return ran ? 'ran' : 'idle';
+    if (row === 'no-verdict') continue;
     ran = true;
     if (row === 'unrecorded') return 'ran';
     postAndMark(ctx, repo, row, { readBack: false, say, once });

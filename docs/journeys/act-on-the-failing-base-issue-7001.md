@@ -4,6 +4,7 @@ files:
   - plugin/bin/lib/engine/base-state.js
   - plugin/bin/lib/engine/base-failed-marker.js
   - plugin/bin/lib/engine/loop.js
+  - plugin/bin/lib/engine/fix-run.js
   - plugin/bin/lib/engine/claim.js
   - docs/engine-files.md
 ---
@@ -50,6 +51,7 @@ files:
   - A fix that merged and closed the issue while the same tests still fail reopens it, comments the new output and takes `ready` off, so it is yours again. A hand-closed issue gets one comment and stays closed.
   - A closed issue is reopened only for the set of tests it was filed for: when the base now fails another set, the engine files a new issue instead. An issue deleted (or moved away) while the base still fails is filed again, after one printed line (`the failing-base issue #N cannot be read (HTTP 410); the engine no longer follows it`).
   - While a session holds a claim on the issue, the engine only comments; it does not close, reopen or relabel it.
+  - On a pull request from a branch of the repository that closes the issue, the engine runs the issue's tests at its head and comments `On the engine's machine at {sha7}: …` once per head commit; a fork's pull request is left alone.
 - **Red flags:**
   - A second issue for the same repository and set of tests (after a crash, too).
   - The same comment posted twice.

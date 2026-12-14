@@ -245,17 +245,18 @@ const tailLine = (scrub) => (l) => files.collapse(redactOrWithhold(scrub(l)).tex
 // run-item.js's testPhase and loop.js's retryBases, set each field they need: scrub absent leaves the failing lines unscrubbed.
 // Two optional parameters run a pull request's head in this working copy (#7002): baseRef (default: the default branch) is fetched, and
 // command is a string or (workDir) => string|null called once the copy is at `commit` (null or a throw: unrunnable, nothing runs).
-// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`)
+// -> { outcome: 'passed'|'failed'|'interrupted'|'unrunnable', failure: 'tests'|'install'|null, tests, installTail (an install failure's last 20 lines, scrubbed, redacted, then cut; else []), detail, endedAt } (an interrupted one adds `reason`;
+// an unrunnable one adds `code`: the WorkspaceError code of a copy that could not be put at the commit, such as fetch-failed or lost, else null)
 async function runBaseAt(ctx, { repo, commit, card, baseRef, command }) {
   const baseDir = baseDirOf(ctx.dir, repo);
   const scrub = typeof ctx.scrub === 'function' ? ctx.scrub : (text) => text;
   // the detail stays unscrubbed: the item's wait scrubs its event and its line itself, and a printed line goes through the caller's printer
-  const unrunnable = (detail) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(String(detail), 300), endedAt: ctx.now() });
+  const unrunnable = (detail, code = null) => ({ outcome: 'unrunnable', failure: null, tests: [], detail: files.collapse(String(detail), 300), code, endedAt: ctx.now() });
   let copy;
   try {
     copy = workspace.baseCopyAt({ exec: ctx.exec, github: ctx.github, slug: repo, baseDir, baseRef: baseRef || ctx.github.defaultBranch(repo), commit });
   } catch (err) {
-    return unrunnable(files.faultText(err));
+    return unrunnable(files.faultText(err), err instanceof workspace.WorkspaceError ? err.code : null);
   }
   let toRun = baseTest.baselineCommand(card);
   if (typeof command === 'string') toRun = command;

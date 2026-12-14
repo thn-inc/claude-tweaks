@@ -1247,6 +1247,26 @@ test('runBaseAt with a command function returning undefined, an empty or a non-s
   assert.deepStrictEqual(w.runs, []);
 });
 
+test('runBaseAt keeps the WorkspaceError code of a copy that could not be had, and null for any other cause (#7002)', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  assert.strictEqual((await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card })).outcome, 'passed', 'the copy is cloned');
+  const lost = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: 'f'.repeat(40), card: w.card });
+  assert.deepStrictEqual([lost.outcome, lost.code], ['unrunnable', 'lost']);
+  const exec = w.ctx.exec;
+  w.ctx.exec = (f, a, o) => (f === 'git' && a.includes('fetch') ? { code: 128, signal: null, stdout: '', stderr: 'fatal: unable to access', error: null } : exec(f, a, o));
+  const fetch = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  assert.deepStrictEqual([fetch.outcome, fetch.code], ['unrunnable', 'fetch-failed']);
+  w.ctx.exec = exec;
+  const thrown = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: () => { throw new Error('no package.json here'); } });
+  assert.deepStrictEqual([thrown.outcome, thrown.code], ['unrunnable', null]);
+  const defaultRef = w.ctx.github.defaultBranch;
+  w.ctx.github.defaultBranch = () => { throw new Error('no default branch'); };
+  const other = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card });
+  w.ctx.github.defaultBranch = defaultRef;
+  assert.deepStrictEqual([other.outcome, other.code], ['unrunnable', null]);
+});
+
 test('runBaseAt runs a string command as given', async (t) => {
   const w = world(t);
   const c1 = w.commit('pass');
