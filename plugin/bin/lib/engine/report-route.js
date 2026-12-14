@@ -270,6 +270,7 @@ function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGive
     laneMerged,
     laneOlder: laneIn === null ? null : laneIn.filter((x) => x.olderRelease === true).length,
     laneGivenBack: laneGiven,
+    laneGivenMerged: laneIn === null ? null : laneIn.filter((x) => x.givenBack === true).length,
     medianPoints: basics.medianPoints,
     spendPerMerged, baseline: base, bar,
     barVerdict: bar === null || spendPerMerged === null ? null : verdict(spendPerMerged <= bar),
@@ -364,14 +365,15 @@ function scoringFigures(stamps) {
 
 // medium: routeFigures' medium column; scoring: scoringFigures' result; mediumBase: report.js's tagged baseline. The all-in per item is what the
 // engine spent building medium items, scoring them, and the medium items it gave back would have cost at the baseline median, over the medium
-// items either lane merged; the guard is half the baseline median. Any piece unread makes the figures that need it null.
+// items the engine took that either lane merged (its own merges plus the session lane's merges of items it gave back); the guard is half the baseline median. Any piece unread makes the figures that need it null.
 function allInFigures({ medium, scoring, mediumBase, window }) {
   const base = mediumBase && typeof mediumBase.median === 'number' ? mediumBase.median : null;
   const scored = scoring && typeof scoring.total === 'number' ? scoring.total : null;
-  const laneRead = medium.laneMerged !== null && medium.laneMerged !== undefined && medium.laneGivenBack !== null && medium.laneGivenBack !== undefined;
+  const has = (x) => x !== null && x !== undefined;
+  const laneRead = has(medium.laneGivenMerged) && has(medium.laneGivenBack);
   const givenBackCount = laneRead ? medium.laneGivenBack : null;
   const givenBackCost = givenBackCount === null || base === null ? null : givenBackCount * base;
-  const mergedByEither = laneRead ? medium.engineMerged + medium.laneMerged : null;
+  const mergedByEither = laneRead ? medium.engineMerged + medium.laneGivenMerged : null;
   const total = scored === null || givenBackCost === null ? null : medium.spend + scored + givenBackCost;
   const perItem = total === null ? null : ratio(total, mergedByEither);
   const guard = base === null ? null : base / 2;

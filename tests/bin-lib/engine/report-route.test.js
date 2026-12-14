@@ -458,7 +458,7 @@ test('scoring: an entry of only null runs has null points; unreadable stamps are
   assert.deepStrictEqual(rr.scoringFigures({ ok: false, error: 'scored.json is missing' }), { notRead: 'scored.json is missing' });
 });
 
-const mediumCol = (o = {}) => ({ spend: 14.2, laneGivenBack: 3, engineMerged: 20, laneMerged: 3, ...o });
+const mediumCol = (o = {}) => ({ spend: 14.2, laneGivenBack: 3, engineMerged: 20, laneMerged: 3, laneGivenMerged: 3, ...o });
 const allIn = (o = {}) => rr.allInFigures({ medium: mediumCol(), scoring: { total: 24.1 }, mediumBase: { median: 5.2, count: 9, date: '2027-01-01' }, window: { open: true }, ...o });
 
 test('all in: 14.2 + 24.1 + 3 x 5.2 over 23 is 2.34, met against 2.60', () => {
@@ -486,9 +486,15 @@ test('no medium baseline, or a refused one: no all-in verdict', () => {
   assert.strictEqual(allIn({ mediumBase: null }).givenBackCost, null);
 });
 
+test('all in: a session-lane merge the engine never took is not counted, a given-back one is', () => {
+  const a = allIn({ medium: mediumCol({ engineMerged: 20, laneMerged: 5, laneGivenBack: 3, laneGivenMerged: 3 }) });
+  assert.strictEqual(a.mergedByEither, 23);
+  assert.strictEqual(allIn({ medium: mediumCol({ laneMerged: 5, laneGivenMerged: 2 }) }).mergedByEither, 22);
+});
+
 test('all in: nothing merged or the lane unread gives no per item and no verdict', () => {
-  assert.strictEqual(allIn({ medium: mediumCol({ engineMerged: 0, laneMerged: 0 }) }).perItem, null);
-  const a = allIn({ medium: mediumCol({ laneMerged: null, laneGivenBack: null }) });
+  assert.strictEqual(allIn({ medium: mediumCol({ engineMerged: 0, laneMerged: 0, laneGivenMerged: 0 }) }).perItem, null);
+  const a = allIn({ medium: mediumCol({ laneGivenMerged: null, laneGivenBack: null }) });
   assert.strictEqual(a.total, null);
   assert.strictEqual(a.verdict, null);
 });
