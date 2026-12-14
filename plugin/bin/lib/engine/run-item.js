@@ -7,8 +7,12 @@
 //   last schedule·workspace                   -> Build, visit 1, try 1; on the medium route the plan station's visit first
 //   last plan·write, no planState, try = ends.length -> another try of the planner (or the hold the ends add up to); a pass
 //                                                writes plan.json, scrubbed, before the move that sets planState written
-//   last plan·write, planState set            -> the plan check (a later part's): a written plan.json is read first, and
-//                                                today the step is not one this engine knows
+//   last plan·write, planState set            -> the plan check (planCheckPhase): a written plan.json is read first (one missing
+//                                                or invalid is a damaged checkpoint); it passes (plan·check), begins a split
+//                                                (plan·split), sends the planner back (plan·write, with what was missed) or
+//                                                gives the item back at Plan (give-back.js). No question, no worker
+//   last plan·split, try > ends.length        -> the plan check again, on the changed plan
+//   last plan·check                           -> One task a visit (a later part's): today the step is not one this engine knows
 //   last build·implement, try = ends.length   -> another try (or the hold the ends add up to); try 0 is a visit's start
 //   last build·implement, a card whose Needs line gives back (wider) -> the give-back act (give-back.js), before the try is judged
 //   last build·implement, try > ends.length   -> the last try passed: the checks after Build, then commit and push. A pass is
@@ -95,9 +99,12 @@ const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
 const planMod = require('./plan');
+const planCheck = require('./plan-check');
+const { pathReason } = require('./door');
+const { loadRelease } = require('./release');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
-const { CLAIM, WORKSPACE, PLAN_WRITE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
+const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
@@ -308,11 +315,13 @@ async function planPhase(s, cp) {
   ensureCopy(s, cp); // the key files are read from the working copy
   const conventions = (admitted.conventions || []).map((c) => ({ read: c.read, text: c.text }));
   // a change answer at a Plan hold left its note in material.json (planAgain); none before that
+  // and a replan left what the last plan missed there (planCheckPhase), dropped once a plan passes (judgePlan)
   const material = checkpoint.readMaterial(s.itemDir);
   const note = material === null ? undefined : material.note;
+  const missing = material === null ? undefined : material.missing;
   let visit;
   try {
-    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note });
+    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note, missing });
   } catch (err) {
     // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
@@ -354,6 +363,54 @@ function writtenPlan(s) {
   const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length });
   if (plan === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
   return plan;
+}
+
+// The plan check (#7022): one verdict on the written plan (plan-check.js checkPlan), or on a plan visit that ended at its
+// ceiling or was too large to send, and its move. No worker and no question: the check passes the plan to the medium route's
+// Build (plan · check), begins a split of the first task that does not fit a build visit, sends the planner back with what the
+// plan missed (another try of plan · write, its ends counted on from before any split), or gives the item back at Plan
+// through the give-back act. Each verdict writes one finished plan.check event, before the act's own move when it gives back.
+function planCheckPhase(s, cp) {
+  const began = s.now();
+  const F = (outcome) => ({ kind: 'finished', ...PLAN_CHECK, try: 1, outcome, ms: Math.max(0, s.now() - began) });
+  const admitted = admittedForPlan(s);
+  const plan = cp.planState === 'written' ? writtenPlan(s) : null;
+  ensureCopy(s, cp); // the task's files are read from the working copy
+  const card = admitted.projectCard;
+  const release = s.deps.release || loadRelease({ process: s.proc });
+  const sizeOfTask = planCheck.sizeOfTaskFor({ proc: s.proc, issue: admitted.issue.body, card, workDir: s.workDir });
+  const doneWhen = planMod.doneWhenLines(admitted.issue.body);
+  const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release });
+  const givenBack = (need, words) => {
+    mv(s, {}, F('given-back'));
+    return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'plan', need, words, spent: giveBack.spentOf(s), built: null, route: cp.route });
+  };
+  switch (verdict.kind) {
+    case 'passed':
+      mv(s, { last: { ...PLAN_CHECK, try: 1 }, planEnds: undefined }, F('passed'));
+      return null; // the next phase is `task` (One task a visit)
+    case 'split':
+      if ((cp.splits || 0) >= s.proc.limits.medium.splits) return givenBack('large', planCheck.largeWords('no-split-left', s.proc, 'plan'));
+      planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
+      return null;
+    case 'give-back-large': return givenBack('large', planCheck.largeWords(verdict.cause, s.proc, 'plan'));
+    case 'give-back-path': return givenBack('protected', `${verdict.file}: ${verdict.words}`);
+    case 'give-back-need': return givenBack(verdict.word, `${verdict.words} (task ${verdict.task})`);
+    case 'replan': {
+      const missing = [
+        ...verdict.missing.doneWhen.map((n) => `The last plan left done-when line ${n} to no task.`),
+        ...verdict.missing.noFiles.map((n) => `Task ${n} names no files.`),
+      ].join('\n');
+      checkpoint.writeMaterial(s.itemDir, { ...checkpoint.readMaterial(s.itemDir), missing });
+      const prior = keyOf(cp.last) === keyOf(PLAN_WRITE) ? cp.ends : (cp.planEnds || []);
+      mv(s, {
+        ends: [...prior, { outcome: 'ended', reason: 'replan', card: 'invalid' }], last: { ...PLAN_WRITE, try: prior.length + 1 },
+        planState: undefined, planInput: undefined, planSize: undefined, planEnds: undefined,
+      }, F('replan'));
+      return null; // planPhase runs the next try, or the no-valid-card hold
+    }
+    default: throw new Error(`the plan check gave a verdict this engine does not know: ${verdict.kind}`);
+  }
 }
 
 // ---- Build ----
@@ -557,6 +614,9 @@ function judgePlan(s, cp, r, ends) {
   if (end.ceiling) return { final: true, patch: { planState: 'ceiling' } };
   if (end.passed) {
     planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
+    // what the last plan missed was this visit's material, not the next one's
+    const material = checkpoint.readMaterial(s.itemDir);
+    if (material !== null && 'missing' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['missing']));
     return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
   }
   const { entry } = end;
@@ -1188,14 +1248,13 @@ async function drive(s) {
     if (mergePhase) out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
     else if (phase === 'workspace') out = await workspacePhase(s, cp);
     else if (phase === 'plan') out = await planPhase(s, cp);
+    else if (phase === 'plan-check') out = planCheckPhase(s, cp);
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
     else {
-      // the plan check is a later part's: a written plan is read first, so a missing or invalid plan.json is a damaged checkpoint
-      if (phase === 'plan-check' && cp.planState === 'written') writtenPlan(s);
       out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
     }
     if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended (accepted: the stand-in's or the maintainer's accept); a wait or a fault leaves the setup wait open

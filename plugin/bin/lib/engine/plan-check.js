@@ -10,14 +10,17 @@
 //      { kind: 'give-back-need', task, word, words }             a need no engine worker may meet
 //      { kind: 'replan', missing: { doneWhen, noFiles } }        done-when lines no task holds, tasks that name no file
 //    A plan state, a large cause or a need word outside it is refused with a thrown Error, never given a verdict.
+//  - startSplit(s, cp, n, { event }) and splitTask(s, cp, n): the moves that begin a split of task n (run-item.js's plan check,
+//    and One task a visit's split at Build).
 //  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
 //    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
-const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, validatePlan } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, validatePlan, STEPS } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
 const { keyFileTexts } = require('./plan');
 const { conventionsFor } = require('./paths');
 const { REASON_WORDS } = require('./door');
+const { mv, put } = require('./item-state');
 
 const PLAN_STATES = Object.freeze(['written', 'ceiling', 'too-large']);
 const LARGE_FOR_STATE = Object.freeze({ ceiling: 'plan-ceiling', 'too-large': 'plan-too-large' });
@@ -116,4 +119,26 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
   return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
 }
 
-module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES };
+const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
+const atPlanWrite = (cp) => cp.last.station === STEPS.PLAN_WRITE.station && cp.last.step === STEPS.PLAN_WRITE.step;
+
+// The split of task `n` begins (plan · split, try 0): one move, with `event` when the caller has one (the plan check's
+// finished event), else the checkpoint alone. The plan visit's ends are kept on `planEnds` while the split runs (from `ends`
+// when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them.
+function startSplit(s, cp, n, { event } = {}) {
+  const patch = {
+    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
+    restarts: without(cp.restarts, [`${STEPS.PLAN_SPLIT.station}.${STEPS.PLAN_SPLIT.step}`, 'silences']),
+  };
+  return event ? mv(s, patch, event) : put(s, patch);
+}
+
+// A split asked for task `n` (One task a visit, at Build): none left is a give-back-large verdict, with no move and no
+// launch, which the caller words with largeWords('no-split-left', proc, 'build'); else the split begins. -> verdict | null
+function splitTask(s, cp, n) {
+  if ((cp.splits || 0) >= s.proc.limits.medium.splits) return { kind: 'give-back-large', cause: 'no-split-left' };
+  startSplit(s, cp, n);
+  return null;
+}
+
+module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES, startSplit, splitTask };
