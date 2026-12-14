@@ -1,8 +1,7 @@
 {
+  "released": true,
   "runId": "2026-12-14T063155-spec-7002",
-  "sessionId": "0e185b70-0233-4763-ac13-f0f59af0213b",
-  "claimedAt": "2026-12-14T06:34:12.620Z",
-  "ttlHours": 72,
-  "host": "Thomass-MacBook-Pro-3376.local",
-  "release": "6.197.0"
+  "reason": "built; PR #7145 open and ready, merge left to the orchestrating session (merge-check needs-human: merge-sensitive engine paths)",
+  "releasedAt": "2026-12-14T11:25:15.340Z",
+  "link": "https://github.com/thn-inc/claude-tweaks/pull/7145"
 }
