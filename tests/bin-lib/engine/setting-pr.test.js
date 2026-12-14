@@ -203,7 +203,7 @@ function fakeWorld({ prs = [], filesAt = {}, parents = {}, pullsState = {}, prFi
       const p = repoPath(args);
       const n = Number((/\/(?:pulls|issues)\/(\d+)/.exec(p) || [])[1]);
       if (call === 'list open pull requests') return jsonLines(w.prs.map((x) => ({ number: x.number, title: 't', head: { sha: x.head, repo: { full_name: x.fork || SLUG } }, base: { sha: x.base } })));
-      if (call === 'list the files of a pull request') return jsonLines((w.prFiles[n] || [POLICY]).map((filename) => ({ filename, patch: '', sha: 'b' })));
+      if (call === 'list the files of a pull request') return jsonLines((w.prFiles[n] || [POLICY]).map((f) => (typeof f === 'string' ? { filename: f, patch: '', sha: 'b' } : { sha: 'b', ...f })));
       if (call === 'read a file at a commit') {
         const ref = decodeURIComponent(/\?ref=(.*)$/.exec(p)[1]);
         if (w.filesAt[ref] === undefined || w.filesAt[ref] === null) return { stdout: '', failure: null, status: 404, error: 'Not Found' };
@@ -377,8 +377,13 @@ test('(7b) main gained the line through another pull request first: merge commit
   assert.ok(w.paths.some((p) => p.endsWith('?ref=p1')) && !w.paths.slice(-5).some((p) => p.endsWith('?ref=b1')));
 });
 
-test('(7c) a quiet pull request whose base moves so the line now changes is commented on the next pass', (t) => {
-  const w = acWorld({ filesAt: { b1: WIDE_ON, h1: WIDE_ON } });
+// GitHub's patch of the settings file, against the merge base
+const ADDS_LINE = '@@ -1 +1,2 @@\n engine-takes-small: on\n+engine-takes-wider: on';
+const OTHER_LINE = '@@ -1,2 +1,3 @@\n engine-takes-small: on\n engine-takes-wider: on\n+other: 1';
+
+test('(7c) a quiet pull request that adds the line, whose base moves so the line now changes, is commented on the next pass', (t) => {
+  // another pull request added the same line first: base and head both on, quiet; then main took it out again
+  const w = acWorld({ filesAt: { b1: WIDE_ON, h1: WIDE_ON }, prFiles: { 7200: [{ filename: POLICY, patch: ADDS_LINE }] } });
   const dir = passDir(t);
   const memo = new Map();
   run(w, dir, { memo });
@@ -386,6 +391,26 @@ test('(7c) a quiet pull request whose base moves so the line now changes is comm
   w.prs[0].base = 'b2'; w.filesAt.b2 = SMALL_ON;
   run(w, dir, { memo });
   assert.strictEqual(w.posts.length, 1);
+  assert.ok(w.posts[0].body.startsWith('This pull request switches the wider route on in '));
+});
+
+test('(7d) a stale pull request whose own patch does not name the line: base gains it through another merge, no comment', (t) => {
+  // head is off (branched before the line); base.sha moved past the merge that added it; the patch touches another key
+  const w = acWorld({ filesAt: { b1: WIDE_ON, h1: SMALL_ON + 'other: 1\n' }, prFiles: { 7200: [{ filename: POLICY, patch: '@@ -1 +1,2 @@\n engine-takes-small: on\n+other: 1' }] } });
+  const dir = passDir(t);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  assert.ok(!w.calls.includes('read a file at a commit'), 'decided from the patch, before the base and head reads');
+  // a patch naming the line only in context (not a + or - line) is quiet too
+  const ctx = acWorld({ filesAt: { b1: SMALL_ON, h1: WIDE_ON + 'other: 1\n' }, prFiles: { 7200: [{ filename: POLICY, patch: OTHER_LINE }] } });
+  run(ctx, passDir(t));
+  assert.strictEqual(ctx.posts.length, 0);
+  // no patch from GitHub (binary or too large): the base and head decide, as before
+  const none = acWorld({ filesAt: { b1: WIDE_ON, h1: SMALL_ON + 'other: 1\n' }, prFiles: { 7200: [{ filename: POLICY, patch: '' }] } });
+  run(none, passDir(t));
+  assert.strictEqual(none.posts.length, 1);
+  assert.ok(none.posts[0].body.startsWith('This pull request switches the wider route off in '));
 });
 
 test('(8) the reply: the other repository on gives the second form; absent there, the first form names it', (t) => {
@@ -620,4 +645,86 @@ test('readState: missing, unparseable or another version gives no rows', (t) => 
   assert.deepStrictEqual(sp.readState(dir).prs, []);
   sp.writeState(dir, { v: 1, prs: [{ repo: SLUG, pr: 1, direction: 'on', commentedAt: 'x', replied: false }] });
   assert.strictEqual(sp.readState(dir).prs.length, 1);
+});
+
+test('(fix 2) a kill after the comment is posted and before it is marked: merged before the next pass, one reply and no second comment', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  const api = w.github.api;
+  w.github.api = (args, call) => {
+    const r = api(args, call);
+    if (call === 'comment on an issue') throw new Error('killed after the post');
+    return r;
+  };
+  assert.throws(() => run(w, dir), /killed after the post/);
+  w.github.api = api;
+  assert.strictEqual(w.posts.length, 1);
+  assert.deepStrictEqual(sp.readState(dir).prs, [{ repo: SLUG, pr: 7200, direction: 'on', commentedAt: null, replied: false }]);
+  w.prs = [];
+  w.pullsState[7200] = { state: 'closed', merged: true, mergeCommit: 'm1', mergedAt: '2027-01-12T08:00:00Z', baseSha: 'b1' };
+  w.parents.m1 = 'p1';
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(w, dir, { memo: new Map() });
+  assert.strictEqual(w.posts.length, 2);
+  assert.ok(w.posts[1].body.endsWith(AFTER));
+  assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+});
+
+test('(fix 2) a pending row with no marker: still open, commented once in the same pass; merged or closed, dropped', (t) => {
+  const pending = { repo: SLUG, pr: 7200, direction: 'on', commentedAt: null, replied: false };
+  const w = acWorld();
+  const dir = passDir(t);
+  sp.writeState(dir, { v: 1, prs: [{ ...pending }] });
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.strictEqual(sp.readState(dir).prs[0].commentedAt, new Date(NOW_MS).toISOString());
+  const m = acWorld({ prs: [] });
+  m.pullsState[7200] = { state: 'closed', merged: true, mergeCommit: 'm1', mergedAt: '2027-01-12T08:00:00Z' };
+  const d2 = passDir(t);
+  sp.writeState(d2, { v: 1, prs: [{ ...pending }] });
+  run(m, d2);
+  assert.strictEqual(m.posts.length, 0);
+  assert.deepStrictEqual(sp.readState(d2).prs, []);
+});
+
+test('(fix 3) a read that keeps failing is said once while its text stays the same, again once it changes or clears', (t) => {
+  const w = acWorld();
+  w.down['list open pull requests'] = true;
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 1);
+  assert.match(w.said[0], /^thn-inc\/claude-tweaks: the settings pull requests could not be read \(.+\); tried again next cycle$/);
+  delete w.down['list open pull requests'];
+  w.down['read the claims branch'] = true; // another failure, another text
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 2);
+  assert.notStrictEqual(w.said[1], w.said[0]);
+  delete w.down['read the claims branch'];
+  run(w, dir, { memo }); // a pass that reads clears it
+  w.prs = [];
+  w.down['list open pull requests'] = true;
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 3);
+  assert.strictEqual(w.said[2], w.said[0]);
+});
+
+test('(fix 4) a replied row is kept 30 days from its reply, then pruned when the state is written', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(w, dir);
+  const row = sp.readState(dir).prs[0];
+  assert.strictEqual(row.replied, true);
+  assert.strictEqual(row.repliedAt, new Date(NOW_MS).toISOString());
+  // a later write (another pull request's comment) at exactly 30 days keeps it; past 30 days drops it
+  const later = (ms, number, head) => {
+    w.prs.push({ number, head, base: 'b1' }); // the earlier one stays open
+    w.filesAt[head] = WIDE_ON;
+    run(w, dir, { nowMs: ms, memo: new Map() });
+    return sp.readState(dir).prs.map((r) => r.pr);
+  };
+  assert.deepStrictEqual(later(NOW_MS + 30 * 24 * H, 7300, 'h30'), [7200, 7300]);
+  assert.deepStrictEqual(later(NOW_MS + 30 * 24 * H + 1, 7301, 'h31'), [7300, 7301]);
 });

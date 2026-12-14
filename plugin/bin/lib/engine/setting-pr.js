@@ -183,10 +183,14 @@ const RELEASE_FORM = /^\d+\.\d+\.\d+$/;
 
 const emptyState = () => ({ v: 1, prs: [] });
 const validRow = (r) => Boolean(r) && typeof r === 'object' && typeof r.repo === 'string' && Number.isInteger(r.pr)
-  && (r.direction === 'on' || r.direction === 'off') && typeof r.replied === 'boolean';
+  && (r.direction === 'on' || r.direction === 'off') && typeof r.replied === 'boolean'
+  && (r.commentedAt === null || typeof r.commentedAt === 'string');
+const KEEP_REPLIED_MS = 30 * DAY_MS;
 
-// setting-prs.json -> { v: 1, prs: [{ repo, pr, direction, commentedAt, replied }] }. A file that is missing, cannot be read, does
-// not parse or is not v 1 gives no rows (the markers on GitHub keep a comment from being posted twice); a row of another shape is left out.
+// setting-prs.json -> { v: 1, prs: [{ repo, pr, direction, commentedAt, replied, repliedAt? }] }. commentedAt null is a pending
+// row: written just before the comment is posted, so a kill between the post and the next write still leaves the pull request
+// known. A file that is missing, cannot be read, does not parse or is not v 1 gives no rows (the markers on GitHub keep a comment
+// from being posted twice); a row of another shape is left out.
 function readState(dir) {
   let text;
   try { text = files.readText(path.join(dir, STATE_FILE)); } catch { return emptyState(); }
@@ -197,7 +201,11 @@ function readState(dir) {
   return { v: 1, prs: j.prs.filter(validRow) };
 }
 
-function writeState(dir, state) {
+// With nowMs, a replied row whose repliedAt is more than 30 days before it is dropped first.
+function writeState(dir, state, nowMs) {
+  if (Number.isFinite(nowMs)) {
+    state.prs = state.prs.filter((r) => !(r.replied && typeof r.repliedAt === 'string' && nowMs - Date.parse(r.repliedAt) > KEEP_REPLIED_MS));
+  }
   files.writeJsonAtomic(path.join(dir, STATE_FILE), { v: 1, prs: state.prs });
 }
 
@@ -288,29 +296,52 @@ function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir
 
 // One cycle over one repository's settings pull requests (#7030): the before-merge comment on an open pull request that adds or
 // removes the line, and the reply once it merged. `say(line)` prints (the caller scrubs for the terminal); `scrub` is the event
-// scrubber for posted text; `memo` (a Map the caller keeps across cycles) holds the pull requests read quiet at a head and base.
+// scrubber for posted text; `memo` (a Map the caller keeps across cycles) holds the pull requests read quiet at a head and base,
+// and the repository's last could-not-be-read line, said once until its text changes or a pass reads the pull requests again.
 // `deps.gather` stands in for door.gatherDoor, `deps.version` for files.engineVersion. A NoCredentialError is rethrown.
 function settingPrPass({ github, slug, dir, now, doorWho, say, scrub, memo, repos, deps = {} }) {
   try {
     passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
+    memo.delete(unreadKey(slug));
   } catch (err) {
     if (err && typeof err.postFailure === 'string') {
       say(`${err.postFailure}: the comment could not be posted (${files.oneLine(err.message)}); tried again next cycle`);
       return;
     }
     if (err instanceof GithubError || (err && err.passFailure === true)) {
-      say(`${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`);
+      const line = `${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`;
+      if (memo.get(unreadKey(slug)) === line) return;
+      memo.set(unreadKey(slug), line);
+      say(line);
       return;
     }
     throw err;
   }
 }
 
+// The memo key of a repository's last could-not-be-read line (no `#`: the pass's pruning of closed pull requests leaves it alone).
+const unreadKey = (slug) => `${slug} unread`;
+
+// Whether the pull request's own change to the settings file (GitHub's patch, against the merge base) adds or removes a line
+// naming the key. A patch GitHub did not give (a binary or very large diff) cannot tell: true, and the base and head decide.
+function patchNamesKey(rows) {
+  if (rows.some((f) => f.patch === '')) return true;
+  return rows.some((f) => f.patch.split('\n').some((l) => /^[+-]/.test(l) && l.includes(WIDER_KEY)));
+}
+
 function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather, version }) {
   const nowMs = files.msOf(now);
   const state = readState(dir);
+  const write = () => writeState(dir, state, nowMs);
   const open = pulls.openPulls(github, slug);
   const openNumbers = new Set(open.map((p) => p.number));
+  // a pending row (a kill between its write and the comment's): the engine's marker on the pull request makes it commented, so
+  // the reply follows at the merge; no marker drops it, and a pull request still open is read again below as if never met
+  for (const row of state.prs.filter((r) => r.repo === slug && r.commentedAt === null)) {
+    if (engineMarked(github, slug, row.pr, beforeMarker(slug, row.pr))) row.commentedAt = new Date(nowMs).toISOString();
+    else state.prs = state.prs.filter((r) => r !== row);
+    write();
+  }
   const known = (n) => state.prs.some((r) => r.repo === slug && r.pr === n);
   // a pull request no longer open leaves the memo (its quiet entry and its printed-line keys)
   for (const k of [...memo.keys()]) {
@@ -325,7 +356,10 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     const seen = memo.get(key);
     if (seen && seen.headSha === p.headSha && seen.baseSha === p.baseSha) continue;
     const quiet = () => memo.set(key, { headSha: p.headSha, baseSha: p.baseSha });
-    if (!pulls.pullFiles(github, slug, p.number).some((f) => f.path === door.POLICY_PATH)) { quiet(); continue; }
+    const policyRows = pulls.pullFiles(github, slug, p.number).filter((f) => f.path === door.POLICY_PATH);
+    // base.sha is the base tip at the last push, not the merge base: a pull request whose own change does not name the line
+    // is quiet, whatever the base and head say (a stale base that another merge moved past would read as a change)
+    if (policyRows.length === 0 || !patchNamesKey(policyRows)) { quiet(); continue; }
     const base = flatAt(github, slug, p.baseSha);
     const head = flatAt(github, slug, p.headSha); // a fork's head commit is readable on this repository
     if (head === null) {
@@ -338,14 +372,22 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     }
     if (lineOn(base) === lineOn(head)) { quiet(); continue; }
     const direction = lineOn(head) ? 'on' : 'off';
+    const row = { repo: slug, pr: p.number, direction, commentedAt: null, replied: false };
     if (!engineMarked(github, slug, p.number, beforeMarker(slug, p.number))) {
       const who = doorWho();
       const f = gatherComment({ github, slug, pr: p.number, direction, head, now, nowMs, who, dir, gather, version });
-      const posted = pulls.postComment(github, slug, p.number, publish(beforeText(f), scrub));
-      if (!posted.ok) throw postFailure(key, posted.detail);
-    }
-    state.prs.push({ repo: slug, pr: p.number, direction, commentedAt: new Date(nowMs).toISOString(), replied: false });
-    writeState(dir, state);
+      const text = publish(beforeText(f), scrub);
+      state.prs.push(row); // pending: written before the post, so a kill after it still leaves the pull request known
+      write();
+      const posted = pulls.postComment(github, slug, p.number, text);
+      if (!posted.ok) {
+        state.prs = state.prs.filter((r) => r !== row);
+        write();
+        throw postFailure(key, posted.detail);
+      }
+    } else state.prs.push(row);
+    row.commentedAt = new Date(nowMs).toISOString();
+    write();
   }
 
   for (const row of state.prs.filter((r) => r.repo === slug && !r.replied && !openNumbers.has(r.pr))) {
@@ -353,10 +395,10 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     if (pr.state === 'open') continue; // listed open again next cycle
     if (!pr.merged) {
       state.prs = state.prs.filter((r) => r !== row);
-      writeState(dir, state);
+      write();
       continue;
     }
-    const done = () => { row.replied = true; writeState(dir, state); };
+    const done = () => { row.replied = true; row.repliedAt = new Date(nowMs).toISOString(); write(); };
     const rowKey = `${slug}#${row.pr}`;
     if (pr.mergeCommit === null) {
       say(`${rowKey}: merged with no merge commit to read; no reply`);
