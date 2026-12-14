@@ -312,7 +312,7 @@ function world(t, opts = {}) {
         const head = new URLSearchParams(m[1]).get('head') || '';
         // every open pull request, with the shas the engine's setting-change pass reads (pulls.openPulls): no `head=` filter
         if (!head && new URLSearchParams(m[1]).get('state') === 'open') {
-          return lineList([...w.pulls.values()].filter((pr) => pr.state === 'open').map((pr) => ({ ...pullJson(pr), title: pr.title || '', base: { ref: 'trunk', sha: pr.baseSha || remoteSha('trunk') || 'a'.repeat(40) } })));
+          return lineList([...w.pulls.values()].filter((pr) => pr.state === 'open').map((pr) => ({ ...pullJson(pr), title: pr.title || '', base: { ref: pr.baseRef || 'trunk', sha: pr.baseSha || remoteSha('trunk') || 'a'.repeat(40), repo: { default_branch: 'trunk' } } })));
         }
         const branch = head.slice(head.indexOf(':') + 1);
         if (w.realReads && new URLSearchParams(m[1]).get('state') === 'closed') {

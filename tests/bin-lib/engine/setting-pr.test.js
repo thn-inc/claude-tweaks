@@ -100,9 +100,10 @@ test('(h) flatOrNull and lineOn', () => {
   assert.strictEqual(sp.flatOrNull('engine-takes-wider: on')['engine-takes-wider'], 'on');
   assert.strictEqual(sp.flatOrNull('not yaml at all'), null);
   assert.strictEqual(sp.flatOrNull('garbage line'), null);
-  assert.strictEqual(sp.lineOn(sp.flatOrNull('---\nengine-takes-wider: on')), true);
-  assert.strictEqual(sp.lineOn(sp.flatOrNull('list:\n- a\nengine-takes-wider: on')), true);
-  assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-wider: on\n...')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('---\nengine-takes-small: on\nengine-takes-wider: on')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('list:\n- a\nengine-takes-small: on\nengine-takes-wider: on')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-small: on\nengine-takes-wider: on\n...')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-wider: on')), false, 'as the door reads it: wider needs engine-takes-small: on beside it');
   const fine = sp.flatOrNull('# a comment\n\nengine-takes-small: on\n  indented: x\nengine-takes-wider: on # why\n');
   assert.strictEqual(sp.lineOn(fine), true);
   assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-wider: On')), false);
@@ -202,7 +203,7 @@ function fakeWorld({ prs = [], filesAt = {}, parents = {}, pullsState = {}, prFi
       if (w.down[call]) return { stdout: null, failure: null, status: 502, error: 'gh: Bad Gateway (HTTP 502)' };
       const p = repoPath(args);
       const n = Number((/\/(?:pulls|issues)\/(\d+)/.exec(p) || [])[1]);
-      if (call === 'list open pull requests') return jsonLines(w.prs.map((x) => ({ number: x.number, title: 't', head: { sha: x.head, repo: { full_name: x.fork || SLUG } }, base: { sha: x.base } })));
+      if (call === 'list open pull requests') return jsonLines(w.prs.map((x) => ({ number: x.number, title: 't', head: { sha: x.head, repo: { full_name: x.fork || SLUG } }, base: { sha: x.base, ref: x.baseRef || 'main', repo: { default_branch: 'main' } } })));
       if (call === 'list the files of a pull request') return jsonLines((w.prFiles[n] || [POLICY]).map((f) => (typeof f === 'string' ? { filename: f, patch: '', sha: 'b' } : { sha: 'b', ...f })));
       if (call === 'read a file at a commit') {
         const ref = decodeURIComponent(/\?ref=(.*)$/.exec(p)[1]);
@@ -264,10 +265,10 @@ function passDir(t) {
   return dir;
 }
 // One pass: the AC1 release and clock, the world's gather seam.
-const run = (w, dir, { memo = new Map(), repos = [SLUG, OTHER], nowMs = NOW_MS } = {}) => sp.settingPrPass({
+const run = (w, dir, { memo = new Map(), repos = [SLUG, OTHER], nowMs = NOW_MS, version = '6.201.0' } = {}) => sp.settingPrPass({
   github: w.github, slug: SLUG, dir, now: () => new Date(nowMs), memo, repos,
   doorWho: () => ({ host: 'h', machine: null, now: () => new Date(nowMs), process: PROC, release: REL }),
-  say: (l) => w.said.push(l), scrub: pathScrubber(dir), deps: { gather: w.gather, version: () => '6.201.0' },
+  say: (l) => w.said.push(l), scrub: pathScrubber(dir), deps: { gather: w.gather, version: () => version },
 });
 const acWorld = (o = {}) => fakeWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }], filesAt: { b1: SMALL_ON, h1: WIDE_ON }, items: acItems(), claims: acClaims(), ...o });
 
@@ -426,6 +427,12 @@ test('(8) the reply: the other repository on gives the second form; absent there
   run(absent, d2);
   assert.ok(absent.posts[1].body.includes("They run from the same merge in thn-inc/dispatch."));
   assert.strictEqual(sp.readState(d2).prs[0].replied, true);
+  // wider on but small off there: the door reads the route off, so it is still missing
+  const widerOnly = acWorld({ mains: { [OTHER]: 'engine-takes-wider: on\n' } });
+  const d3 = mergeAfterComment(t, widerOnly);
+  Object.assign(widerOnly.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(widerOnly, d3);
+  assert.ok(widerOnly.posts[1].body.includes("They run from the same merge in thn-inc/dispatch."));
 });
 
 test('(9) an off pull request merged gets the off reply', (t) => {
@@ -636,6 +643,13 @@ test('(review 6) a pull request no longer open leaves the memo; another reposito
   assert.deepStrictEqual([...memo.keys()], ['other/repo#7201']);
 });
 
+test('readState: a v1 file keeps only its rows of the right shape', (t) => {
+  const dir = passDir(t);
+  const good = { repo: SLUG, pr: 2, direction: 'on', commentedAt: null, replied: false };
+  fs.writeFileSync(path.join(dir, sp.STATE_FILE), JSON.stringify({ v: 1, prs: [{ repo: SLUG, pr: '1', direction: 'on', commentedAt: 'x', replied: false }, good] }));
+  assert.deepStrictEqual(sp.readState(dir).prs, [good]);
+});
+
 test('readState: missing, unparseable or another version gives no rows', (t) => {
   const dir = passDir(t);
   assert.deepStrictEqual(sp.readState(dir), { v: 1, prs: [] });
@@ -747,4 +761,86 @@ test('(fix 4) a replied row is kept 30 days from its reply, then pruned when the
   };
   assert.deepStrictEqual(later(NOW_MS + 30 * 24 * H, 7300, 'h30'), [7200, 7300]);
   assert.deepStrictEqual(later(NOW_MS + 30 * 24 * H + 1, 7301, 'h31'), [7300, 7301]);
+});
+
+test('(review fix 1) a refused comment on one settings pull request does not stop the next one', (t) => {
+  const w = acWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }, { number: 7201, head: 'h2', base: 'b1' }], filesAt: { b1: SMALL_ON, h1: WIDE_ON, h2: WIDE_ON } });
+  const api = w.github.api;
+  w.github.api = (args, call) => {
+    if (call === 'comment on an issue' && repoPath(args).includes('/issues/7200/')) { w.calls.push(call); return { stdout: null, failure: null, status: 502, error: 'gh: Bad Gateway (HTTP 502)' }; }
+    return api(args, call);
+  };
+  const dir = passDir(t);
+  run(w, dir);
+  assert.deepStrictEqual(w.posts.map((p) => p.n), [7201]);
+  assert.deepStrictEqual(w.said, [`${SLUG}#7200: the comment could not be posted (comment: gh: Bad Gateway (HTTP 502)); tried again next cycle`]);
+  assert.deepStrictEqual(sp.readState(dir).prs.map((r) => r.pr), [7201]);
+});
+
+test('(review fix 1) a merged row whose pull request cannot be read does not stop the next row\'s reply', (t) => {
+  const w = acWorld({ prs: [] });
+  const dir = passDir(t);
+  const at = new Date(NOW_MS).toISOString();
+  sp.writeState(dir, { v: 1, prs: [7200, 7201].map((pr) => ({ repo: SLUG, pr, direction: 'on', commentedAt: at, replied: false })) });
+  for (const [n, m, p] of [[7200, 'm1', 'p1'], [7201, 'm2', 'p2']]) {
+    w.pullsState[n] = { state: 'closed', merged: true, mergeCommit: m, mergedAt: '2027-01-12T08:00:00Z' };
+    w.parents[m] = p;
+    Object.assign(w.filesAt, { [m]: WIDE_ON, [p]: SMALL_ON });
+  }
+  const api = w.github.api;
+  w.github.api = (args, call) => {
+    if (call === 'read a pull request' && /\/pulls\/7200$/.test(repoPath(args))) { w.calls.push(call); return { stdout: null, failure: null, status: 502, error: 'gh: Bad Gateway (HTTP 502)' }; }
+    return api(args, call);
+  };
+  run(w, dir);
+  assert.deepStrictEqual(w.posts.map((p) => p.n), [7201]);
+  assert.ok(w.posts[0].body.endsWith('<!-- engine-setting-pr claude-tweaks#7201 after -->'));
+  assert.strictEqual(w.said.length, 1);
+  assert.match(w.said[0], /^thn-inc\/claude-tweaks: the settings pull requests could not be read \(.+\); tried again next cycle$/);
+  const rows = sp.readState(dir).prs;
+  assert.strictEqual(rows.find((r) => r.pr === 7200).replied, false);
+  assert.strictEqual(rows.find((r) => r.pr === 7201).replied, true);
+});
+
+test('(review fix 2) the claims branch is read for exactly the last 7 days', (t) => {
+  const w = acWorld();
+  run(w, passDir(t));
+  const i = w.calls.indexOf('read the claims branch');
+  assert.ok(i >= 0);
+  const since = new Date(NOW_MS - 7 * 24 * H).toISOString();
+  assert.ok(w.paths[i].includes(`&since=${encodeURIComponent(since)}&`), w.paths[i]);
+});
+
+test('(review fix 6) an item labelled both size:low and size:medium is on the small route, not counted', (t) => {
+  const items = { ...acItems(), 7004: { labels: ['ready', 'size:low', 'size:medium', 'auto:build'], keyFiles: ['src/a.js'] } };
+  const w = acWorld({ items });
+  run(w, passDir(t));
+  assert.strictEqual(w.posts[0].body, SPEC_BLOCK + '\n' + MARKER);
+});
+
+test('(review fix 7) an own release that is not X.Y.Z: nothing posted, no row, one line', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  run(w, dir, { version: '6.201' });
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  assert.strictEqual(w.said.length, 1);
+  assert.match(w.said[0], /not X\.Y\.Z/);
+});
+
+test('(review fix 10) a pull request into a branch other than the default branch gets no comment', (t) => {
+  const w = acWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1', baseRef: 'release/6' }] });
+  const dir = passDir(t);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  assert.deepStrictEqual(w.calls, ['list open pull requests'], 'skipped before any file read');
+});
+
+test('(review fix 11) a head that adds engine-takes-wider: on with no engine-takes-small: on on either side gets no comment', (t) => {
+  const w = acWorld({ filesAt: { b1: 'other: 1\n', h1: 'other: 1\nengine-takes-wider: on\n' } });
+  const dir = passDir(t);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
 });

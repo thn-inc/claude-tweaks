@@ -20,6 +20,9 @@ const { loadRelease } = require('./release');
 const { GithubError } = require('./claim');
 const { sessionClaims } = require('./claim-history');
 const { guardedGlobs } = require('./facts');
+const { ageText } = require('./accept');
+const holds = require('./holds');
+const { LABELS, TIERS } = require('../issues/record-vocabulary');
 
 const { REASONS, REASON_WORDS } = door;
 
@@ -27,6 +30,7 @@ const WIDER_KEY = 'engine-takes-wider';
 const COUNT_OF = 30;
 const COUNT_DAYS = 28;
 const DAY_MS = 86400000;
+const MEDIUM_LABEL = `size:${TIERS[1]}`;
 
 // A settings file's text -> its flat key/value object. null text (no file) is {}; a line that is not blank, not a comment,
 // not indented, not a YAML document marker (`---`, `...`), not a block-list item (`- x`) and not `key: value` makes the
@@ -42,23 +46,18 @@ function flatOrNull(text) {
   return parseFlatLines(String(text));
 }
 
-// The line is on only when its value reads exactly `on`.
+// The line is on only as the door reads it: its value exactly `on`, with `engine-takes-small: on` beside it (door.settingOf).
 function lineOn(flat) {
-  return Boolean(flat) && flat[WIDER_KEY] === 'on';
+  return Boolean(flat) && door.settingOf(flat, false).setting.wider;
 }
 
 function nameOf(slug) { return String(slug).split('/').pop(); }
 function beforeMarker(slug, pr) { return `<!-- engine-setting-pr ${nameOf(slug)}#${pr} before -->`; }
 function afterMarker(slug, pr) { return `<!-- engine-setting-pr ${nameOf(slug)}#${pr} after -->`; }
 
-// A span since an ISO time, floored: under 60 min '{m} min', under 48 h '{h} h', else '{d} days'.
+// A span since an ISO time, floored as accept.ageText words it: under 60 min '{m} min', under 48 h '{h} h', else '{d} days'.
 function ago(fromIso, nowMs) {
-  const ms = Math.max(0, nowMs - Date.parse(fromIso));
-  const m = Math.floor(ms / 60000);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(ms / 3600000);
-  if (h < 48) return `${h} h`;
-  return `${Math.floor(ms / DAY_MS)} days`;
+  return ageText(Math.max(0, nowMs - Date.parse(fromIso)));
 }
 
 const dateOf = (iso) => new Date(iso).toISOString().slice(0, 10);
@@ -169,10 +168,10 @@ function afterText({ slug, pr, direction, missing = [], mergedAt }) {
 }
 
 // Every posted text: the event scrubber (which drops this machine's engine folder and home), then closing phrases
-// neutralized, then a zero-width space after an @ that starts a name.
+// neutralized, then holds.quiet (a zero-width space after every @ that is not followed by a space or one already).
 function publish(text, scrub) {
   const scrubbed = typeof scrub === 'function' ? scrub(String(text)) : String(text);
-  return neutralizeClosingPhrases(scrubbed).text.replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
+  return holds.quiet(neutralizeClosingPhrases(scrubbed).text);
 }
 
 // ---- the pass ----
@@ -241,8 +240,9 @@ function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir
   if (!RELEASE_FORM.test(String(release))) throw passFailure(`the engine's own release reads ${files.oneLine(JSON.stringify(release))}, not X.Y.Z`);
   const rel = who.release ?? loadRelease({ process: who.process });
   const stamp = stamps.routeVerdict(rel.stamps, rel.bar, 'medium');
-  const items = issues.listOpenIssues(github, slug, { labels: ['ready'] }).issues
-    .filter((i) => i.parent === null && i.subIssues === 0 && i.labels.includes('size:medium'));
+  // a medium item as the door routes it (door.js routeOf): an item labelled small (door.SMALL) as well is on the small route first
+  const items = issues.listOpenIssues(github, slug, { labels: [LABELS.READY] }).issues
+    .filter((i) => i.parent === null && i.subIssues === 0 && i.labels.includes(MEDIUM_LABEL) && !i.labels.includes(door.SMALL));
   const cached = door.cachedFiles(github);
   const permissions = new Map();
   const tally = { total: 0, engine: 0, namingGuarded: 0, session: new Map(), noKeyFiles: 0, waits: 0, unread: 0 };
@@ -300,23 +300,33 @@ function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir
 // and the repository's last could-not-be-read line, said once until its text changes or a pass reads the pull requests again.
 // `deps.gather` stands in for door.gatherDoor, `deps.version` for files.engineVersion. A NoCredentialError is rethrown.
 function settingPrPass({ github, slug, dir, now, doorWho, say, scrub, memo, repos, deps = {} }) {
+  const failed = (err) => sayFailure(err, { slug, say, memo });
   try {
-    passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
-    memo.delete(unreadKey(slug));
+    const clean = passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, failed, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
+    if (clean) memo.delete(unreadKey(slug));
   } catch (err) {
-    if (err && typeof err.postFailure === 'string') {
-      say(`${err.postFailure}: the comment could not be posted (${files.oneLine(err.message)}); tried again next cycle`);
-      return;
-    }
-    if (err instanceof GithubError || (err && err.passFailure === true)) {
-      const line = `${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`;
-      if (memo.get(unreadKey(slug)) === line) return;
-      memo.set(unreadKey(slug), line);
-      say(line);
-      return;
-    }
-    throw err;
+    if (!failed(err) && !(err && err.passFailure === true && sayUnread(err, { slug, say, memo }))) throw err;
   }
+}
+
+// One failure's line: a refused post names the pull request; a GithubError is the repository's could-not-be-read line, said once
+// until its text changes or a pass reads the pull requests again. -> true when said (or kept quiet as said before), false for any
+// other error (a NoCredentialError, a bug), which the caller rethrows.
+function sayFailure(err, { slug, say, memo }) {
+  if (err && typeof err.postFailure === 'string') {
+    say(`${err.postFailure}: the comment could not be posted (${files.oneLine(err.message)}); tried again next cycle`);
+    return true;
+  }
+  if (err instanceof GithubError) return sayUnread(err, { slug, say, memo });
+  return false;
+}
+
+function sayUnread(err, { slug, say, memo }) {
+  const line = `${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`;
+  if (memo.get(unreadKey(slug)) === line) return true;
+  memo.set(unreadKey(slug), line);
+  say(line);
+  return true;
 }
 
 // The memo key of a repository's last could-not-be-read line (no `#`: the pass's pruning of closed pull requests leaves it alone).
@@ -329,7 +339,10 @@ function patchNamesKey(rows) {
   return rows.some((f) => f.patch.split('\n').some((l) => /^[+-]/.test(l) && l.includes(WIDER_KEY)));
 }
 
-function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather, version }) {
+// -> true when no pull request or reply row failed. One pull request's or row's failure (a GithubError from its reads, a refused
+// post) is said by `failed` and the pass goes on to the next; any other error, and a failure of the reads before the loop (the
+// open list, the pending rows), leaves the pass.
+function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, failed, gather, version }) {
   const nowMs = files.msOf(now);
   const state = readState(dir);
   const write = () => writeState(dir, state, nowMs);
@@ -349,28 +362,36 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     if (m && !openNumbers.has(Number(m[1]))) memo.delete(k);
   }
   const sayOnce = (k, line) => { if (memo.has(k)) return; memo.set(k, true); say(line); };
+  let clean = true;
+  const local = (step) => {
+    try { step(); } catch (err) {
+      if (!failed(err)) throw err;
+      clean = false;
+    }
+  };
 
-  for (const p of open) {
-    if (known(p.number) || !p.headSha || !p.baseSha) continue;
+  // only a pull request into the default branch: the door reads the setting from the head of the default branch
+  for (const p of open.filter((x) => x.baseRef !== null && x.baseRef === x.defaultBranch)) local(() => {
+    if (known(p.number) || !p.headSha || !p.baseSha) return;
     const key = `${slug}#${p.number}`;
     const seen = memo.get(key);
-    if (seen && seen.headSha === p.headSha && seen.baseSha === p.baseSha) continue;
+    if (seen && seen.headSha === p.headSha && seen.baseSha === p.baseSha) return;
     const quiet = () => memo.set(key, { headSha: p.headSha, baseSha: p.baseSha });
     const policyRows = pulls.pullFiles(github, slug, p.number).filter((f) => f.path === door.POLICY_PATH);
     // base.sha is the base tip at the last push, not the merge base: a pull request whose own change does not name the line
     // is quiet, whatever the base and head say (a stale base that another merge moved past would read as a change)
-    if (policyRows.length === 0 || !patchNamesKey(policyRows)) { quiet(); continue; }
+    if (policyRows.length === 0 || !patchNamesKey(policyRows)) { quiet(); return; }
     const base = flatAt(github, slug, p.baseSha);
     const head = flatAt(github, slug, p.headSha); // a fork's head commit is readable on this repository
     if (head === null) {
       sayOnce(`${key} head ${p.headSha}`, `${key}: the settings file at the pull request's head does not parse; read again next cycle`);
-      continue;
+      return;
     }
     if (base === null) {
       sayOnce(`${key} base ${p.baseSha}`, `${key}: the settings file at the pull request's base does not parse; read again next cycle`);
-      continue;
+      return;
     }
-    if (lineOn(base) === lineOn(head)) { quiet(); continue; }
+    if (lineOn(base) === lineOn(head)) { quiet(); return; }
     const direction = lineOn(head) ? 'on' : 'off';
     const row = { repo: slug, pr: p.number, direction, commentedAt: null, replied: false };
     if (!engineMarked(github, slug, p.number, beforeMarker(slug, p.number))) {
@@ -389,22 +410,22 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     } else state.prs.push(row);
     row.commentedAt = new Date(nowMs).toISOString();
     write();
-  }
+  });
 
-  for (const row of state.prs.filter((r) => r.repo === slug && !r.replied && !openNumbers.has(r.pr))) {
+  for (const row of state.prs.filter((r) => r.repo === slug && !r.replied && !openNumbers.has(r.pr))) local(() => {
     const pr = pulls.pull(github, slug, row.pr);
-    if (pr.state === 'open') continue; // listed open again next cycle
+    if (pr.state === 'open') return; // listed open again next cycle
     if (!pr.merged) {
       state.prs = state.prs.filter((r) => r !== row);
       write();
-      continue;
+      return;
     }
     const done = () => { row.replied = true; row.repliedAt = new Date(nowMs).toISOString(); write(); };
     const rowKey = `${slug}#${row.pr}`;
     if (pr.mergeCommit === null) {
       say(`${rowKey}: merged with no merge commit to read; no reply`);
       done();
-      continue;
+      return;
     }
     const target = row.direction === 'on';
     const at = flatAt(github, slug, pr.mergeCommit);
@@ -413,8 +434,11 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
     if (at === null || before === null) {
       say(`${rowKey}: the settings file at the merge does not parse; no reply`);
       done();
-      continue;
+      return;
     }
+    // the reply only when the merge commit reads the line in the posted direction, its first parent does not, and the engine has
+    // not replied yet: a merge that no longer changes the line (reverted before the merge, or main gained it first) gets none.
+    // The known limit: a rebase merge whose change sits in an earlier commit of the pull request than the last reads no change.
     if (lineOn(at) === target && lineOn(before) !== target && !engineMarked(github, slug, row.pr, afterMarker(slug, row.pr))) {
       const list = repos === undefined ? paths.readRepositories(dir) : repos;
       const missing = list.filter((other) => other !== slug).filter((other) => {
@@ -427,7 +451,8 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
       if (!posted.ok) throw postFailure(rowKey, posted.detail);
     }
     done();
-  }
+  });
+  return clean;
 }
 
 module.exports = { WIDER_KEY, COUNT_OF, COUNT_DAYS, flatOrNull, lineOn, beforeMarker, afterMarker, ago, beforeText, afterText, publish, settingPrPass, readState, writeState, STATE_FILE };

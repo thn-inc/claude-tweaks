@@ -135,7 +135,9 @@ function pull(github, slug, n) {
   };
 }
 
-// Every open pull request of the repository. -> [{ number, headSha, baseSha, title }] (a sha is null when GitHub gives none).
+// Every open pull request of the repository. -> [{ number, headSha, baseSha, baseRef, defaultBranch, title }]: baseRef is the branch
+// it merges into (base.ref), defaultBranch the repository's default branch (base.repo.default_branch); a sha, the base ref or the
+// default branch is null when GitHub gives none.
 function openPulls(github, slug) {
   checkSlug(slug);
   const what = `open pull requests of ${slug}`;
@@ -143,6 +145,8 @@ function openPulls(github, slug) {
     number: j.number,
     headSha: (j.head && typeof j.head.sha === 'string' && j.head.sha) || null,
     baseSha: (j.base && typeof j.base.sha === 'string' && j.base.sha) || null,
+    baseRef: (j.base && typeof j.base.ref === 'string' && j.base.ref) || null,
+    defaultBranch: (j.base && j.base.repo && typeof j.base.repo.default_branch === 'string' && j.base.repo.default_branch) || null,
     title: typeof j.title === 'string' ? j.title : '',
   }));
 }

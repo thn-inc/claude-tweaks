@@ -71,12 +71,14 @@ test('pullFiles lists a rename under both names', () => {
 
 test('openPulls lists every open pull request across pages with both shas', () => {
   const gh = fake(good(ndjson([
-    { number: 4, title: 'A', head: { sha: 'h4' }, base: { sha: 'b4' } },
-    { number: 9, title: 'B', head: { sha: 'h9' }, base: { sha: 'b9' } },
+    { number: 4, title: 'A', head: { sha: 'h4' }, base: { sha: 'b4', ref: 'main', repo: { default_branch: 'main' } } },
+    { number: 9, title: 'B', head: { sha: 'h9' }, base: { sha: 'b9', ref: 'release/1', repo: { default_branch: 'main' } } },
     { number: 11, head: {}, base: {} },
   ])));
   assert.deepStrictEqual(pulls.openPulls(gh, SLUG), [
-    { number: 4, headSha: 'h4', baseSha: 'b4', title: 'A' }, { number: 9, headSha: 'h9', baseSha: 'b9', title: 'B' }, { number: 11, headSha: null, baseSha: null, title: '' },
+    { number: 4, headSha: 'h4', baseSha: 'b4', baseRef: 'main', defaultBranch: 'main', title: 'A' },
+    { number: 9, headSha: 'h9', baseSha: 'b9', baseRef: 'release/1', defaultBranch: 'main', title: 'B' },
+    { number: 11, headSha: null, baseSha: null, baseRef: null, defaultBranch: null, title: '' },
   ]);
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls?state=open&per_page=100`, '--paginate', '-q', '.[]']]);
   assert.deepStrictEqual(pulls.openPulls(fake(good('')), SLUG), []);
