@@ -131,13 +131,16 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 }
 
 // The split visit's text and parts (#7022): the plan brief, the done-when lines, the whole plan and the one task to split, then
-// that task's key files. `files` is keyFileTexts' output for task `n`'s files. Only the plan is refused over its limit
-// (PLAN_MATERIAL_OVER); the key files are not, as in planInput: a task that does not fit a build visit because of its files
-// would always throw here, and splitVisit's size says whether the visit fits.
+// that task's files as a list, one line each: its repository-relative path and its size in characters, never its text (the
+// planner reads what it needs with Read; a task too large for a build visit is so mostly because of its files, and sending
+// their text would make the split as large). `files` is keyFileTexts' output for task `n`'s files; a file the working copy does
+// not hold is listed as not in it. The plan and the list are refused over plan.split's material limits (PLAN_MATERIAL_OVER).
 function splitInput({ proc, brief, plan, n, doneWhen, files }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
-  const verdict = checkLimits({ plan: planText }, step.material);
+  const sizeOf = (chars) => `${chars} ${chars === 1 ? 'character' : 'characters'}`;
+  const list = files.map((f) => `- ${f.path}: ${f.text === null ? 'not in the working copy' : sizeOf(f.text.length)}`).join('\n');
+  const verdict = checkLimits({ plan: planText, 'task-files': list }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
   return asVisit([
@@ -145,7 +148,7 @@ function splitInput({ proc, brief, plan, n, doneWhen, files }) {
     { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` },
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
-    ...keyFilePieces(files),
+    ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),
   ]);
 }
 
@@ -159,7 +162,7 @@ function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing 
   return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
 }
 
-// The split visit as both callers build it (#7022): the plan brief, task `n`'s key files read from `workDir`, splitInput's text and
+// The split visit as both callers build it (#7022): the plan brief, task `n`'s files read from `workDir` (for their sizes), splitInput's text and
 // its size, `size` shaped as sizePlanVisit's. Throws what splitInput throws, and for a task the plan does not hold. -> { input, fits, size }
 function splitVisit({ proc, plan, n, doneWhen, workDir }) {
   const task = plan.tasks.find((t) => t.n === n);
@@ -191,6 +194,33 @@ function parsePlan(text, { doneWhen, limits }) {
   return v.ok ? { ok: true, plan } : { ok: false, why: v.errors.join('; ') };
 }
 
+// The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
+// in the changed plan's numbers. They are spliced in place of task `n`; a later task with old number m > n becomes m + k - 1, and in
+// its `after` an x < n stays, x === n becomes every replacement number, x > n becomes x + k - 1. The whole changed plan is then
+// validated. -> { ok: true, plan } | { ok: false, why }
+function parseSplit(text, { plan, n, doneWhen, limits }) {
+  let reply;
+  try {
+    reply = JSON.parse(String(text).trim());
+  } catch (err) {
+    return { ok: false, why: `the reply is not JSON: ${err.message}` };
+  }
+  if (reply === null || typeof reply !== 'object' || !Array.isArray(reply.tasks)) return { ok: false, why: 'the reply is not an object with a tasks list' };
+  if (reply.tasks.length === 0) return { ok: false, why: 'the reply has no tasks: a split replaces the task with at least one' };
+  const at = plan.tasks.findIndex((t) => t.n === n);
+  if (at === -1) return { ok: false, why: `the plan has no task ${n} to split` };
+  const k = reply.tasks.length;
+  const replacement = Array.from({ length: k }, (_, i) => n + i);
+  const moved = (x) => {
+    if (x < n) return [x];
+    return x === n ? replacement : [x + k - 1];
+  };
+  const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
+  const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
+  const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan });
+  return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
+}
+
 // A copy of the plan whose titles and needs' words (the planner's own text, which leaves the machine on an event or a
 // comment) pass the path scrub, then redactOrWithhold, then a cut to the shape's maximum. `files` and `tests` stay as written.
 function scrubPlan(plan, scrub) {
@@ -207,6 +237,16 @@ function scrubPlan(plan, scrub) {
 }
 
 const writePlan = (itemDir, plan) => writeObject(itemDir, 'plan.json', plan);
+
+// The sha256 of plan.json's bytes, or null when the item has none: what a split began on (the checkpoint's splitFrom).
+function planSha(itemDir) {
+  let bytes;
+  try { bytes = fs.readFileSync(path.join(itemDir, 'plan.json')); } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
 
 // -> the plan, or null when the item has none; a file that is there and is not a valid plan is a CheckpointError. The plan's
 // length is not measured again: the limit bounds the planner's reply (parsePlan), and the kept copy is scrubbed, which can
@@ -236,9 +276,8 @@ const runPlan = ({ ctx, try: tryNo, input, doneWhen, signal }) =>
   runReadOnlyPlan({ ctx, step: planStep(ctx.proc), prefix: 'plan', try: tryNo, input, parse: (text) => parsePlan(text, { doneWhen, limits: ctx.proc.limits }), signal });
 
 // The plan.split launch (#7022), name `split-{number}-{starts}`; the reply is the tasks that replace task `n`, read as the changed plan.
-// parse-split lives in plan-check.js, which reads this file, so it is required where it is used.
 const runSplit = ({ ctx, try: tryNo, input, plan, n, doneWhen, signal }) =>
-  runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => require('./plan-check').parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
+  runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
 
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
 // (final, never another try), { passed: true, plan }, or { entry } in the shape tries.familyOf reads: a dead or silent worker
@@ -256,4 +295,4 @@ function planEnd(r) {
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
 const splitEnd = planEnd;
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, scrubPlan, writePlan, planSha, readPlan };

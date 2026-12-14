@@ -42,7 +42,7 @@ const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]';
 const USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]';
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
-const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', plan: 'plan · write', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', 'whole-test': 'test · affected', task: 'build · task', 'task-checks': 'build · task', 'task-test': 'build · task', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
+const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', plan: 'plan · write', 'plan-check': 'plan · check', split: 'plan · split', task: 'build · task', 'task-checks': 'build · task', 'task-test': 'build · task', 'whole-test': 'test · affected', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
 const TASK_PHASES = new Set(['task', 'task-checks', 'task-test']);
 const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
@@ -338,7 +338,7 @@ function givenBackLines(items) {
     const read = readGivenBack(it.givenBack);
     let detail = 'given back (its comment no longer reads as written)';
     if (read) {
-      let needs = 'proved large';
+      let needs = read.station === 'Plan' ? 'large' : 'proved large'; // a plan given back as large proved nothing at Build
       if (read.need !== 'large') {
         let words = '';
         if (read.words !== null) words = read.words === `(${NO_READING})` ? ` ${read.words}` : ` (${read.words})`;

@@ -17,7 +17,7 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
-// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
+// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more), splitFrom (the sha256 of the plan that split began on, a 64-hex string) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
 // tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
 // kept: the files the current task changed before a merge from main moved its from),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
@@ -110,6 +110,7 @@ const ADDITIVE = Object.freeze({
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
   splits: [isCount, 'a non-negative integer'],
   splitting: [(v) => Number.isInteger(v) && v >= 1, 'an integer of 1 or more'],
+  splitFrom: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planEnds: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],

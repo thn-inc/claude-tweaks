@@ -405,7 +405,8 @@ const RUNS = [
   { name: 'replan with no try left', replies: [{ reply: 'not json' }, reply(gapPlan())] },
   { name: 'path', wider: true, replies: [reply(withTask2({ files: ['.github/workflows/ci.yml'] }))] },
   { name: 'need', wider: true, replies: [reply(withTask2({ needs: [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }] }))] },
-  { name: 'split', big: true, replies: [reply(withTask2({ files: ['src/big.js'] }))] },
+  // task 2's file is too large for a build visit (100000 tokens); the split visit lists it, fits, and its two tasks pass
+  { name: 'split', big: true, replies: [reply(withTask2({ files: ['src/big.js'] })), reply({ v: 1, tasks: [aTask(2, { title: 'task 2a' }), aTask(3, { title: 'task 2b', doneWhen: [2] })] })] },
 ];
 async function runOf(t, run) {
   const w = await mediumAt(t, { wider: run.wider === true });
@@ -438,6 +439,20 @@ test('AC2.2: a plan visit at the ceiling gives back as large with one plan launc
   assert.strictEqual(w.launches.length, 1);
   assert.strictEqual(givenComments(w)[0].body.split('\n')[0], 'The engine gives this item back: the plan visit ended at the ceiling.');
   assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['given-back']);
+  noBuildTask(w);
+});
+
+test('a plan visit too large to start gives the item back as large at Plan: giveBack once, no launch, no build.task visit', async (t) => {
+  const w = await mediumAt(t, { wider: true, keyFiles: ['src/a.js', 'src/big.js'] });
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000));
+  const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'given-back');
+  assert.strictEqual(act.mock.callCount(), 1);
+  const [, , args] = act.mock.calls[0].arguments;
+  assert.deepStrictEqual([args.where, args.need, args.words, args.built], ['plan', 'large', 'the plan visit is too large to start', null]);
+  assert.strictEqual(w.launches.length, 0);
+  assert.deepStrictEqual(checkEvents(w).map((e) => `${e.kind}#${e.try}=${e.outcome}`), ['finished#1=given-back']);
   noBuildTask(w);
 });
 
@@ -541,6 +556,18 @@ test('AC14.1: with the real act and a fake GitHub, a network need posts the draw
   ]);
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-given-back widgets#7 network -->');
   noBuildTask(w);
+});
+
+test('the give-back words come from plan-check.js givingBack, the one mapping the replay harness uses too', async (t) => {
+  const w = await mediumAt(t, { wider: true });
+  const mapping = t.mock.method(planCheckMod, 'givingBack');
+  const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'network', text: 'fake' }));
+  w.queue.push(reply(withTask2({ needs: [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }] })));
+  await go(w);
+  assert.strictEqual(mapping.mock.callCount(), 1);
+  assert.strictEqual(mapping.mock.calls[0].arguments[0].kind, 'give-back-need');
+  const [, , args] = act.mock.calls[0].arguments;
+  assert.deepStrictEqual({ need: args.need, words: args.words }, mapping.mock.calls[0].result);
 });
 
 // ---- the planner split (#7022) ----
@@ -657,17 +684,37 @@ test('a split visit at the ceiling gives back as large at once', async (t) => {
 });
 
 test('a split visit too large to start gives back as large with no launch', async (t) => {
-  const w = await mediumAt(t, { wider: true });
-  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000)); // task 2 fits no build visit, nor the split visit
+  const w = await mediumAt(t, { wider: true, patch: { last: { station: 'plan', step: 'split', try: 0 }, ends: [], splitting: 2, planState: 'written', planEnds: [] } });
+  planMod.writePlan(w.itemDir, aPlan());
+  // the split visit lists the task's files, never their text: a done-when line long enough is what makes it too large
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY.replace('- four', `- ${'w'.repeat(200000)}`) } });
   const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
-  w.queue.push(reply(withTask2({ files: ['src/big.js'] })));
   const r = await go(w);
   assert.strictEqual(r.end, 'given-back');
   assert.strictEqual(act.mock.callCount(), 1);
   const [, , args] = act.mock.calls[0].arguments;
   assert.deepStrictEqual([args.where, args.need, args.words, args.built], ['plan', 'large', 'the split visit is too large to start', null]);
-  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan']);
+  assert.strictEqual(w.launches.length, 0);
   assert.deepStrictEqual(splitEvents(w), []);
+});
+
+test("AC6 at real sizes: a task whose file makes its build visit too large is split, the split visit listing the file, never its text", async (t) => {
+  const w = await mediumAt(t);
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(200000)); // over 66,000 tokens: no build visit may be sent it
+  const thePlan = withTask2({ files: ['src/big.js'] });
+  const admitted = checkpointMod.readAdmit(w.itemDir);
+  const sizeOf = planCheckMod.sizeOfTaskFor({ proc, issue: admitted.issue.body, card: admitted.projectCard, workDir: w.workDir });
+  const size = sizeOf(thePlan.tasks[1], thePlan);
+  assert.ok(!size.fits && size.tokens > size.may, JSON.stringify(size));
+  w.queue.push(reply(thePlan), twoOf2());
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split']);
+  assert.ok(w.launches[1].input.endsWith("## The task's files\n- src/big.js: 200000 characters"), w.launches[1].input.slice(-200));
+  assert.ok(!w.launches[1].input.includes('x'.repeat(100)), "the file's text is not sent");
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
+  assert.strictEqual(w.cp().splits, 1);
+  assert.strictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.length, 5);
 });
 
 test('a kill during the split worker repeats plan · split', async (t) => {
@@ -688,6 +735,35 @@ test('a kill during the split worker repeats plan · split', async (t) => {
   const cp = w.cp();
   assert.strictEqual(cp.splits, 1);
   assert.strictEqual(cp.restarts['plan.split'], undefined);
+});
+
+test('a kill between the split\'s plan write and its closing move does not split again: the move is finished, its tokens counted once', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), twoOf2());
+  // the kill: the first clock read after the changed plan (task 2a) is on disk, which is the closing move's
+  const changed = () => { try { return fs.readFileSync(planFile(w), 'utf8').includes('task 2a'); } catch { return false; } };
+  const now = () => { if (changed()) throw new Error('killed here'); return new Date(w.now); };
+  const r1 = await go(w, { ctx: { now } });
+  assert.strictEqual(r1.end, 'faulted');
+  const killed = w.cp();
+  assert.strictEqual(killed.worker.step, 'plan.split', 'the split worker was still open');
+  assert.strictEqual(killed.splitting, 2);
+  assert.match(killed.splitFrom, /^[0-9a-f]{64}$/);
+  secondEngine(w);
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split'], 'no second split');
+  assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=passed']);
+  assert.strictEqual(splitEvents(w)[1].tasks, 5);
+  assert.ok(splitEvents(w)[1].worker, 'the split worker\'s tokens ride on its finished event');
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
+  const cp = w.cp();
+  assert.strictEqual(cp.splits, 1);
+  assert.strictEqual(cp.splitting, undefined);
+  assert.strictEqual(cp.splitFrom, undefined);
+  assert.strictEqual(cp.restarts['plan.split'], undefined);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.map((x) => x.title), ['task 1', 'task 2a', 'task 2b', 'task 3', 'task 4']);
+  validatesAll(w);
 });
 
 test('a plan over plan.split\'s plan material gives back as large with no launch', async (t) => {

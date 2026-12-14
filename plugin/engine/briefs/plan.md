@@ -22,4 +22,4 @@ A task is a JSON object with the keys n, title, files, doneWhen, tests, after an
 The whole plan is at most {planChars} characters. A reply that breaks any of these limits is refused and uses a try.
 
 When you are sent a plan and one task to split
-Reply with only the tasks that replace that task, numbered from its number up, smaller so each is built in a visit of its own. Keep every other task as it is; do not repeat them. `after` uses the numbers of the changed plan. Same JSON shape: an object with "v" and "tasks".
+You are sent that task's files as a list of paths and sizes, not their text: read the files you need with Read. Reply with only the tasks that replace that task, numbered from its number up, smaller so each is built in a visit of its own. Keep every other task as it is; do not repeat them. `after` uses the numbers of the changed plan. Same JSON shape: an object with "v" and "tasks".

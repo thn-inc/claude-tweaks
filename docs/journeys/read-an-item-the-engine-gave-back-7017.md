@@ -47,12 +47,13 @@ files:
 - **Action:** run `engine status` on the engine's machine.
 - **Should feel:** accounted for. The item is not lost between lanes: it shows in the count line as `given back 1` and on its own line underneath.
 - **Should understand:**
-  - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`. The run's own line for a plan given back as large reads `given back at Plan: large`.
+  - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`. A plan given back as large reads `#N  at Plan · large · {points} points`, and the run's own line for it reads `given back at Plan: large`.
   - Each line comes from the comment itself, since the item's folder on the engine's machine is gone. A comment edited out of shape still shows, with `given back (its comment no longer reads as written)`.
   - The engine reads nothing more of this item after the give-back's last step. It does not watch the issue.
   - The item also counts in the `waits for the session lane's next pull` block below, dated from the given-back comment; as the oldest it reads `the oldest: #5302, given back at Plan, {age} ago`, and the block names the last session claim's release against the engine's.
 - **Red flags:**
   - The item listed as the engine's, or missing from the block.
+  - A plan given back as large, with nothing built, listed `at Build · proved large` or `given back at Build`.
   - A line naming a person's quoted marker (a comment with the marker by another login counts for nothing).
 
 ### 3. Let the session lane take it, or hand it back to the engine

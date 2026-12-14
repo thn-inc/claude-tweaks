@@ -85,7 +85,7 @@ const { closeTally, readTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
+  scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted, without,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages, reanchorPatch } = require('./step-start');
 const settings = require('./settings');
@@ -113,7 +113,6 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, TASK, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
-const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
 const minutes = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
 const workerBlock = (b) => ({ model: b.model, effort: b.effort, turns: b.turns, firstTurn: b.firstTurn, rewritten: b.rewritten, tokens: b.tokens, byModel: b.byModel });
@@ -197,7 +196,7 @@ function planAgain(s, { reason, where, tryNo, material, patch }) {
     put(s, { engine: null });
     throw new SetupFault(`the plan visit could not be prepared again: ${messageOf(err)}`, where);
   }
-  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, splitting: undefined, planEnds: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
+  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, splitting: undefined, splitFrom: undefined, planEnds: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
   s.say(`${stepColumn(where)}${reason} → the plan visit starts again`);
   return null;
 }
@@ -395,7 +394,7 @@ function planCheckPhase(s, cp) {
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
   const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release });
   // a give-back needs admit.json's wider: true (giveBack throws without it), which holds here: only a wider item takes the medium route
-  const givenBack = (need, words) => {
+  const givenBack = ({ need, words }) => {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'plan', need, words, spent: giveBack.spentOf(s), built: null, route: cp.route });
   };
@@ -405,12 +404,13 @@ function planCheckPhase(s, cp) {
       mv(s, { last: { ...PLAN_CHECK, try: 1 }, ends: [], restarts: without(cp.restarts, [keyOf(PLAN_WRITE), keyOf(PLAN_SPLIT), 'silences']), planEnds: undefined }, F('passed'));
       return null; // the next phase is `task` (One task a visit)
     case 'split':
-      if ((cp.splits || 0) >= s.proc.limits.medium.splits) return givenBack('large', planCheck.largeWords('no-split-left', s.proc, 'plan'));
+      // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan
+      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc));
       planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
       return null;
-    case 'give-back-large': return givenBack('large', planCheck.largeWords(verdict.cause, s.proc, 'plan'));
-    case 'give-back-path': return givenBack('protected', `${verdict.file}: ${verdict.words}`);
-    case 'give-back-need': return givenBack(verdict.word, `${verdict.words} (task ${verdict.task})`);
+    case 'give-back-large':
+    case 'give-back-path':
+    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc));
     case 'replan': {
       const { text, end } = planCheck.replanOf(verdict.missing, s.proc);
       checkpoint.writeMaterial(s.itemDir, { ...checkpoint.readMaterial(s.itemDir), missing: text });
@@ -689,7 +689,7 @@ function judgePlan(s, cp, r, ends) {
 }
 
 // The split's end (plan.js splitEnd): `ends` are the split's own ends. A passed split writes the changed plan to plan.json,
-// scrubbed, before the closing move, and uses one of the item's splits, even when the reply left the task as it was; the plan
+// scrubbed, before the closing move (a kill between the two is finished by recoverRestart, which reads the changed plan by splitFrom), and uses one of the item's splits, even when the reply left the task as it was; the plan
 // check reads the plan again next. A ceiling gives the item back at Plan as large, at once.
 function judgeSplit(s, cp, r, ends) {
   const end = planMod.splitEnd(r);
@@ -698,7 +698,7 @@ function judgeSplit(s, cp, r, ends) {
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
-    return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
+    return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
   }
   const { entry } = end;
   const keep = without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']);
@@ -1547,6 +1547,7 @@ async function recoverRestart(s, cp) {
   const held = await accountFor(s, cp, where, { all: true });
   if (held) return held;
   const block = cp.worker && typeof cp.worker.tally === 'string' ? tallyBlock(s, cp.worker.tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
+  if (where === PLAN_SPLIT && typeof cp.splitFrom === 'string' && planMod.planSha(s.itemDir) !== cp.splitFrom) return finishSplit(s, cp, block);
   const count = ((cp.restarts || {})[key] || 0) + 1;
   // the event carries the account the dead worker ran under: the step's picked one, kept on its worker record
   mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}), ...(cp.worker && cp.worker.account ? { account: cp.worker.account } : {}) });
@@ -1555,6 +1556,26 @@ async function recoverRestart(s, cp) {
     return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
   }
   s.say(`${stepColumn(where)}the engine was stopped here; the step starts again, no try and no trip counted`);
+  return null;
+}
+
+// A kill between judgeSplit's plan write and its closing move (#7022): plan.json is no longer the plan the split began on
+// (splitFrom), so the split passed and only its move was lost. That move is made now, as the split's own closing move would
+// have been (one split used, splitting and splitFrom cleared, its restart count dropped, the worker's tokens on its finished
+// event), and the split is never run again on the plan it already changed. A worker whose tally cannot be read closes with an
+// interrupted event and no block, as recoverRestart's own does.
+function finishSplit(s, cp, block) {
+  const tryNo = cp.worker.try || cp.ends.length + 1;
+  const tasks = writtenPlan(s).tasks.length;
+  const account = cp.worker.account ? { account: cp.worker.account } : {};
+  const event = block
+    ? { kind: 'finished', ...PLAN_SPLIT, try: tryNo, outcome: 'passed', tasks, worker: block, ...account }
+    : { kind: 'interrupted', ...PLAN_SPLIT, try: tryNo, reason: 'engine-restart', ...account };
+  mv(s, {
+    worker: null, engine: null, splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined,
+    last: { ...PLAN_SPLIT, try: tryNo }, restarts: without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']),
+  }, event);
+  s.say(`${stepColumn(PLAN_SPLIT)}the split passed before the engine was stopped; its move is finished, the split is not run again`);
   return null;
 }
 

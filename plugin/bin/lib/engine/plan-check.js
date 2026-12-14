@@ -1,7 +1,8 @@
 'use strict';
 // The plan check (#7022): after the planner visit writes plan.json and before any build visit, one verdict on the plan.
 //  - checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) is pure: it reads only its arguments
-//    and calls only the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below).
+//    and calls the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below) and two pure path
+//    helpers (blast-radius's canonicalPath, shapes's isRepoRelative).
 //  - Closed set: the verdict is exactly one of
 //      { kind: 'passed' }
 //      { kind: 'split', tasks }                                  tasks that do not fit a build visit, in number order
@@ -15,12 +16,13 @@
 //  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
 //    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
-const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, validatePlan, STEPS } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
-const { keyFileTexts, planStep } = require('./plan');
+const { keyFileTexts, planStep, planSha } = require('./plan');
 const { conventionsFor } = require('./paths');
+const { canonicalPath } = require('../issues/blast-radius');
 const { REASON_WORDS } = require('./door');
-const { mv, put } = require('./item-state');
+const { mv, put, without } = require('./item-state');
 
 const PLAN_STATES = Object.freeze(['written', 'ceiling', 'too-large']);
 const LARGE_FOR_STATE = Object.freeze({ ceiling: 'plan-ceiling', 'too-large': 'plan-too-large' });
@@ -44,6 +46,21 @@ function largeWords(cause, proc, where = 'plan') {
   }
 }
 
+// The need and words a give-back verdict carries to the give-back act, one mapping for run-item's planCheckPhase and the replay
+// harness's planCheckTries alike: a large cause takes its Plan sentence, a path the door's words after the file, a need the
+// planner's words and its task. Any other verdict is refused. -> { need, words }
+function givingBack(verdict, proc) {
+  switch (verdict.kind) {
+    case 'give-back-large': return { need: 'large', words: largeWords(verdict.cause, proc, 'plan') };
+    case 'give-back-path': return { need: 'protected', words: `${verdict.file}: ${verdict.words}` };
+    case 'give-back-need': return { need: verdict.word, words: `${verdict.words} (task ${verdict.task})` };
+    default: throw refuse(verdict.kind, 'givingBack');
+  }
+}
+
+// Whether the item has no split left: `splits` (the checkpoint's count, none read as 0) at limits.medium.splits.
+const noSplitLeft = (splits, proc) => (splits || 0) >= proc.limits.medium.splits;
+
 const lineNo = (line) => (typeof line === 'number' ? line : line.n);
 const byNumber = (plan) => [...plan.tasks].sort((a, b) => a.n - b.n);
 
@@ -60,7 +77,13 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
   if (missingLines.length || noFiles.length) return { kind: 'replan', missing: { doneWhen: missingLines, noFiles } };
 
   for (const task of tasks) {
-    const hit = pathReason(task.files, { card, release });
+    // each file in the comparison form paths.js matches in (canonicalPath): the door's no-write and scored-file rows match whole
+    // strings, so './a', 'a//b' and 'a/./b' must reach them as the file git names. A form that names the root or leaves it is
+    // refused fail-closed as a path no worker may write: no row of the door can be asked about it, and the planner's own file is named.
+    const files = task.files.map(canonicalPath);
+    const outside = files.findIndex((f) => f === '.' || !isRepoRelative(f));
+    if (outside !== -1) return { kind: 'give-back-path', task: task.n, file: task.files[outside], reason: 'no-write-path', words: REASON_WORDS['no-write-path'] };
+    const hit = pathReason(files, { card, release });
     if (hit === null) continue;
     if (REASON_WORDS[hit.reason] === undefined) throw refuse(hit.reason);
     return { kind: 'give-back-path', task: task.n, file: hit.path, reason: hit.reason, words: REASON_WORDS[hit.reason] };
@@ -113,42 +136,16 @@ function replanOf(missing, proc) {
   return { text, end: { outcome: 'ended', reason: 'replan', card: 'invalid' } };
 }
 
-// The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
-// in the changed plan's numbers. They are spliced in place of task `n`; a later task with old number m > n becomes m + k - 1, and in
-// its `after` an x < n stays, x === n becomes every replacement number, x > n becomes x + k - 1. The whole changed plan is then
-// validated. -> { ok: true, plan } | { ok: false, why }
-function parseSplit(text, { plan, n, doneWhen, limits }) {
-  let reply;
-  try {
-    reply = JSON.parse(String(text).trim());
-  } catch (err) {
-    return { ok: false, why: `the reply is not JSON: ${err.message}` };
-  }
-  if (reply === null || typeof reply !== 'object' || !Array.isArray(reply.tasks)) return { ok: false, why: 'the reply is not an object with a tasks list' };
-  if (reply.tasks.length === 0) return { ok: false, why: 'the reply has no tasks: a split replaces the task with at least one' };
-  const at = plan.tasks.findIndex((t) => t.n === n);
-  if (at === -1) return { ok: false, why: `the plan has no task ${n} to split` };
-  const k = reply.tasks.length;
-  const replacement = Array.from({ length: k }, (_, i) => n + i);
-  const moved = (x) => {
-    if (x < n) return [x];
-    return x === n ? replacement : [x + k - 1];
-  };
-  const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
-  const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
-  const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits.medium.plan });
-  return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
-}
-
-const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const atPlanWrite = (cp) => cp.last.station === STEPS.PLAN_WRITE.station && cp.last.step === STEPS.PLAN_WRITE.step;
 
 // The split of task `n` begins (plan · split, try 0): one move, with `event` when the caller has one (the plan check's
 // finished event), else the checkpoint alone. The plan visit's ends are kept on `planEnds` while the split runs (from `ends`
-// when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them.
+// when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them. `splitFrom`
+// is the sha256 of the plan being split (left out when no plan.json can be read): a restart that finds plan.json changed knows the split passed and only its closing
+// move was lost (run-item.js recoverRestart), and never splits the changed plan again.
 function startSplit(s, cp, n, { event } = {}) {
   const patch = {
-    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
+    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, splitFrom: planSha(s.itemDir) || undefined, planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
     restarts: without(cp.restarts, [`${STEPS.PLAN_SPLIT.station}.${STEPS.PLAN_SPLIT.step}`, 'silences']),
   };
   return event ? mv(s, patch, event) : put(s, patch);
@@ -157,9 +154,9 @@ function startSplit(s, cp, n, { event } = {}) {
 // A split asked for task `n` (One task a visit, at Build): none left is a give-back-large verdict, with no move and no
 // launch, which the caller words with largeWords('no-split-left', proc, 'build'); else the split begins. -> verdict | null
 function splitTask(s, cp, n) {
-  if ((cp.splits || 0) >= s.proc.limits.medium.splits) return { kind: 'give-back-large', cause: 'no-split-left' };
+  if (noSplitLeft(cp.splits, s.proc)) return { kind: 'give-back-large', cause: 'no-split-left' };
   startSplit(s, cp, n);
   return null;
 }
 
-module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };
+module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };

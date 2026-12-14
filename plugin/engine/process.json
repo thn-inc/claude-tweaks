@@ -29,7 +29,7 @@
       {
         "step": "split", "by": "worker", "brief": "plan", "tier": "capable",
         "tools": ["Read", "Grep", "Glob"], "turns": 30, "context": 120000, "tries": 2, "due": 900,
-        "material": { "plan": 16000, "key-file": 90000 }
+        "material": { "plan": 16000, "task-files": 4000 }
       }
     ],
     "build": [

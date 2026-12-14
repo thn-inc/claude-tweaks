@@ -1717,6 +1717,11 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
   assert.ok(lines[1].includes('given back 2'));
 });
 
+test('a plan given back as large reads at Plan · large, never proved large', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302, { need: 'large', where: 'plan', words: 'the plan needs more than 8 tasks', points: 0.5 })]]]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  at Plan · large · 0.50 points`]);
+});
+
 test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
   const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
   assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
@@ -2341,6 +2346,19 @@ test('#7021: a medium item at the workspace shows plan · write as its next step
   const cp = w.cp();
   checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', last: { ...cp.last, station: 'schedule', step: 'workspace', try: 0 } }, now(w));
   assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
+});
+
+test('#7022: a medium item at the plan check, a split or the first task shows that step as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  const at = (last, extra) => {
+    checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', ends: [], ...extra, last: { ...cp.last, ...last } }, now(w));
+    return parts(ask(w)).sections[1];
+  };
+  assert.strictEqual(at({ station: 'plan', step: 'write', try: 1 }, { planState: 'written' }), '  acme/widgets #7   plan · check   at its checkpoint');
+  assert.strictEqual(at({ station: 'plan', step: 'split', try: 0 }, { splitting: 2 }), '  acme/widgets #7   plan · split   at its checkpoint');
+  assert.strictEqual(at({ station: 'plan', step: 'check', try: 0 }, {}), '  acme/widgets #7   build · task   at its checkpoint');
 });
 
 test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {
