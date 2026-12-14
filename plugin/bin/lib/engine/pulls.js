@@ -257,6 +257,28 @@ function mergedAs(github, slug, sha) {
   return hit ? hit.number : null;
 }
 
+const CLOSING_PULLS_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ closedByPullRequestsReferences(first:50, includeClosedPrs:false){ nodes{ number headRefName headRefOid headRepository{ nameWithOwner } } } } } }';
+
+// The open pull requests that close issue `issue`, in GitHub's order: [{ number, headRefName, headSha, headRepo }] (headRepo null
+// when the head repository is gone). A refusal, a GraphQL error or an answer without the issue throws.
+function closingPulls(github, slug, issue) {
+  const what = `pull requests that close issue ${issue} of ${slug}`;
+  checkSlug(slug);
+  const [owner, name] = slug.split('/');
+  const r = github.api(['graphql', '-f', `query=${CLOSING_PULLS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${num(issue)}`], 'find the pull requests that close an issue');
+  if (failed(r)) throw refused(what, r);
+  const page = json(what, r.stdout);
+  if (page === null || typeof page !== 'object' || Array.isArray(page)) throw new GithubError(what, 'GitHub answered with something that is not an object');
+  const errors = Array.isArray(page.errors) ? page.errors : [];
+  if (errors.length) throw new GithubError(what, oneLine(errors.map((e) => (e && e.message) || 'an error').join('; ')));
+  const list = page.data && page.data.repository && page.data.repository.issue && page.data.repository.issue.closedByPullRequestsReferences;
+  if (!list || !Array.isArray(list.nodes)) throw new GithubError(what, 'GitHub answered without the issue or its closing pull requests');
+  return list.nodes.map((n) => {
+    if (!n || !Number.isInteger(n.number) || typeof n.headRefName !== 'string' || typeof n.headRefOid !== 'string') throw new GithubError(what, 'GitHub answered with a pull request that lacks its number, branch or head commit');
+    return { number: n.number, headRefName: n.headRefName, headSha: n.headRefOid, headRepo: n.headRepository && typeof n.headRepository.nameWithOwner === 'string' ? n.headRepository.nameWithOwner : null };
+  });
+}
+
 // The pull request that closed issue `n`: the one whose merge commit is the commit on the issue's last `closed` event that
 // carries one. null when no such event or no pull request merged as that commit; a failed read throws.
 function closingPull(github, slug, n) {
@@ -496,5 +518,5 @@ function engineMatcher(github, slug) {
 module.exports = {
   isEngine, engineMatcher, visibleRepositories, branchRules, planAllowsNoRules, branchProtected, rulesetBypass,
   must, json, viewerLogin, findOpenPull, openPull, pull, pullFiles, closePull, squashMerge, runsFor, jobsOf, jobLog,
-  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, lastCloseMerge, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
+  branchHead, deleteBranch, issueEvents, lastClosed, closingPull, closingPulls, lastCloseMerge, pullDiff, proposeFileChange, comments, postComment, editComment, removeLabel, reopenIssue, addLabel, permissionOf,
 };

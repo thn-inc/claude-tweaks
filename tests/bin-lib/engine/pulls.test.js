@@ -743,3 +743,41 @@ test('engineMatcher asks the client for a predicate', () => {
   assert.strictEqual(m('y'), false);
   assert.throws(() => pulls.engineMatcher({ isEngine: () => true }, 'acme/widgets'), TypeError);
 });
+
+const CLOSING_ANSWER = (nodes) => ({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes } } } } });
+
+test('AC14.1: closingPulls sends one graphql call named \'find the pull requests that close an issue\'', () => {
+  const calls = [];
+  const gh = { api(args, call) { calls.push({ args, call }); return good(CLOSING_ANSWER([])); } };
+  assert.deepStrictEqual(pulls.closingPulls(gh, SLUG, 7), []);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].call, 'find the pull requests that close an issue');
+  const a = calls[0].args;
+  assert.strictEqual(a[0], 'graphql');
+  assert.ok(a.some((x) => x.startsWith('query=') && x.includes('closedByPullRequestsReferences') && x.includes('includeClosedPrs:false')));
+  assert.ok(a.includes('owner=acme') && a.includes('name=widgets'));
+  assert.ok(a.join(' ').includes('-F number=7'));
+});
+
+test('closingPulls maps headRefOid to headSha and headRepository.nameWithOwner to headRepo', () => {
+  const gh = fake(good(CLOSING_ANSWER([{ number: 9, headRefName: 'item/7-1', headRefOid: 'abc', headRepository: { nameWithOwner: 'acme/widgets' } }])));
+  assert.deepStrictEqual(pulls.closingPulls(gh, SLUG, 7), [{ number: 9, headRefName: 'item/7-1', headSha: 'abc', headRepo: 'acme/widgets' }]);
+});
+
+test('a null headRepository maps to headRepo null', () => {
+  const gh = fake(good(CLOSING_ANSWER([{ number: 9, headRefName: 'b', headRefOid: 'abc', headRepository: null }])));
+  assert.strictEqual(pulls.closingPulls(gh, SLUG, 7)[0].headRepo, null);
+});
+
+test('a GraphQL error (exit 1, JSON on stdout, gh\'s line on stderr) throws GithubError', () => {
+  const body = JSON.stringify({ data: { repository: { issue: null } }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue'], message: 'Could not resolve to an Issue' }] });
+  const gh = fake({ stdout: null, failure: 'exit', status: null, error: `exited with 1 gh: Could not resolve to an Issue ${body}` });
+  assert.throws(() => pulls.closingPulls(gh, SLUG, 7), (e) => e instanceof GithubError);
+  const ok200 = fake(good({ data: null, errors: [{ message: 'boom' }] }));
+  assert.throws(() => pulls.closingPulls(ok200, SLUG, 7), (e) => e instanceof GithubError && /boom/.test(e.message));
+});
+
+test('an issue node of null throws GithubError', () => {
+  const gh = fake(good({ data: { repository: { issue: null } } }));
+  assert.throws(() => pulls.closingPulls(gh, SLUG, 7), (e) => e instanceof GithubError);
+});

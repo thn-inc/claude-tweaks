@@ -21,7 +21,7 @@ On a machine where nothing was chosen and no keychain item exists, `engine statu
 |---|---|
 | `contents: write` | clone, fetch, push its branch, read files, branches and the claim, write the claim, create and delete a branch, write a file on a branch, squash merge |
 | `issues: write` | read an issue, its labels, comments and history, list and search issues, file, label, comment, close and reopen |
-| `pull_requests: write` | open and close its pull request; find, read, list the files of and read the diff of a pull request |
+| `pull_requests: write` | open and close its pull request; find, read, list the files of and read the diff of a pull request; find the pull requests that close an issue |
 | `metadata: read` | read the repository, a branch, its rules and a ruleset, list the repositories a token sees, and read a commenter's permission (whose word counts) |
 | `actions: read` | find the CI run its pull request started, read the result of a named job, and read a failing job's output |
 | `checks: read` | none today: the hub asks for it, and no call of the client uses it |
@@ -363,9 +363,9 @@ github: example-app[bot] · token from the hub · good for 60 min
   read the rules on the default branch        2/3 ok, 1 answered 404 (no ruleset on the default branch)
   close a pull request                        2/2 ok
   squash merge one and close its issue        4/4 ok
-  the remaining calls of the client           22/22 ok
+  the remaining calls of the client           23/23 ok
   the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
-  every call of the client                    53/53 made
+  every call of the client                    54/54 made
 identity proof: green
 ```
 
