@@ -104,7 +104,7 @@ const { pathReason } = require('./door');
 const { loadRelease } = require('./release');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
-const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
+const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
@@ -413,6 +413,47 @@ function planCheckPhase(s, cp) {
   }
 }
 
+// The planner's split of one task (#7022): a read-only worker handed the plan brief, the done-when lines, the written plan and
+// the task `cp.splitting` names, with that task's files. `ends` are the split's own ends (startSplit begins them empty). Its
+// tries used hold the item no-valid-card at plan · split; a visit too large to start gives the item back as large at once,
+// with no launch. A passed split writes the changed plan (judgeSplit), and the plan check reads it again.
+async function splitPhase(s, cp) {
+  const step = planMod.splitStep(s.proc);
+  const ends = cp.ends;
+  const verdict = tries.afterEnds({ ends, silences: cp.restarts.silences || 0, tries: step.tries });
+  if (verdict.kind === 'fault') return silenceFault(s, cp, PLAN_SPLIT);
+  if (verdict.kind === 'hold') {
+    return hold(s, {
+      reason: 'no-valid-card', where: PLAN_SPLIT, checked: 'both tries of plan · split ended',
+      found: [`plan · split used its ${step.tries} tries, each ending with no valid split or a dead process`],
+    });
+  }
+  const admitted = admittedForPlan(s);
+  const plan = writtenPlan(s);
+  ensureCopy(s, cp); // the task's files are read from the working copy
+  const n = cp.splitting;
+  const doneWhen = planMod.doneWhenLines(admitted.issue.body);
+  const { input, fits, size } = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir });
+  if (!fits) {
+    s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${size.tokens} tokens, the visit may be ${size.may}`);
+    return giveBack.giveBack(s, cp, { where: 'plan', need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), built: null, route: cp.route });
+  }
+  const tryNo = ends.length + 1;
+  const { gate, pick } = await pickGate(s, PLAN_SPLIT, splitModel(cp.models[PLAN_SPLIT.step]).model);
+  if (gate) return gate;
+  s.picked = pick ? pick.account : null;
+  const held = await accountFor(s, cp, PLAN_SPLIT);
+  if (held) return held;
+  if (await stopped(s.signal)) return interruptedEnd(s);
+
+  const { name, startedAt, ctx } = startWorker(s, cp, PLAN_SPLIT, { prefix: 'split', tryNo, step, extra: { ends }, pick });
+  let r;
+  try {
+    r = await planMod.runSplit({ ctx, try: tryNo, input: input.text, plan, n, doneWhen, signal: s.signal });
+  } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
+  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: PLAN_SPLIT, ends, account: pick && pick.account });
+}
+
 // ---- Build ----
 
 // A changed process version: the tiers are resolved again, with the policy on main now, and Build starts again (no trip
@@ -625,6 +666,24 @@ function judgePlan(s, cp, r, ends) {
   return { entry, patch: { ends: next, last: { ...PLAN_WRITE, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep } };
 }
 
+// The split's end (plan.js splitEnd): `ends` are the split's own ends. A passed split writes the changed plan to plan.json,
+// scrubbed, before the closing move, and uses one of the item's splits, even when the reply left the task as it was; the plan
+// check reads the plan again next. A ceiling gives the item back at Plan as large, at once.
+function judgeSplit(s, cp, r, ends) {
+  const end = planMod.splitEnd(r);
+  if (end.early) return end.early;
+  if (end.ceiling) return { givesBack: { where: 'plan', need: 'large', words: 'the split visit ended at the ceiling', built: null, route: cp.route } };
+  if (end.passed) {
+    const changed = end.plan;
+    planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
+    return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
+  }
+  const { entry } = end;
+  const keep = without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']);
+  const next = [...ends, entry];
+  return { entry, patch: { ends: next, last: { ...PLAN_SPLIT, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep } };
+}
+
 // What a worker's end was (judge-try.js buildEnd) -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
 // It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
 // reads nothing from GitHub: a failed read must not cost a worker that finished.
@@ -646,14 +705,15 @@ function judge(s, cp, r) {
 // whatever the judging of it came to: `finished` for ended and ceiling, else `interrupted` with the launcher's reason. A
 // launcher that gave no outcome, or an end whose tokens cannot be read (a `finished` event needs them), is `interrupted`
 // `launch-error`, or the stop's word when the engine was stopped.
-// `where` is Build's implement, Review's read or the plan station's write (`ends` then the visit's review or plan ends); a
+// `where` is Build's implement, Review's read or the plan station's write or split (`ends` then the visit's review, plan or split ends); a
 // valid reply's readings ride on its finished event, a written plan's `passed` and task count on its. `account`, the picked
 // one (#6556), rides on the closing event.
 async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends, account = null }) {
   const review = where === READ;
-  const plan = where === PLAN_WRITE;
+  const split = where === PLAN_SPLIT;
+  const plan = where === PLAN_WRITE || split;
   const word = stepColumn(where);
-  const allTries = review ? readStep(s.proc).tries : plan ? planMod.planStep(s.proc).tries : s.step.tries;
+  const allTries = review ? readStep(s.proc).tries : split ? planMod.splitStep(s.proc).tries : plan ? planMod.planStep(s.proc).tries : s.step.tries;
   const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
   const ended = r.outcome === 'ended' || r.outcome === 'ceiling';
@@ -668,7 +728,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
     const gives = admitted ? judgeTry.givesBackAtBuild(r, { wider: admitted.wider === true }) : null;
     // the item's route rides on the ending: a small item's comment closes on the price of another build, not of a plan too
     if (gives) end = { givesBack: { ...gives, route: typeof admitted.route === 'string' ? admitted.route : null } };
-    else end = review ? judgeReview(s, cp, r, ends) : plan ? judgePlan(s, cp, r, ends) : judge(s, cp, r);
+    else end = review ? judgeReview(s, cp, r, ends) : split ? judgeSplit(s, cp, r, ends) : plan ? judgePlan(s, cp, r, ends) : judge(s, cp, r);
   } catch (err) { end = { fault: `the checks after ${review ? 'review' : plan ? 'plan' : 'build'} could not be made: ${messageOf(err)}` }; }
   const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...(account ? { account } : {}), ...extra });
   const over = { worker: null, engine: null };
@@ -678,10 +738,11 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
   if (end.givesBack) {
     // the worker is over and its tokens are counted by its finished event; `last`, `ends` and `restarts` stay, so a stop before the act repeats the try
-    const { need, words, built, route } = end.givesBack;
+    const { where: at = 'build', need, words, built, route } = end.givesBack;
     mv(s, over, closer);
-    s.say(`${word}${r.outcome} · card ${r.card.status} · Needs: ${need} · try ${tryNo} of ${allTries}`);
-    return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'build', need, words, built, route, spent: giveBack.spentOf(s) });
+    // a split's end carries no card: its line names the need alone
+    s.say(`${word}${r.outcome}${r.card ? ` · card ${r.card.status}` : ''} · Needs: ${need} · try ${tryNo} of ${allTries}`);
+    return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: at, need, words, built, route, spent: giveBack.spentOf(s) });
   }
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
@@ -740,6 +801,10 @@ function silenceFault(s, cp, where) {
   else if (where === PLAN_WRITE) {
     const ends = (cp.ends || []).filter((e) => e.reason !== 'silence');
     reset = { ends, last: { ...PLAN_WRITE, try: ends.length } };
+  } else if (where === PLAN_SPLIT) {
+    // plan · split as plan · write: its silence ends rewound, the split's other ends kept (checkpoint.phaseOf: split)
+    const ends = (cp.ends || []).filter((e) => e.reason !== 'silence');
+    reset = { ends, last: { ...PLAN_SPLIT, try: ends.length } };
   }
   put(s, { restarts: without(cp.restarts, ['silences']), ...reset });
   return { ...faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
@@ -1144,7 +1209,7 @@ async function routePhase(s, cp) {
 // event, one more on the count, and repeat that step. -> null to go on, else a result.
 async function recoverRestart(s, cp) {
   const isTest = !cp.worker;
-  const where = isTest ? AFFECTED : ({ [keyOf(READ)]: READ, [keyOf(PLAN_WRITE)]: PLAN_WRITE })[cp.worker.step] || IMPLEMENT;
+  const where = isTest ? AFFECTED : ({ [keyOf(READ)]: READ, [keyOf(PLAN_WRITE)]: PLAN_WRITE, [keyOf(PLAN_SPLIT)]: PLAN_SPLIT })[cp.worker.step] || IMPLEMENT;
   const key = keyOf(where);
   const held = await accountFor(s, cp, where, { all: true });
   if (held) return held;
@@ -1249,6 +1314,7 @@ async function drive(s) {
     else if (phase === 'workspace') out = await workspacePhase(s, cp);
     else if (phase === 'plan') out = await planPhase(s, cp);
     else if (phase === 'plan-check') out = planCheckPhase(s, cp);
+    else if (phase === 'split') out = await splitPhase(s, cp);
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);

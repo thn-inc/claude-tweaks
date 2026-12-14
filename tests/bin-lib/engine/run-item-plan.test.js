@@ -528,3 +528,142 @@ test('AC14.1: with the real act and a fake GitHub, a network need posts the draw
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-given-back widgets#7 network -->');
   noBuildTask(w);
 });
+
+// ---- the planner split (#7022) ----
+
+const planCheckMod = require(path.join(LIB, 'engine', 'plan-check'));
+const splitEvents = (w) => planEvents(w).filter((e) => e.step === 'split');
+// task `n`s that do not fit a build visit until the plan holds `until` tasks (checkPlan reads only `fits`)
+const tooBigUntil = (t, ns, until = 5) => t.mock.method(planCheckMod, 'sizeOfTaskFor', () => (task, plan) => ({ fits: !(ns.includes(task.n) && plan.tasks.length < until) }));
+// a split reply of two smaller tasks in place of task 2 (done-when line 2 each), and one that leaves task 2 as it was
+const twoOf2 = () => reply({ v: 1, tasks: [aTask(2, { title: 'task 2a' }), aTask(3, { title: 'task 2b', doneWhen: [2] })] });
+const sameTask2 = () => reply({ v: 1, tasks: [aTask(2)] });
+const stationLine = (e) => `${e.kind}:${e.step}#${e.try}${e.outcome && e.step !== 'write' ? `=${e.outcome}` : ''}`;
+
+test('AC6.1 AC6.2 run: task 2 does not fit, one split of two smaller tasks, the plan is checked again and passes: splits 1, 5 tasks', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), twoOf2());
+  const r = await go(w);
+  unknownStep(r);
+  assert.deepStrictEqual(planEvents(w).map(stationLine), [
+    'started:write#1', 'finished:write#1',
+    'finished:check#1=split',
+    'started:split#1', 'finished:split#1=passed',
+    'finished:check#1=passed',
+  ]);
+  for (const e of planEvents(w)) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
+  assert.strictEqual(splitEvents(w)[1].tasks, 5);
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split']);
+  const cp = w.cp();
+  assert.strictEqual(cp.splits, 1);
+  assert.strictEqual(cp.splitting, undefined);
+  assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
+  const written = JSON.parse(fs.readFileSync(planFile(w), 'utf8'));
+  assert.deepStrictEqual(written.tasks.map((x) => x.title), ['task 1', 'task 2a', 'task 2b', 'task 3', 'task 4']);
+  assert.deepStrictEqual(written.tasks.map((x) => x.n), [1, 2, 3, 4, 5]);
+});
+
+test('AC7.1: splitTask with splits at 2 returns give-back-large no-split-left and launches no planner', async (t) => {
+  const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'check', try: 1 }, planState: 'written', splits: 2 } });
+  const before = w.cp();
+  const s = { proc, itemDir: w.itemDir }; // no move is made: none would reach a state with no engine
+  assert.deepStrictEqual(planCheckMod.splitTask(s, before, 2), { kind: 'give-back-large', cause: 'no-split-left' });
+  assert.deepStrictEqual(w.cp(), before);
+  assert.strictEqual(w.launches.length, 0);
+});
+
+test('AC7.2: a third split asked by the check gives the item back as large, no-split-left', async (t) => {
+  tooBigUntil(t, [2], Infinity); // task 2 never fits: each split leaves it as it was, and still uses a split
+  const w = await mediumAt(t, { wider: true });
+  w.queue.push(reply(), sameTask2(), sameTask2());
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'split', 'given-back']);
+  assert.deepStrictEqual(splitEvents(w).filter((e) => e.kind === 'finished').map((e) => e.outcome), ['passed', 'passed']);
+  assert.strictEqual(givenComments(w)[0].body.split('\n')[0], `The engine gives this item back: ${planCheckMod.largeWords('no-split-left', proc, 'plan')}.`);
+  noBuildTask(w);
+});
+
+test('AC9.3: tasks 2 and 4 that do not fit split task 2 first', async (t) => {
+  tooBigUntil(t, [2, 4]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), twoOf2());
+  unknownStep(await go(w));
+  assert.strictEqual(w.launches[1].name.split('-')[0], 'split');
+  assert.ok(w.launches[1].input.includes('## The task to split\nTask 2'), w.launches[1].input);
+});
+
+test('AC10.1: a split reply that is not JSON, then one that is: two plan.split launches and the plan is checked again', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), { reply: 'not json' }, twoOf2());
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
+  assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=ended', 'started:split#2', 'finished:split#2=passed']);
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
+  assert.strictEqual(w.cp().splits, 1);
+});
+
+test('AC10.2: two invalid split replies hold the item no-valid-card at plan · split and no build.task visit starts', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), { reply: 'not json' }, { reply: '{"v":1,"tasks":[]}' });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'held');
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
+  const held = w.events().filter((e) => e.kind === 'held');
+  assert.deepStrictEqual(held.map((e) => [e.reason, e.station, e.step]), [['no-valid-card', 'plan', 'split']]);
+  assert.deepStrictEqual(shapes.validateEvent(held[0]), { ok: true, errors: [] });
+  assert.strictEqual(w.cp().splits, undefined, 'no split was used');
+  noBuildTask(w);
+});
+
+test('a split visit at the ceiling gives back as large at once', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t, { wider: true });
+  w.queue.push(reply(), { outcome: 'ceiling', reason: 'turns' });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split']);
+  assert.strictEqual(givenComments(w)[0].body.split('\n')[0], 'The engine gives this item back: the split visit ended at the ceiling.');
+  const given = w.events().filter((e) => e.kind === 'given-back');
+  assert.deepStrictEqual(given.map((e) => [e.where, e.need]), [['plan', 'large']]);
+  assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=ceiling']);
+  noBuildTask(w);
+});
+
+test('a split visit too large to start gives back as large with no launch', async (t) => {
+  const w = await mediumAt(t, { wider: true });
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000)); // task 2 fits no build visit, nor the split visit
+  const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
+  w.queue.push(reply(withTask2({ files: ['src/big.js'] })));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'given-back');
+  assert.strictEqual(act.mock.callCount(), 1);
+  const [, , args] = act.mock.calls[0].arguments;
+  assert.deepStrictEqual([args.where, args.need, args.words, args.built], ['plan', 'large', 'the split visit is too large to start', null]);
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan']);
+  assert.deepStrictEqual(splitEvents(w), []);
+});
+
+test('a kill during the split worker repeats plan · split', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  await new Promise((resolve, reject) => {
+    w.queue.push(reply(), { hang: true, onHang: () => resolve() });
+    go(w).then(() => resolve(), reject); // never settles once the split worker hangs: the engine is killed there
+  });
+  assert.strictEqual(w.cp().worker.step, 'plan.split');
+  secondEngine(w);
+  w.queue.push(twoOf2());
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
+  const interrupted = w.events().filter((e) => e.kind === 'interrupted');
+  assert.deepStrictEqual(interrupted.map((e) => [e.station, e.step, e.try, e.reason]), [['plan', 'split', 1, 'engine-restart']]);
+  assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'interrupted:split#1', 'started:split#1', 'finished:split#1=passed']);
+  const cp = w.cp();
+  assert.strictEqual(cp.splits, 1);
+  assert.strictEqual(cp.restarts['plan.split'], undefined);
+});
