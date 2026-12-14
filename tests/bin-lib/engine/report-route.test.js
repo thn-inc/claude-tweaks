@@ -571,3 +571,97 @@ test('other acts: a failed read marks only its own act, a notRead readyAt or sta
   const o = rr.readOtherActs({ githubFor: () => g, repos: ['a/b'], window: win, stamps: { ok: false, error: 'scored.json is missing' }, readyAt: { notRead: 'HTTP 500' } });
   assert.deepStrictEqual(o, { madeReady: { notRead: 'HTTP 500' }, scoresStarted: { notRead: 'scored.json is missing' }, stampsCommitted: { notRead: 'HTTP 403' } });
 });
+
+// ---- doorFigures (Task 6) ----
+const dk = (list) => ({ items: new Map(list.map((f) => [f.key, f])), events: list.flatMap((f) => f.events) });
+const entryOf = (f, o = {}) => ({ key: f.key, number: f.number, closedAt: '2027-01-15T00:00:00Z', order: null, olderRelease: false, givenBack: false, ...o });
+const door = (list, o = {}) => rr.doorFigures({ facts: dk(list), window: WIN, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, small: { median: 1.918 }, medium: { median: 5.2 }, editLeftOpen: 0, now: NOW, ...o });
+const gb = (need, where = 'build') => ({ kind: 'given-back', need, where, points: 1, at: '2027-01-13T10:00:00Z' });
+
+test('door: given back by need and where, costed at the baseline medians', () => {
+  const list = [
+    ...Array.from({ length: 3 }, () => item({ route: 'medium', merged: false, extra: [gb('network')] })),
+    ...Array.from({ length: 2 }, () => item({ route: 'small', merged: false, extra: [gb('large', 'plan')] })),
+  ];
+  const d = door(list).givenBack;
+  assert.strictEqual(d.byNeed.network, 3);
+  assert.strictEqual(d.byNeed.large, 2);
+  assert.strictEqual(d.build, 3);
+  assert.strictEqual(d.plan, 2);
+  assert.strictEqual(d.mediumCount, 3);
+  assert.strictEqual(d.smallCount, 2);
+  assert.strictEqual(d.mediumCost, 15.6);
+  assert.strictEqual(d.smallCost, 3.8);
+  assert.deepStrictEqual(Object.keys(d.byNeed), [...require(path.join(LIB, 'report')).DOOR_NEEDS]);
+});
+
+test('door: given-back events outside the window are not counted; no baseline gives no cost', () => {
+  const out = item({ route: 'medium', merged: false, extra: [{ ...gb('network'), at: '2027-03-01T00:00:00Z' }] });
+  const d = door([out], { medium: null }).givenBack;
+  assert.strictEqual(d.byNeed.network, 0);
+  assert.strictEqual(d.mediumCost, null);
+});
+
+test('door: held with a need the table does not name groups the builder\'s words', () => {
+  const held = (t) => item({ route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', text: t }] });
+  const d = door([held('The engine holds.\nThe builder says, not checked: needs a docker daemon'), held('The builder says, not checked: needs a docker daemon'), held('The builder says, not checked: needs a key'), held('no marker here')]);
+  assert.deepStrictEqual(d.unnamedNeeds, { count: 3, words: [['needs a docker daemon', 2], ['needs a key', 1]] });
+});
+
+test('door: sent back groups the engine\'s own note; edits left and set aside are counted', () => {
+  const a = item({ route: 'small', extra: [{ kind: 'sent-back', to: 'build', reason: 'x', note: 'too many files' }, { kind: 'sent-back', to: 'build', reason: 'x', note: 'too many files' }, { kind: 'sent-back', to: 'build', reason: 'x' }, { kind: 'decided', decision: 'accept', editsLeft: 2 }] });
+  const b = item({ route: 'small', merged: false, extra: [{ kind: 'sent-back', to: 'build', reason: 'x', note: 'a limit' }, { kind: 'decided', decision: 'set-aside' }] });
+  const d = door([a, b], { editLeftOpen: 4 });
+  assert.deepStrictEqual(d.sentBackNotes, [['too many files', 2], ['a limit', 1]]);
+  assert.strictEqual(d.editsLeft, 2);
+  assert.strictEqual(d.editIssuesOpen, 4);
+  assert.strictEqual(d.setAside, 1);
+});
+
+test('door: the session lane by the engine\'s latest refusal reason, largest first', () => {
+  const mk = (reasons) => item({ route: 'small', merged: false, extra: reasons.map((r) => ({ kind: 'refused', reason: r })) });
+  const l = [mk(['large']), mk(['not-small', 'large']), mk(['large']), mk(['blocked'])];
+  const lane = { bySize: { small: l.map((f) => entryOf(f)), medium: [] }, givenBack: [] };
+  assert.deepStrictEqual(door(l, { lane }).laneByReason, [['large', 3], ['blocked', 1]]);
+});
+
+test('door: waited for a session pull over a day', () => {
+  const refused = (at) => item({ route: 'small', merged: false, at, extra: [{ kind: 'refused', reason: 'large', at }] });
+  const slow = refused('2027-01-14T00:00:00Z');
+  const quick = refused('2027-01-15T00:00:00Z');
+  const lane = { bySize: { small: [entryOf(slow, { closedAt: '2027-01-15T07:00:00Z', olderRelease: true }), entryOf(quick, { closedAt: '2027-01-15T02:00:00Z' })], medium: [] }, givenBack: [] };
+  const d = door([slow, quick], { lane }).waitedOverDay;
+  assert.deepStrictEqual(d, { count: 1, longestMs: 31 * 3600e3, lastClaimOlder: true });
+});
+
+test('door: an unread lane gives no lane rows', () => {
+  const d = door([], { lane: { notRead: 'HTTP 403' } });
+  assert.deepStrictEqual(d.laneByReason, { notRead: 'HTTP 403' });
+  assert.deepStrictEqual(d.waitedOverDay, { notRead: 'HTTP 403' });
+});
+
+function issuesGithub({ byRepo, fail }) {
+  const calls = [];
+  return { calls, api(args, call) {
+    calls.push({ args, call });
+    assert.strictEqual(call, 'list open issues');
+    if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
+    const nodes = byRepo.map((labels, i) => ({ number: i + 1, title: 't', labels: { nodes: labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
+    return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
+  } };
+}
+
+test('readEditLeftOpen: counts open issues carrying edit-left across repositories', () => {
+  const g = issuesGithub({ byRepo: [['edit-left'], ['bug'], ['edit-left', 'x']] });
+  assert.strictEqual(rr.readEditLeftOpen({ githubFor: () => g, repos: ['a/b', 'c/d'] }), 4);
+  assert.strictEqual(g.calls.length, 2);
+});
+
+test('an edit-left read failing is not read only for its row', () => {
+  const n = rr.readEditLeftOpen({ githubFor: () => issuesGithub({ byRepo: [], fail: true }), repos: ['a/b'] });
+  assert.deepStrictEqual(n, { notRead: 'HTTP 403' });
+  const a = item({ route: 'small', extra: [{ kind: 'decided', decision: 'accept', editsLeft: 1 }] });
+  const d = door([a], { editLeftOpen: n });
+  assert.deepStrictEqual(d.editIssuesOpen, { notRead: 'HTTP 403' });
+  assert.strictEqual(d.editsLeft, 1);
+});

@@ -428,4 +428,69 @@ function readOtherActs({ githubFor, repos, window, stamps, readyAt }) {
   return { madeReady, scoresStarted, stampsCommitted };
 }
 
-module.exports = { scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+const DAY = 24 * 3600e3;
+const NEED_LINE = 'The builder says, not checked: ';
+const issues = require('./issues');
+const files = require('./files');
+const { REASON_WORDS } = require('./door');
+// [[text, n]], largest first, ties by text
+const tally = (texts) => {
+  const by = new Map();
+  for (const t of texts) by.set(t, (by.get(t) || 0) + 1);
+  return [...by].sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1));
+};
+const latestRefusal = (f) => f.events.filter((e) => e.kind === 'refused').reduce((a, e) => (a === null || Date.parse(e.at) >= Date.parse(a.at) ? e : a), null);
+
+// The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeftOpen's, `small`/`medium`
+// the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
+function doorFigures({ facts, window, lane, small, medium, editLeftOpen, now }) {
+  if (!window || window.state !== 'on') return null;
+  const { givenBackCounts } = require('./report'); // required late: report.js is the one that will require this file
+  const from = Date.parse(window.start);
+  const end = Date.parse(window.end);
+  const inWindow = (e) => { const t = Date.parse(e.at); return t >= from && t <= end; };
+  const items = [...facts.items.values()];
+  const events = items.flatMap((f) => f.events).filter(inWindow);
+  const counts = givenBackCounts(events);
+  const base = (b) => (b && typeof b.median === 'number' ? b.median : null);
+  const routed = (route) => items.filter((f) => routeOf(f) === route && f.events.some((e) => e.kind === 'given-back' && inWindow(e))).length;
+  const cost = (n, b) => (b === null ? null : round1(n * b));
+  const mediumCount = routed('medium');
+  const smallCount = routed('small');
+  const laneRead = Boolean(lane) && lane.notRead === undefined;
+  const byKey = new Map(items.map((f) => [f.key, f]));
+  const laneEntries = laneRead ? [...(lane.bySize.small || []), ...(lane.bySize.medium || [])] : [];
+  const refused = laneEntries.map((x) => [x, byKey.has(x.key) ? latestRefusal(byKey.get(x.key)) : null]).filter(([, r]) => r !== null);
+  // the wait ends at the item's merge by the session lane, the nearest reading of its session claim the lane entries carry
+  const waits = refused.map(([x, r]) => Date.parse(x.closedAt) - Date.parse(r.at)).filter((ms) => ms > DAY);
+  const newest = laneEntries.filter((x) => typeof x.closedAt === 'string').sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))[0];
+  const needWords = events.filter((e) => e.kind === 'held' && typeof e.text === 'string')
+    .map((e) => e.text.split('\n').map((l) => l.trim()).find((l) => l.startsWith(NEED_LINE)))
+    .filter((l) => l !== undefined).map((l) => files.collapse(l.slice(NEED_LINE.length), 200));
+  return {
+    laneByReason: laneRead ? tally(refused.map(([, r]) => REASON_WORDS[r.reason] || r.reason)) : { notRead: lane && lane.notRead },
+    givenBack: { ...counts, mediumCount, smallCount, mediumCost: cost(mediumCount, base(medium)), smallCost: cost(smallCount, base(small)) },
+    setAside: items.filter((f) => f.events.some((e) => (e.kind === 'decided' && e.decision === 'set-aside' || e.setAside === true) && inWindow(e))).length,
+    unnamedNeeds: { count: needWords.length, words: tally(needWords) },
+    editsLeft: events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number').reduce((n, e) => n + e.editsLeft, 0),
+    editIssuesOpen: editLeftOpen,
+    sentBackNotes: tally(events.filter((e) => e.kind === 'sent-back' && typeof e.note === 'string' && e.note !== '').map((e) => files.collapse(e.note, 200))),
+    waitedOverDay: laneRead ? { count: waits.length, longestMs: waits.length ? Math.max(...waits) : 0, lastClaimOlder: newest ? newest.olderRelease === true : null } : { notRead: lane && lane.notRead },
+  };
+}
+
+// repos: slugs -> the number of open issues labelled `edit-left` (one paged call per repository), or { notRead } when a read fails.
+function readEditLeftOpen({ githubFor, repos }) {
+  let n = 0;
+  for (const repo of repos) {
+    try {
+      n += issues.listOpenIssues(githubFor(repo), repo, { labels: ['edit-left'] }).issues.filter((i) => i.labels.includes('edit-left')).length;
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  return n;
+}
+
+module.exports = { doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
