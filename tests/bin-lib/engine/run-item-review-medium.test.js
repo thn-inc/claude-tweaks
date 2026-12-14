@@ -14,7 +14,8 @@ const planMod = require(path.join(LIB, 'engine', 'plan'));
 const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
-const { go, edit, secondEngine } = require('./run-item-harness');
+const { go, edit, secondEngine, trunkCommit } = require('./run-item-harness');
+const settings = require(path.join(LIB, 'engine', 'settings'));
 const mergeHarness = require('./merge-harness');
 const mergeMod = require(path.join(LIB, 'engine', 'merge'));
 const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
@@ -872,5 +873,23 @@ test('a kill between the split\'s writes replays without shifting the notes twic
   assert.deepStrictEqual(calls, [6], 'the task is split once');
   assert.deepStrictEqual(notesOf(w), [['f1', 6, 7], ['f2', 8, undefined]], 'never shifted twice');
   assert.deepStrictEqual(w.cp().tasks.built, [1, 2, 3, 4, 5, 6, 7, 8]);
+  validAll(w);
+});
+
+test('a merge from main between a split note\'s tasks leaves main\'s files out of the note\'s fix: each task adds only the files it changed itself', async (t) => {
+  const w = await twoNotesAtTask(t);
+  // "Branches up to date" on, and main moves while the first split task's Test runs: the second split task's visit merges main in
+  t.mock.method(settings, 'branchesSetting', () => ({ on: true }));
+  w.testQueue.push({ act: ({ w: world_ }) => { trunkCommit(world_, 'm.txt', 'from main\n'); } });
+  w.queue.push(ceilingAtContext(), fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/e.js': 400 }), fixWrites({ 'src/d.js': 400 }));
+  const calls = [];
+  assert.strictEqual((await go(w, { deps: { splitTask: splitTaskInTwo(w, calls), beforeStep: builtUpTo(6) } })).end, 'built-6');
+  const [part] = w.cp().reviewFix.notes;
+  assert.deepStrictEqual([part.partFiles, part.files], [['src/c.js'], undefined], 'the first split task\'s own files, no fix range yet');
+  assert.strictEqual((await go(w, { deps: { beforeStep: builtUpTo(7) } })).end, 'built-7');
+  const seven = w.events().filter((e) => e.kind === 'started' && e.step === 'task' && e.task.n === 7);
+  assert.deepStrictEqual(seven.map((e) => e.branchState), ['brought-up-to-date'], 'main was merged in before the second split task');
+  const [f1] = w.cp().reviewFix.notes;
+  assert.deepStrictEqual([f1.files, f1.partFiles], [['src/c.js', 'src/e.js'], undefined], 'never main\'s m.txt');
   validAll(w);
 });

@@ -876,13 +876,14 @@ function silenceFault(s, cp, where) {
 // after a visit read its screens and conventions from `from` only: the files in `kept` were checked by the visit that changed
 // them. A trip to a fresh branch cut from main (a change after the merge) starts the task again at that branch's commit.
 
-// The trip reasons that send a medium item back to a task (taskTrip); any other is left to tripBack's own path. A finding
-// (Review) and a red CI run (Merge) go to the current task, else the last, as a change does; a conflict builds the plan again
-// from its first task on the fresh branch.
-const TASK_TRIP_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'change', 'finding', 'ci-red', 'conflict']);
+// The trip reasons that send a medium item back to a task (taskTrip); any other is left to tripBack's own path. A red CI run
+// (Merge) goes to the current task, else the last, as a change does; a conflict builds the plan again from its first task on the
+// fresh branch. A medium item's finding never reaches tripBack: Review makes each note a task of its own (noteTrips, #7024), and
+// a fix read's notes are left as is (fixRouted).
+const TASK_TRIP_REASONS = Object.freeze(['tests-failed', 'convention-not-read', 'change', 'ci-red', 'conflict']);
 // The medium route's Review read records (#7024) removed from the checkpoint, so the changed change is read and sized again:
-// by tripBack's small path, and by taskTrip on a trip from Review or Merge, with resetTrips or to a fresh branch (checkpoint.js
-// names every move's effect).
+// by tripBack's small path, and by taskTrip on a trip from Merge (ci-red, conflict), with resetTrips or to a fresh branch
+// (checkpoint.js names every move's effect).
 const READ_RECORDS_CLEARED = Object.freeze({ reviewLeft: undefined, reviewFiles: undefined, reviewReads: undefined, reviewFix: undefined });
 
 // The commit a task's change is read from: the one it began at, or the last merge from main since (an item with no `from`, its base).
@@ -1061,19 +1062,22 @@ function builtWords(tasks, plan) {
 }
 
 // A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move. The last task
-// of a review note (#7024) records its fix in the same move: from its `start` to the tested commit, its files and its card.
+// of a review note (#7024) records its fix in the same move: from its `start` to the tested commit, its files and its card; an
+// earlier task a split made of the note adds its own files to the note's `partFiles` in that move.
 function taskPassed(s, cp, { plan, ms, fields, tree }) {
   const tasks = checkpoint.tasksOf(cp);
   const n = tasks.current;
   if (n === null) throw checkpoint.named('CHECKPOINT_INVALID', 'no task is current at its Test');
   const note = noteOfTask(cp, n);
   let fixed = {};
-  if (note && (note.last || note.n) === n) {
+  if (note) {
     try {
-      // a note a split made tasks n..last of: its files are every file changed since the commit its first task began at
-      const own = taskChanged(s, cp, tree);
-      const files = note.last !== undefined && note.last > note.n ? [...new Set([...own, ...workspace.changedFiles({ ...at(s), base: note.start, tree })])].sort() : own;
-      fixed = { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '' }) };
+      // each task of a note a split made tasks n..last of adds the files it changed itself (taskChanged: never what main brought
+      // in) to the note's partFiles; the last records the fix with all of them as its files
+      const files = [...new Set([...(note.partFiles || []), ...taskChanged(s, cp, tree)])].sort();
+      fixed = (note.last || note.n) === n
+        ? { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '', partFiles: undefined }) }
+        : { reviewFix: withNote(cp.reviewFix, note.id, { partFiles: files }) };
     } catch (err) {
       // as a trip's preparation: `engine` is cleared (no restart is counted) and the step is a fault of the setup, repeated next run
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
@@ -1141,9 +1145,9 @@ async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, st
     : { ...anchor, current: n, built: tasks.built.filter((m) => m !== n), trips: { ...tasks.trips, [n]: resetTrips ? 0 : used + 1 }, itemTrips: resetTrips ? 0 : tasks.itemTrips + 1 };
   const branchReset = freshBranch ? { branchVisits: { ...checkpoint.branchVisitsOf(cp), updated: false, conflictFiles: null }, branchUpdate: null, branchVisit: null } : {};
   // the Review read records (#7024) stay on a task's own trips (a note task's tests-failed trip reads from the commit it began
-  // at), and go with a trip from Review or Merge (a finding, a red CI run, a conflict: the change read was of a change that is
-  // changed now), a change answer's trip or a fresh branch, whose commits no recorded fix range names
-  const readReset = resetTrips || freshBranch || ['finding', 'ci-red', 'conflict'].includes(reason) ? READ_RECORDS_CLEARED : {};
+  // at), and go with a trip from Merge (a red CI run, a conflict: the change read was of a change that is changed now), a change
+  // answer's trip or a fresh branch, whose commits no recorded fix range names
+  const readReset = resetTrips || freshBranch || ['ci-red', 'conflict'].includes(reason) ? READ_RECORDS_CLEARED : {};
   mv(s, {
     visit, ends: [], restarts: {}, last: { ...TASK, try: 0 }, tasks: next, startTree, startCard, worker: null, engine: null,
     ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...branchReset, ...readReset, ...patch,

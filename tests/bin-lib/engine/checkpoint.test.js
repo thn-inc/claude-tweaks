@@ -613,6 +613,9 @@ test('#7024: renumberNotesAfterSplit numbers the review notes as renumberAfterSp
   assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 10 }), { ...fix, notes: [{ id: 'a', n: 4 }, { id: 'b', n: 6, last: 8, start: 's' }, { id: 'c', n: 9, last: 10 }] });
   // a task that is no note's shifts the notes after it
   assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 2, of: 8, newOf: 9 }).notes.map((x) => [x.n, x.last]), [[5, undefined], [7, undefined], [8, 9]]);
+  // a middle task of a split note split again: the note keeps its n, its last grows
+  const three = { base: 'b', sent: 1, notes: [{ id: 'm', n: 6, last: 8, partFiles: ['x.js'] }, { id: 'z', n: 9 }] };
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(three, { n: 7, of: 9, newOf: 11 }).notes, [{ id: 'm', n: 6, last: 10, partFiles: ['x.js'] }, { id: 'z', n: 11 }]);
   // a split note's last task split again: its last grows
   assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 8, of: 8, newOf: 10 }).notes.map((x) => [x.n, x.last]), [[4, undefined], [6, undefined], [7, 10]]);
   assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 8 }), fix);
@@ -654,6 +657,9 @@ test('#7024: the review keys round-trip in their shapes and a wrong shape is ref
   bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, reads: -1 }] });
   bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, start: 5 }] });
   bad('reviewFix', { ...fix, notes: [{ n: 1 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: [1] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: 'x.js' }] });
+  put({ reviewFix: { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: ['x.js'] }] } });
   put({ reviewFix: { base: 'a', notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: ['x'], card: 'c' }], sent: 0 } });
 });
 
