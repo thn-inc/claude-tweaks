@@ -1625,9 +1625,89 @@ test('a held split with no try launched since the last split is scored and revie
     assert.strictEqual(tasksOfName(l).length, 1);
     assert.strictEqual(splitsOf(l).length, 3);
     assert.match(r.line.held, /^no usable split in 2 tries/);
-    assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
-    assert.ok(l.inner.calls.some((c) => c.name.startsWith('review-')), 'Review still reads the held tree');
+    // the split task's first task starts from the last committed tree (taskPhase's renumbering): nothing was committed, so the
+    // tree the held split left is the base's, the ceiling try's edits are no task's, and Review has no diff to read and no card
+    assert.deepStrictEqual(r.line.filesChanged, []);
+    assert.ok(!l.inner.calls.some((c) => c.name.startsWith('review-')), 'no Review of an empty tree');
   } finally { taskMod.sizeTaskVisit = real; }
+});
+
+// The final review's fix wave (#7023). A launcher over taskLauncher whose reviewer replies replyOf(k) on its k-th launch.
+function reviewing(l, replyOf) {
+  let k = 0;
+  const fn = async (opts) => {
+    if (!opts.name.startsWith('review-')) return l(opts);
+    k += 1;
+    fn.reviews.push(opts);
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: replyOf(k) })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`) };
+  };
+  fn.reviews = [];
+  return fn;
+}
+
+test('a finding after Review on the medium route goes back to the last task through taskBuilds, never build.implement, and Review reads again', async () => {
+  const tasks = taskLauncher();
+  const l = reviewing(tasks, (k) => (k === 1 ? openReply() : FIXED_REPLY));
+  const runner = fakeRunner();
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const visits = tasksOfName(tasks);
+  assert.deepStrictEqual(visits.map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-3']);
+  assert.match(visits[3].input, /### finding\n/);
+  assert.strictEqual(tasks.inner.calls.filter((c) => c.name.startsWith('build-')).length, 0, 'no build.implement visit');
+  assert.strictEqual(runner.calls.length, 6, "three tasks' Tests and the whole change's, then task 3's again and the whole change's");
+  assert.strictEqual(l.reviews.length, 2);
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test('a task whose worker ends done with no change commits nothing and goes to its own Test', async () => {
+  const l = taskLauncher({ taskEnd: (n) => (n === 2 ? { edit: false } : {}) });
+  const runner = fakeRunner();
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3'], 'one try a task');
+  assert.strictEqual(runner.calls.length, 4, "each task's Test, task 2's too, then the whole change's");
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js', 'src/c.js']);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test("a split after a ceiling starts the split's first task from the last committed tree, not the ceiling try's edits", async () => {
+  const split = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/a.js'])] };
+  const l = taskLauncher({ plan: PLAN, splitReply: () => JSON.stringify(split), taskEnd: (n, k) => (n === 1 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const after = tasksOfName(l)[1];
+  assert.strictEqual(after.name.replace(/-\d+$/, ''), 'task-42-1');
+  assert.ok(!after.input.includes('task 1 try 1'), "the ceiling try's edit is not in the next task's start");
+});
+
+test("a split at Build priced: the split's tokens under the split model, every task visit's under the task model, the plan's under the write model; noSplitLeft decides", async (t) => {
+  const models = { ...MEDIUM_MODELS, write: { model: 'opus', effort: 'high' }, read: { model: 'opus', effort: 'medium' }, split: { model: 'haiku', effort: 'low' }, task: { model: 'fable', effort: 'medium' }, implement: { model: 'sonnet', effort: 'medium' } };
+  const weights = { opus: WEIGHT(1e6), haiku: WEIGHT(1e7), fable: WEIGHT(1e8), sonnet: WEIGHT(1e9) };
+  const spy = t.mock.method(planCheckMod, 'noSplitLeft');
+  const split = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/a.js'])] };
+  const l = taskLauncher({ plan: PLAN, splitReply: () => JSON.stringify(split), taskEnd: (n, k) => (n === 1 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ launcher: l, route: 'medium', models, weights });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l)[0].model, 'haiku');
+  assert.ok(tasksOfName(l).every((c) => c.model === 'fable'));
+  // the plan (opus), three task visits (fable, x100), the split (haiku, x10), Review (opus): nothing under implement's sonnet
+  near(r.line.points, 10 + 3 * 1000 + 100 + 10);
+  assert.ok(spy.mock.calls.some((c) => c.arguments[1] === PROC), "the split at Build asks plan-check's noSplitLeft");
+});
+
+test('a replan after a split at Build with a task built gives the item back as large, as planCheckPhase does; no second plan visit', async () => {
+  const two = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/b.js'])] };
+  const l = taskLauncher({ plan: two, splitReply: () => JSON.stringify({ v: 1, tasks: [task(2, [])] }), taskEnd: (n, k) => (n === 2 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ fx: threeFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 1);
+  assert.strictEqual(l.calls.filter((c) => c.name.startsWith('plan-')).length, 1, 'no replan');
+  assert.strictEqual(r.line.givenBack, 'large', JSON.stringify(r.line));
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----
