@@ -1061,6 +1061,17 @@ test('a split note\'s first part rebuilt after the whole change\'s Test failed m
 
 // ---- the review-fix findings (#7024 review) ----
 
+test('a machine path in a note\'s text is scrubbed out of plan.json', async (t) => {
+  const w = await fiveAtReview(t);
+  const inEngine = path.join(w.dir, 'items');
+  w.reviewQueue.push(noteReply([{ where: 'src/a.js:2', text: `Read ${inEngine} first. Then fix it.` }]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  const written = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
+  assert.ok(!written.includes(w.dir), written);
+  assert.strictEqual(planTasks(w)[5].title, `Read ${path.join('<engine folder>', 'items')} first.`);
+  validAll(w);
+});
+
 const NOTE_3 = { where: 'src/a.js:3', text: 'The cache is never cleared. Clear it.' };
 const NOTE_4 = { where: 'src/b.js:2', text: 'The log line is noisy. Drop it.' };
 // A fake of plan-check's splitTask whose split goes through the real plan check: the split plan written, the item left at

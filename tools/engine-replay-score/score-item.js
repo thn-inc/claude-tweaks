@@ -573,7 +573,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       if (task.n !== made[i].n) stop(`review note ${f.id} would be task ${task.n}, not ${made[i].n}`);
       list.push(task);
     }
-    await step('Build', () => { planMod.writePlan(itemDir, { ...plan, tasks: list }); readPlan(); });
+    await step('Build', () => { planMod.writePlan(itemDir, planMod.scrubPlan({ ...plan, tasks: list }, planStation.scrub)); readPlan(); });
     fix = { notes: made };
     noteDoc = doc;
     tasks = { ...tasks, itemTrips: tasks.itemTrips + open.length, trips: { ...tasks.trips, ...Object.fromEntries(made.map((x) => [x.n, 0])) } };

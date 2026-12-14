@@ -1825,7 +1825,8 @@ async function noteTrips(s, cp, doc) {
       if (task.n !== note.n) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} would be task ${task.n}, not ${note.n}`);
       tasks.push(task);
     }
-    planMod.writePlan(s.itemDir, { ...plan, tasks });
+    // the note tasks' titles are the reviewer's words, which leave the machine on the acceptance comment: scrubbed as every plan write is
+    planMod.writePlan(s.itemDir, planMod.scrubPlan({ ...plan, tasks }, s.scrub));
     plan = writtenPlan(s);
   } else if (plan.tasks.length !== last) {
     throw checkpoint.named('CHECKPOINT_INVALID', `plan.json holds ${plan.tasks.length} tasks; the review notes' tasks are ${first} to ${last}`);
