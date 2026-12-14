@@ -256,11 +256,12 @@ function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failin
 }
 // What change and stop do on the hold at Test, naming the task and the tasks kept. A stop keeps one card on the issue: the
 // engine's card comment, the last worker's card (end.js postCard), never a card a task.
+const MEDIUM_STOP = `remove \`ready\`: the item returns to Shape. The engine removes its branch;\n${ANSWER_INDENT}the engine's one card comment, the last worker's card, stays on this issue.`;
 function testHoldEffects({ n, built }) {
   const none = built.length === 0;
   return {
     change: `task ${n} is tried again with your note; ${none ? 'no task is built yet.' : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} kept.`}`,
-    stop: `remove \`ready\`: the item returns to Shape. The engine removes its branch;\n${ANSWER_INDENT}the engine's one card comment, the last worker's card, stays on this issue.`,
+    stop: MEDIUM_STOP,
   };
 }
 
@@ -291,7 +292,9 @@ function builderSaysOf(s) {
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null, title, effects = null } = desc;
+  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null, title } = desc;
+  // a plain stop on a medium item removes its branch (end.js removesBranch), so every hold of one says so; a caller's own text wins
+  const effects = cp && cp.route === 'medium' ? { stop: MEDIUM_STOP, ...(desc.effects || {}) } : (desc.effects || null);
   const found = [...desc.found, ...branchLinesOf(cp)];
   const builderSays = builderSaysOf(s);
   const repoName = s.slug.split('/')[1];

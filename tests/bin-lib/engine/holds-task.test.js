@@ -160,3 +160,14 @@ test('a caller\'s effect text holding a path under the engine folder reaches the
   assert.ok(row.includes('<engine folder>/notes') && !row.includes(w.dir), row);
   assert.ok(r.text.split('\n').includes(`  /answer change <note>    ${row}`), r.text);
 });
+
+test('a medium item\'s hold other than Test says a stop removes the branch; a small item\'s keeps its text', (t) => {
+  const { s } = state(t);
+  const at = { reason: 'gap', where: { station: 'build', step: 'implement' }, found: ['x'], checked: 'a check' };
+  const medium = holds.ask(s, { asked: 0, route: 'medium' }, at);
+  const stop = medium.question.answers.find((x) => x.word === 'stop').effect;
+  assert.ok(stop.includes('The engine removes its branch') && !stop.includes('is kept'), stop);
+  assert.ok(medium.text.includes('/answer stop             remove `ready`: the item returns to Shape. The engine removes its branch;'), medium.text);
+  const small = holds.ask(s, { asked: 0, route: 'small' }, at);
+  assert.ok(small.question.answers.find((x) => x.word === 'stop').effect.includes('A branch the engine pushed is kept.'));
+});
