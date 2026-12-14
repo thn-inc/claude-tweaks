@@ -409,7 +409,7 @@ async function carryMerge(s, cp, { id, self, where, tripBack, materialOf, replie
   }
   if (r.state === 'push-refused') return state.waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, where, { suffix: state.PUSH_REFUSED_SUFFIX });
   replied();
-  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, ...(r.state === 'merged' ? { base: r.base } : {}), pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge', { ...pick, mainMoved: true }));
+  state.mv(s, { ...answered, pr: null, ciOnMain: null, commit: r.commit, ...(r.state === 'merged' ? r.patch : {}), pushed: true, last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 } }, decidedEvent(where, 'merge', { ...pick, mainMoved: true }));
   s.say(s.scrub(`answer carried out: merge; the default branch moved, so ${cp.branch} is brought up to date at ${r.commit.slice(0, 7)} and CI runs once more`));
   return null;
 }
@@ -450,7 +450,7 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
     replied();
     state.mv(s, {
       lastAnswer: id, held: null, question: null, updating: null, pr: null, ciOnMain: null, ciSeen,
-      ...(merged ? { commit: r.commit, base: r.base, pushed: true } : {}),
+      ...(merged ? { ...r.patch, pushed: true } : {}),
       last: { ...shapes.STEPS.READ, try: (cp.ends || []).length + 1 }, ...draftSentOf(pick),
     }, event || decidedEvent(where, 'run-again', pick));
     s.say(s.scrub(`answer carried out: run-again; CI runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
@@ -460,7 +460,8 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
   replied();
   const patch = {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
-    ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}), ...draftSentOf(pick),
+    // a medium item's current task re-anchors on the merge (the patch carries it), so main's files are never its own (#7023)
+    ...(merged ? { ...r.patch, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}), ...draftSentOf(pick),
   };
   state.mv(s, patch, event || decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
   s.say(s.scrub(`answer carried out: run-again; Test runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));

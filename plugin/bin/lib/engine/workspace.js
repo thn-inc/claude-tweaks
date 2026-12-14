@@ -607,7 +607,8 @@ function remove(itemDir) {
 }
 
 // The Build workers' streams (#6544). `remove` deletes the item's folder, `workers/` with it, so before it the Build
-// streams (`build-{number}-{starts}.out.jsonl` and `.tally.jsonl`, regular files only, never a link followed) are copied to
+// streams (`build-{number}-{starts}.out.jsonl` and `.tally.jsonl`, and a medium item's task streams `task-{number}-{n}-{starts}`
+// with the same endings, #7023; regular files only, never a link followed) are copied to
 // {engine dir}/kept-streams/{repo name}-{number}-{run}/, run being the checkpoint branch's. A checkpoint whose branch is
 // not `item/{N}-{run}` (none, empty, or one the engine never wrote) names no run: nothing is copied and nothing is said,
 // the same as an item with no Build visit. No sweep deletes that folder
@@ -620,7 +621,7 @@ function remove(itemDir) {
 // O_NOFOLLOW is undefined, so there the lstat check alone stands. O_NONBLOCK keeps the open of a FIFO swapped in after the
 // lstat from hanging; its fstat then shows a non-file and it is skipped (no test: mkfifo is not portable). The kept
 // folder is made only before the first actual copy, so a race that skips every entry leaves none.
-const BUILD_STREAM = /^build-\d+-\d+\.(?:out|tally)\.jsonl$/;
+const BUILD_STREAM = /^(?:build-\d+|task-\d+-\d+)-\d+\.(?:out|tally)\.jsonl$/;
 
 // Copies the regular file `src` to `dest` without following a link at `src`; `beforeWrite()` runs once the entry is known
 // to be a regular file. -> whether it was copied

@@ -49,9 +49,9 @@ function largeWords(cause, proc, where = 'plan') {
 // The need and words a give-back verdict carries to the give-back act, one mapping for run-item's planCheckPhase and the replay
 // harness's planCheckTries alike: a large cause takes its Plan sentence, a path the door's words after the file, a need the
 // planner's words and its task. Any other verdict is refused. -> { need, words }
-function givingBack(verdict, proc) {
+function givingBack(verdict, proc, where = 'plan') {
   switch (verdict.kind) {
-    case 'give-back-large': return { need: 'large', words: largeWords(verdict.cause, proc, 'plan') };
+    case 'give-back-large': return { need: 'large', words: largeWords(verdict.cause, proc, where) };
     case 'give-back-path': return { need: 'protected', words: `${verdict.file}: ${verdict.words}` };
     case 'give-back-need': return { need: verdict.word, words: `${verdict.words} (task ${verdict.task})` };
     default: throw refuse(verdict.kind, 'givingBack');

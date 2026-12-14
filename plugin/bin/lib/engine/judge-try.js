@@ -21,9 +21,10 @@ function launchEnd(r) {
 }
 
 // A Build try's end, after launchEnd found neither. `stage()` is asked only for a done card: it returns build.builtTree's
-// result, and the try passed when that is a whole stream with a change.
+// result, and the try passed when that is a whole stream with a change. `emptyDone` (a task visit of the medium route, #7023):
+// a done card over a whole stream with no change passes too, as a task whose done-when was already met; its own Test decides.
 // -> { passed: true, built } | { entry, built? } (`built` when stage was asked)
-function buildEnd(r, stage) {
+function buildEnd(r, stage, { emptyDone = false } = {}) {
   const card = r.card || { status: 'none' };
   if (r.outcome === 'interrupted') return { entry: { outcome: 'interrupted', reason: 'silence', card: null } };
   if (r.outcome === 'died') return { entry: { outcome: 'died', reason: r.reason, card: null } };
@@ -31,7 +32,7 @@ function buildEnd(r, stage) {
   if (r.outcome === 'ceiling') return { entry: { outcome: 'ceiling', reason: r.reason, card: card.status } };
   if (card.status === 'done') {
     const built = stage();
-    if (!built.incompleteStream && !built.noChange) return { passed: true, built };
+    if (!built.incompleteStream && (!built.noChange || emptyDone)) return { passed: true, built };
     return { entry: { outcome: 'ended', reason: null, card: 'none' }, built };
   }
   return { entry: { outcome: 'ended', reason: null, card: card.status } };

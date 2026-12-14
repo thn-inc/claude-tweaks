@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { NEEDS_WORDS, NEED_SANDBOX, NEED_OTHER, parseNeeds, result } = require('./shapes');
-const { createFailureCollector, MAX_NAME } = require('./failing-output');
+const { blocksOf, MAX_NAME } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
@@ -56,22 +56,26 @@ function refusalsOf(table) {
   return line && Array.isArray(line.refusals) ? line.refusals.map(({ name, pattern, note }) => ({ name, pattern, note })) : [];
 }
 
+const posix = (p) => p.replace(/\\/g, '/');
+
+// Whether a failure block's file (failing-output.js) is `candidate`, a path inside the working copy `workDir`: the file as
+// written, or the path inside it when the block names it by an absolute path under it. The collector keeps only the last
+// MAX_NAME characters of a block's file, so a longer path is matched by that tail.
+function namesFile(file, candidate, workDir) {
+  const named = posix(file);
+  const root = typeof workDir === 'string' && workDir !== '' ? posix(workDir).replace(/\/+$/, '') + '/' : null;
+  return [posix(candidate), ...(root ? [root + posix(candidate)] : [])]
+    .some((full) => full === named || (named.length === MAX_NAME && full.length > MAX_NAME && full.endsWith(named)));
+}
+
 // The sandbox refusal a test's own failing output shows (#7016): the first refusal of the table whose pattern is in a failure
-// block whose file is one the item changed (a block with no file never counts). `workDir` is the working copy the test ran in:
-// a file named by an absolute path under it is read as the path inside it. The collector keeps only the last MAX_NAME characters of a
-// block's file, so a longer path is matched by that tail. The note is the table's, never composed here.
+// block whose file is one the item changed (a block with no file never counts), as namesFile reads it in `workDir`, the working
+// copy the test ran in. The note is the table's, never composed here.
 function sandboxRefusal({ output, changed, refusals, workDir }) {
   if (typeof output !== 'string' || !Array.isArray(changed) || !Array.isArray(refusals)) return null;
-  const posix = (p) => p.replace(/\\/g, '/');
-  const root = typeof workDir === 'string' && workDir !== '' ? posix(workDir).replace(/\/+$/, '') + '/' : null;
-  const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) }); // a kept block counts its file name too: twice the output holds every block whole
-  collector.feed(output);
-  for (const block of collector.result().blocks) {
-    let file = posix(block.file);
-    if (file === '(file not named)') continue;
-    const names = (c) => [posix(c), ...(root ? [root + posix(c)] : [])]
-      .some((full) => full === file || (file.length === MAX_NAME && full.length > MAX_NAME && full.endsWith(file)));
-    if (!changed.some(names)) continue;
+  for (const block of blocksOf(output)) {
+    if (block.file === '(file not named)') continue;
+    if (!changed.some((c) => namesFile(block.file, c, workDir))) continue;
     const lines = block.text.split('\n');
     const hit = refusals.find((r) => lines.some((line) => line.includes(r.pattern)));
     if (hit) return hit;
@@ -79,4 +83,4 @@ function sandboxRefusal({ output, changed, refusals, workDir }) {
   return null;
 }
 
-module.exports = { LIMITS_PATH, parseNeeds, validateLimits, loadLimits, refusalsOf, sandboxRefusal };
+module.exports = { LIMITS_PATH, parseNeeds, validateLimits, loadLimits, refusalsOf, namesFile, sandboxRefusal };

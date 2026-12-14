@@ -78,6 +78,27 @@ function conventionMap(conventions) {
   return [head, ...list.map((c) => `- ${printable(c.paths)}: read ${printable(c.read)}`)].join('\n');
 }
 
+// The brief's three pieces: the brief filled with {turns} (the step's), {test} (the card's tests.affected) and {card} (the
+// process data's), the `needs` fragment filled with the same values, and the project card's convention map.
+function briefPieces({ proc, step, brief, projectCard, needs }) {
+  const test = projectCard && projectCard.tests && projectCard.tests.affected;
+  if (typeof test !== 'string' || test === '') throw new TypeError('the project card has no tests.affected');
+  const values = { turns: step.turns, test, card: proc.handoffCard };
+  const head = fillBrief(brief, values).trimEnd();
+  const fragment = typeof needs === 'string' ? fillBrief(needs, values).trim() : '';
+  return { head, fragment, map: conventionMap(projectCard.conventions) };
+}
+
+function headParts({ head, fragment, map }) {
+  return [head, ...(fragment ? [fragment] : []), ...(map ? [map] : [])];
+}
+
+// The filled brief, the needs fragment and the convention map, one blank line between, as every worker input of a Build
+// step opens (buildInput, and task.js' shared part).
+function briefHead(args) {
+  return headParts(briefPieces(args)).join('\n\n');
+}
+
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
 // `needs` (a brief fragment, text) is filled with the same values and follows the filled brief, one blank line between.
 function buildInput({ proc, brief, card, material = {}, projectCard, needs }) {
@@ -87,17 +108,9 @@ function buildInput({ proc, brief, card, material = {}, projectCard, needs }) {
     const o = verdict.over[0];
     throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
   }
-  const test = projectCard && projectCard.tests && projectCard.tests.affected;
-  if (typeof test !== 'string' || test === '') throw new TypeError('the project card has no tests.affected');
-  const values = { turns: step.turns, test, card: proc.handoffCard };
-  const head = fillBrief(brief, values).trimEnd();
-  const fragment = typeof needs === 'string' ? fillBrief(needs, values).trim() : '';
-  const map = conventionMap(projectCard.conventions);
+  const { head, fragment, map } = briefPieces({ proc, step, brief, projectCard, needs });
   const slot = String(card === undefined || card === null ? '' : card);
-  const parts = [head];
-  if (fragment) parts.push(fragment);
-  if (map) parts.push(map);
-  parts.push(`## Task so far\n${slot}`);
+  const parts = [...headParts({ head, fragment, map }), `## Task so far\n${slot}`];
   const sizes = { brief: head.length + fragment.length + map.length, card: slot.length, material: {} };
   const { sections, sizes: kindSizes } = materialSections({ limits: step.material, material });
   Object.assign(sizes.material, kindSizes);
@@ -240,6 +253,14 @@ function readsFromStream(outputFile, { workDir } = {}) {
 
 // ---- running a visit ----
 
+// The result of a launch asked under a signal that is already aborted: nothing read, counted or checked.
+function interruptedResult(signal, tryNo) {
+  return {
+    outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null, block: null,
+    card: { status: 'none', text: null }, outputFile: null, tallyFile: null, name: null, starts: null, try: tryNo, checkpoint: null,
+  };
+}
+
 // ctx (the caller's): proc, projectCard, itemDir, workDir, settingsDir, number, title, account, model, exec, github;
 //   optional effort, outDir (default itemDir), readPaths, brief (default the shipped brief), wider (true: the Needs fragment follows
 //   the brief; needsBrief replaces the shipped one), launchWorker and deps (the
@@ -249,15 +270,27 @@ function readsFromStream(outputFile, { workDir } = {}) {
 // -> { outcome, reason, detail, block, card, outputFile, tallyFile, name, starts, checkpoint }
 //    | { refused: kind[], over } | { setupFault: true, detail, checkpoint? (once the start was written) }
 async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
-  if (signal && signal.aborted) {
-    return {
-      outcome: 'interrupted', reason: signal.reason === 'pause' ? 'pause' : 'engine-restart', detail: null, block: null,
-      card: { status: 'none', text: null }, outputFile: null, tallyFile: null, name: null, starts: null, try: tryNo, checkpoint: null,
-    };
-  }
+  if (signal && signal.aborted) return interruptedResult(signal, tryNo);
   const step = implementStep(ctx.proc);
   const verdict = checkLimits(material, step.material);
   if (!verdict.ok) return { refused: verdict.over.map((o) => o.kind), over: verdict.over };
+  return launchVisit({
+    ctx, step, tryNo, signal,
+    nameOf: (starts) => `build-${ctx.number}-${starts}`,
+    inputOf: (onDisk) => {
+      if (onDisk.startCard === undefined) return setup('the checkpoint has no startCard; the card a try starts from is written with its startTree');
+      const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+      let needs;
+      if (ctx.wider === true) needs = ctx.needsBrief !== undefined ? ctx.needsBrief : fs.readFileSync(path.join(BRIEFS_DIR, 'needs.md'), 'utf8');
+      return buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard: ctx.projectCard, needs }).text;
+    },
+  });
+}
+
+// One worker launch of a Build step (runBuild's, and task.js' runTask): the card file checked and removed, the start
+// counted in the on-disk checkpoint, the worker launched with `step`'s tools and turns, and its card read, kept and removed.
+// `inputOf(onDisk)` is the input text, or a setup result; `nameOf(starts)` the worker's name.
+async function launchVisit({ ctx, step, tryNo, signal, inputOf, nameOf }) {
   const { itemDir, workDir, exec, github, projectCard } = ctx;
   let launch;
   let starts;
@@ -269,14 +302,11 @@ async function runBuild({ ctx, try: tryNo, material = {}, signal }) {
     if (stuck) return setup(stuck);
     const onDisk = checkpoint.readCheckpoint(itemDir);
     if (onDisk === null) return setup('there is no checkpoint on disk; the engine writes it before a Build launch');
-    if (onDisk.startCard === undefined) return setup('the checkpoint has no startCard; the card a try starts from is written with its startTree');
-    const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    let needs;
-    if (ctx.wider === true) needs = ctx.needsBrief !== undefined ? ctx.needsBrief : fs.readFileSync(path.join(BRIEFS_DIR, 'needs.md'), 'utf8');
-    const { text } = buildInput({ proc: ctx.proc, brief, card: onDisk.startCard !== null ? onDisk.startCard : `#${ctx.number} ${ctx.title}`, material, projectCard, needs });
+    const text = inputOf(onDisk);
+    if (typeof text !== 'string') return text;
     starts = (onDisk.starts || 0) + 1;
     written = checkpoint.writeCheckpoint(itemDir, checkpoint.bump(onDisk, { starts }), ctx.now);
-    name = `build-${ctx.number}-${starts}`;
+    name = nameOf(starts);
     const opts = {
       step, worker: ctx.proc.worker, input: text, model: ctx.model, account: ctx.account, name,
       workingCopy: workDir, outDir: ctx.outDir || itemDir, settingsDir: ctx.settingsDir, readPaths: ctx.readPaths || [],
@@ -359,4 +389,4 @@ function tripConventions({ material, missing, read, limit }) {
   return total > limit ? { over: { total, limit } } : { docs };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, cardResult, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, tripConventions };
+module.exports = { CARD_FILE, briefHead, buildInput, checkLimits, handedReads, readCardFile, cardResult, removeCardFile, readsFromStream, runBuild, launchVisit, interruptedResult, builtTree, afterBuild, tripConventions };

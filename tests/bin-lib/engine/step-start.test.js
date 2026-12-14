@@ -1037,3 +1037,32 @@ test('branchBeforeVisit with no options reads with the setting off', async (t) =
   onMain(w);
   assert.deepStrictEqual(stepStart.branchBeforeVisit(stateOf(w), w.cp()), { branchState: 'behind' });
 });
+
+test('a merge of main carries its record in one patch: commit, base and a medium item\'s tasks re-anchored, base nowhere else (#7023)', async (t) => {
+  const w = await pushedItem(t);
+  const start = w.cp();
+  setCp(w, (cp) => { cp.route = 'medium'; cp.tasks = { current: null, built: [1], trips: {}, itemTrips: 0, from: start.base }; });
+  const main = onMain(w, { 'b.txt': 'b\n' });
+  const r = stepStart.bringUpToDate(stateOf(w), w.cp());
+  assert.strictEqual(r.state, 'merged');
+  // a caller records the merge only through the patch: base is not beside it, so a move without the patch has no base
+  assert.deepStrictEqual(Object.keys(r).sort(), ['commit', 'fetched', 'patch', 'state']);
+  assert.deepStrictEqual(r.patch, { commit: r.commit, base: main, tasks: { current: null, built: [1], trips: {}, itemTrips: 0, from: r.commit, kept: ['src/a.js'] } });
+});
+
+test('the visit\'s update of a medium item records the merge\'s patch, its tasks re-anchored (#7023)', async (t) => {
+  const w = await pushedItem(t);
+  const start = w.cp();
+  setCp(w, (cp) => { cp.route = 'medium'; cp.tasks = { current: null, built: [1], trips: {}, itemTrips: 0, from: start.base }; });
+  onMain(w, { 'b.txt': 'b\n' });
+  assert.deepStrictEqual(visit(w, true), { branchState: 'brought-up-to-date' });
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.tasks.from, cp.tasks.kept], [cp.commit, ['src/a.js']], "main's b.txt is never the task's");
+});
+
+test('off the medium route a merge\'s patch is its commit and base alone', async (t) => {
+  const w = await pushedItem(t);
+  const main = onMain(w, { 'b.txt': 'b\n' });
+  const r = stepStart.bringUpToDate(stateOf(w), w.cp());
+  assert.deepStrictEqual(r.patch, { commit: r.commit, base: main });
+});

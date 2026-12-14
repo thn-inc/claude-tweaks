@@ -161,7 +161,9 @@ const readingLine = (reading) => {
 
 // What an answer does, as the comment prints it (its newline kept); the block's rows hold the same text with spaces.
 // run-again names the step it runs again: Test's text at Test, else CI's.
-const effectFor = (pr, station) => (w) => {
+// `effects` ({ word: text }, a caller's own, #7023) replaces the text for the words it names.
+const effectFor = (pr, station, effects = null) => (w) => {
+  if (effects && Object.prototype.hasOwnProperty.call(effects, w)) return effects[w];
   if (w === 'run-again') return WORDS[w][runAgainStep(station)];
   if (w === 'change' && station === 'plan') return WORDS[w].plan; // a change at a Plan hold runs the planner again (run-item.js planAgain)
   return (pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
@@ -173,9 +175,11 @@ const ruleOf = (reason, rule, cause = null) => (rule === undefined ? ruleFor(rea
 
 // The block a hold's `held` event carries: the engine's own words only, never a reading, a found line or a path. `standIn` and
 // `standInText`, when given (the deputy's, #6815), stand in place of the held verdict's.
-function holdBlock({ rule, offers, pr, mark, station, standIn, standInText }) {
+// A text's continuation indentation is the comment's layout: the row holds the text with one space where its newline was.
+function holdBlock({ rule, offers, pr, mark, station, standIn, standInText, effects = null }) {
+  const effectOf = effectFor(pr, station, effects);
   return question.block({
-    rule, rows: question.answerRows(offers, effectFor(pr, station)), mark, ...question.heldVerdict(), ...(standIn ? { standIn, standInText } : {}), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
+    rule, rows: question.answerRows(offers, (w) => String(effectOf(w)).replace(/\n +/g, '\n')), mark, ...question.heldVerdict(), ...(standIn ? { standIn, standInText } : {}), noteMax: NOTE_MAX, markText: question.markText(mark, {}),
   });
 }
 
@@ -192,11 +196,12 @@ function widerAtAdmission(s) {
 }
 
 // `passage`: the worker's account (about.passageLines), lines already made safe one each; the deputy's call passes none (#6954 AC9).
-function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], builderSays = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null, wider = false }) {
-  const { title } = rowOf(reason);
+// `title` and `effects`, when given, are a caller's own heading and answer texts (the medium route's hold at Test, #7023).
+function questionText({ reason, station, repoName, number, ask, found, checked, reading = null, passage = [], builderSays = null, offers, pr = null, rule: ruleOver, cause = null, mark = question.notAcceptanceMark([reason]), block = null, draft = null, wider = false, title: titleOver, effects = null }) {
+  const title = titleOver === undefined ? rowOf(reason).title : titleOver;
   const rule = ruleOf(reason, ruleOver, cause);
-  const effectOf = effectFor(pr, station);
-  const b = block || holdBlock({ rule, offers, pr, mark, station });
+  const effectOf = effectFor(pr, station, effects);
+  const b = block || holdBlock({ rule, offers, pr, mark, station, effects });
   const answerLines = b.answers.map((r) => `  ${r.usage.padEnd(USAGE_WIDTH)} ${effectOf(r.word)}`);
   const body = [
     `Held at ${stationName(station)} · ${repoName} #${number} · ${title}`,
@@ -219,6 +224,45 @@ function questionText({ reason, station, repoName, number, ask, found, checked, 
     ...(wider ? [SET_ASIDE_LINES] : []),
   ].join('\n');
   return `${quiet(body)}\n${draft ? `${deputyRule.draftMarkerLine(repoName, number, ask, reason)}\n` : ''}${markerLine(repoName, number, ask, reason)}`;
+}
+
+// The medium route's hold at Test (#7023): the task is held when its tests still fail after the trips back the route allows.
+const TEST_HOLD = Object.freeze({
+  title: 'the tests still fail after the trips back the route allows',
+  rule: 'change with a note when you can see what the builder missed; stop when the item is wrong.',
+});
+// Task numbers in words: 1 · 1 and 2 · 1, 2 and 4.
+const numbersInWords = (ns) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`);
+const tasksWords = (ns) => `task${ns.length === 1 ? '' : 's'} ${numbersInWords(ns)}`;
+const ANSWER_INDENT = ' '.repeat(2 + USAGE_WIDTH + 1); // a continuation line starts under its answer's text
+
+// The plan's task as the hold names it: its title is a model's text, so it goes through modelWords.
+function taskLine({ n, of, title }) {
+  const words = modelWords(title);
+  return `task ${n} of ${of}, from the plan: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
+}
+// The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known;
+// a task with no done-when line (`doneWhenLine` undefined or null) names none.
+function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failing, built, workers, points }) {
+  const named = failing ? [failing.file, failing.name].map(modelWords).filter((w) => w !== null) : [];
+  const ok = built.length === 0 ? 'no task is built yet'
+    : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} built and ${built.length === 1 ? 'its' : 'their'} tests pass`;
+  return [
+    `${taskLine({ n, of, title })}${doneWhenLine === undefined || doneWhenLine === null ? '' : ` · done-when line ${doneWhenLine}`}`,
+    `${trips} ${trips === 1 ? 'trip' : 'trips'} back for this ${scope === 'item' ? 'item' : 'task'}, of at most ${limit} · failing: ${named.length === 0 ? '(not named)' : named.join(' › ')}`,
+    ok,
+    `so far: ${workers} workers · ${points === null ? 'points not known' : `${points.toFixed(2)} points`}`,
+  ];
+}
+// What change and stop do on the hold at Test, naming the task and the tasks kept. A stop keeps one card on the issue: the
+// engine's card comment, the last worker's card (end.js postCard), never a card a task.
+const MEDIUM_STOP = `remove \`ready\`: the item returns to Shape. The engine removes its branch;\n${ANSWER_INDENT}the engine's one card comment, the last worker's card, stays on this issue.`;
+function testHoldEffects({ n, built }) {
+  const none = built.length === 0;
+  return {
+    change: `task ${n} is tried again with your note; ${none ? 'no task is built yet.' : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} kept.`}`,
+    stop: MEDIUM_STOP,
+  };
 }
 
 // The lines a question holds about the item's branch (#6957): a conflict first, then an update. `conflictFiles` and `updated`
@@ -248,7 +292,9 @@ function builderSaysOf(s) {
 // -> { ok: true, id, text, offers, ask, question } | { ok: false, detail } when the post fails (item-state's hold makes that a
 // fault of the setup: a question that cannot be posted holds nothing). Throws the read's GithubError.
 function ask(s, cp, desc) {
-  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null } = desc;
+  const { reason, where, checked, reading = null, passage = [], atFacts = false, pr = null, rule, cause = null, standIn, standInText, draft = null, title } = desc;
+  // a plain stop on a medium item removes its branch (end.js removesBranch), so every hold of one says so; a caller's own text wins
+  const effects = cp && cp.route === 'medium' ? { stop: MEDIUM_STOP, ...(desc.effects || {}) } : (desc.effects || null);
   const found = [...desc.found, ...branchLinesOf(cp)];
   const builderSays = builderSaysOf(s);
   const repoName = s.slug.split('/')[1];
@@ -258,8 +304,10 @@ function ask(s, cp, desc) {
   const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
-  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft, wider: widerAtAdmission(s) }));
+  // and a caller's own answer texts, so the block's rows and the comment's answer lines stay equal
+  const scrubbedEffects = effects === null ? null : Object.fromEntries(Object.entries(effects).map(([w, text]) => [w, s.scrub(text)]));
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText, effects: scrubbedEffects });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft, wider: widerAtAdmission(s), title, effects: scrubbedEffects }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));
@@ -284,4 +332,4 @@ function withdraw(s, asking) {
   return posted.ok ? { ok: true, found: true, posted: true } : { ok: false, detail: posted.detail };
 }
 
-module.exports = { HOLDS, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
+module.exports = { HOLDS, TEST_HOLD, taskLine, testHoldFound, testHoldEffects, WITHDRAWN, RAN_RULE, RAN_CAUSES, ruleFor, offersFor, questionText, SET_ASIDE_LINES, quiet, modelText, modelWords, modelWordsKeepingRefs, forTerminal, publicWords, publicWordsKeepingRefs, cutWords, builderLine, ask, branchLines, branchLinesOf, withdraw, highestAsk, deputyAnswered, deputyDrafted, withdrawnLine, NO_READING };
