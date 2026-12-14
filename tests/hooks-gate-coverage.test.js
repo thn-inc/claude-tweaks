@@ -4571,5 +4571,6 @@ test('#4211: a later >&file piece resolves like the first one; a later fd dup do
   assert.deepStrictEqual(fileWriteTargets("V='x y'; echo x>ok>& /main/leak>$V", '/r'), w('ok', '/main/leak'));
   // f15: a plain (whitespace-free) reference after the cut leaves no ambiguity record.
   assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>& ok>$WT/leak', '/r'), w('ok', '/main/leak'));
-  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>& ok>$WT/leak', '/r'), w('ok', 'ok', '/main/leak'));
+  // (fileWriteTargets reports a repeated target once, so the second `ok` folds into the first.)
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>& ok2>$WT/leak', '/r'), w('ok', 'ok2', '/main/leak'));
 });
