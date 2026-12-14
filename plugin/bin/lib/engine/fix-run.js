@@ -211,6 +211,13 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
 // One cycle for a repository -> 'idle' | 'ran' | 'interrupted'. ctx is retryBases' base-run ctx plus readCard: () => card (throws
 // when the card cannot be read) and sayOnce: (key, text), the loop's once-per-key printer, which every line said once goes through.
 // Other lines print through `say`; GitHub's refusals are said once and never thrown.
+// Whether the repository has a fix run to make or a comment to post: the loop builds the repository's GitHub client only when it does.
+function hasWork(dir, repo, { say = () => {} } = {}) {
+  const failing = baseState.failingOf(dir, repo, { say });
+  if (failing !== null && Number.isInteger(failing.issue)) return true;
+  return baseState.fixRunsOf(dir, repo, null, { say }).some((row) => row.outcome !== 'running' && row.commented !== true);
+}
+
 async function cycle(ctx, { repo, say = () => {} }) {
   if (typeof ctx.sayOnce !== 'function') throw new TypeError('fix-run cycle: ctx.sayOnce is required');
   const once = ctx.sayOnce;
@@ -259,4 +266,4 @@ async function cycle(ctx, { repo, say = () => {} }) {
   return ran ? 'ran' : 'idle';
 }
 
-module.exports = { excludedFiles, chooseFiles, commandFor, countAgain, commentOf, markerOf, cycle };
+module.exports = { excludedFiles, chooseFiles, commandFor, countAgain, commentOf, markerOf, hasWork, cycle };

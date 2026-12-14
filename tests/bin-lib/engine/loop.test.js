@@ -4044,6 +4044,50 @@ test('a failing repository whose card does not read is said once and its retry s
   }
 });
 
+// ---- The tests on the fix pull request (#7002): after the base retries, once per head ----
+const failWithIssue = (w, repo = W.SLUG) => { failBase(w, repo); baseState.recordIssue(w.dir, repo, { issue: 8, filedTests: 'tests\nx', filedChanged: 'cannot-tell' }); };
+
+test('a failing repository with an open issue and a closing pull request: the loop runs its tests after the base retry and comments once', async (t) => {
+  const w = loopWorld(t);
+  failWithIssue(w);
+  const prHead = w.remoteBranch('trunk');
+  trunkCommit(w); // main moves: the base is due this cycle
+  w.closingPulls = { 8: [{ number: 45, headRefName: 'trunk', headSha: prHead, headRepo: W.SLUG }] };
+  const heads = [];
+  const seen = (out) => ({ ...failedOut(out), act: ({ opts }) => { heads.push(fs.readFileSync(path.join(opts.workingCopy, '.git', 'HEAD'), 'utf8').trim()); } });
+  w.baseQueue.push(seen('not ok 1 - x\n'), seen('not ok 1 - x\n'));
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(heads.length, 2, 'the base run, then the fix run, and no second fix run on later cycles: ' + textOf(c.out));
+  assert.strictEqual(heads[0], w.remoteBranch('trunk'), 'the base run first, at main');
+  assert.strictEqual(heads[1], prHead, 'the fix run second, at the pull request head');
+  assert.deepStrictEqual(baseState.fixRunsOf(w.dir, W.SLUG, 8).map((r) => [r.pr, r.head, r.outcome]), [[45, prHead, 'failed']]);
+  const posted = w.comments.filter((x) => String(x.body || x.text || JSON.stringify(x)).includes('engine-fix-run'));
+  assert.strictEqual(posted.length, 1, JSON.stringify(w.comments));
+});
+
+test('a repository in skip gets no fix run', async (t) => {
+  const w = loopWorld(t);
+  failWithIssue(w);
+  w.closingPulls = { 8: [{ number: 45, headRefName: 'trunk', headSha: w.remoteBranch('trunk'), headRepo: W.SLUG }] };
+  const pullsModule = require(path.join(LIB, 'engine', 'pulls'));
+  const real = pullsModule.closingPulls;
+  let reads = 0;
+  pullsModule.closingPulls = (...a) => { reads += 1; return real(...a); };
+  t.after(() => { pullsModule.closingPulls = real; });
+  let refuse = true; // the token gate leaves the repository out of the pass: it lands in skip
+  const c = loopCli(w, { onSleep: stopAfter(2) });
+  const make = c.deps.createGithub;
+  c.deps.createGithub = (o) => {
+    const g = make(o);
+    return Object.assign(Object.create(g), { fileAtMain: (...a) => { if (refuse) throw new claimModule.NoCredentialError(null, { text: 'refused', refused: true }); return g.fileAtMain(...a); } });
+  };
+  assert.strictEqual(await loop.runLoop([], c.deps, stubEngine(() => {})), 130, textOf(c.out));
+  assert.strictEqual(reads, 0, 'the pull requests were not read: ' + textOf(c.out));
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.deepStrictEqual(baseState.fixRunsOf(w.dir, W.SLUG, 8), []);
+});
+
 test('AC4.1: the block is printed once when the state starts, not every cycle', async (t) => {
   const w = loopWorld(t);
   failBase(w);
