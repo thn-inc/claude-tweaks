@@ -120,7 +120,7 @@ function basicsOf({ items, landed, totalOf }) {
 
 // One route's column. `items`: the route's window set; `landed`: those whose land time is inside [from, end]; `from`/`end`: ms;
 // `laneIn`: the session lane's entries of the route inside it (null when the lane was not read); `base`: the route's baseline median or null.
-function columnOf({ route, items, landed, from, end, laneIn, laneGiven, base, totalOf, workerEvents, blockTokens, nowMs }) {
+function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGiven, base, totalOf, workerEvents, blockTokens, nowMs }) {
   const spend = sum(items.map(totalOf));
   const basics = basicsOf({ items, landed, totalOf });
   const spendPerMerged = basics.spendPerMerged;
@@ -141,7 +141,6 @@ function columnOf({ route, items, landed, from, end, laneIn, laneGiven, base, to
   const editsLeft = events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number' && e.editsLeft >= 1 && Date.parse(e.at) >= from && Date.parse(e.at) <= end).length;
   const together = per(buildSide + editsLeft);
   const waits = holds.map(([e, i, f]) => waitOf(f.events, i, nowMs));
-  const openNow = allHolds.filter(([e, i, f]) => waitOf(f.events, i, nowMs).open).length;
   const finishedWorker = events.filter((e) => e.kind === 'finished' && workerEvents({ events: [e] }).length > 0);
   const ceilings = {};
   for (const e of finishedWorker) {
@@ -182,7 +181,7 @@ function columnOf({ route, items, landed, from, end, laneIn, laneGiven, base, to
       together: route === 'medium' ? together : null,
       togetherVerdict: route === 'medium' && together !== null ? verdict(together <= 0.9) : null,
     },
-    waiting: { now: openNow, medianMs: baseline.median(waits.map((x) => x.ms)) },
+    waiting: { now: openHolds, medianMs: baseline.median(waits.map((x) => x.ms)) },
     ceilings,
     readsCut: events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && (hasLeft(e.left) || (e.worker && hasLeft(e.worker.left)))).length,
     dearest, cacheShare,
@@ -205,7 +204,10 @@ function routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small
     const from = bounds[route];
     const items = planned.filter((f) => routeOf(f) === route && (route === 'small' || window.repos.includes(f.repo))
       && (within(Date.parse(f.takenAt), from) || within(landAtOf(f), from)));
-    return { items, landed: items.filter((f) => within(landAtOf(f), from)), from };
+    // a hold still open at now waits whatever its time, on any item of the route
+    const openHolds = planned.filter((f) => routeOf(f) === route && (route === 'small' || window.repos.includes(f.repo)))
+      .reduce((n, f) => n + f.events.filter((e, i) => isHold(e) && waitOf(f.events, i, nowMs).open).length, 0);
+    return { items, openHolds, landed: items.filter((f) => within(landAtOf(f), from)), from };
   };
   const laneRead = Boolean(lane) && lane.notRead === undefined;
   const laneIn = (route) => {
@@ -225,9 +227,8 @@ function routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small
   };
   const column = (route, base) => columnOf({ route, ...sets[route], end, laneIn: laneIn(route), laneGiven: givenIn(route), base: baseOf(base), totalOf, workerEvents, blockTokens, nowMs });
   const partItems = [...sets.small.items, ...sets.medium.items].filter(isPart);
-  const partKeys = new Set(partItems.map((f) => f.key));
   const partLanded = [...sets.small.landed, ...sets.medium.landed].filter(isPart);
-  const partLane = laneRead ? [...laneIn('small'), ...laneIn('medium')].filter((x) => partKeys.has(x.key)).length : null;
+  const partLane = laneRead ? [...laneIn('small'), ...laneIn('medium')].filter((x) => x.order !== null && x.order !== undefined).length : null;
   const parts = { ...basicsOf({ items: partItems, landed: partLanded, totalOf }), laneMerged: partLane };
   return { small: column('small', small), medium: column('medium', medium), parts };
 }

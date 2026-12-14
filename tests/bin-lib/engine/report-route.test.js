@@ -148,7 +148,7 @@ test('parts: an event with order counts the item as a part', () => {
   const open = item({ route: 'medium', order: 6, merged: false });
   const p = figs([part, open, item({})]).parts;
   assert.deepStrictEqual([p.engineMerged, p.laneMerged, p.medianPoints, p.spendPerMerged], [1, 0, 10, 20]); // the open part is spend, not a merge
-  assert.strictEqual(figs([part], { lane: { bySize: { small: [], medium: [{ key: part.key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false }] }, givenBack: [] } }).parts.laneMerged, 1);
+  assert.strictEqual(figs([part], { lane: { bySize: { small: [], medium: [{ key: part.key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order: 5 }, { key: 'A#77', number: 77, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order: null }] }, givenBack: [] } }).parts.laneMerged, 1); // only the entry with an order is a part's
 });
 
 test('given-back guard flips: 5 of 24 given back or stopped is not met (medium)', () => {
@@ -262,6 +262,29 @@ test('an accept hold at a build-side station counts at Accept, not Build-side', 
   const f = item({ route: 'medium', extra: [{ kind: 'held', station: 'review', reason: 'accept', text: 'x' }, { kind: 'held', station: 'test', reason: 'guarded-file', text: 'y' }] });
   const q = figs([f]).medium.questions;
   assert.deepStrictEqual([q.all, q.accept, q.guarded, q.buildSide], [2, 1, 1, 0]);
+});
+
+test('waiting now counts an open hold on any item of the route, taken before the window and never landed', () => {
+  const f = item({ at: '2027-01-10T10:00:00Z', merged: false, extra: [{ kind: 'held', station: 'build', reason: 'screen-path', text: 'x', at: '2027-01-11T10:00:00Z' }] });
+  const s = figs([f]).small;
+  assert.deepStrictEqual([s.waiting.now, s.questions.all, s.taken], [1, null, 0]);
+  const other = item({ route: 'medium', repo: 'C', at: '2027-01-10T10:00:00Z', merged: false, extra: [{ kind: 'held', station: 'build', reason: 'screen-path', text: 'x', at: '2027-01-11T10:00:00Z' }] });
+  assert.strictEqual(figs([other]).medium.waiting.now, 0); // a repository without the line adds nothing
+});
+
+test('an item taken in the window that lands after its end is not in engineMerged', () => {
+  const m = figs([item({ route: 'medium', at: '2027-01-12T10:00:00Z', landAt: '2027-02-05T10:00:00Z' })]).medium;
+  assert.deepStrictEqual([m.engineMerged, m.taken], [0, 1]);
+});
+
+test('edits left are counted inside the window only', () => {
+  const f = item({ route: 'medium', at: '2027-01-05T10:00:00Z', landAt: '2027-01-13T10:00:00Z', extra: [{ kind: 'decided', station: 'accept', decision: 'accept', editsLeft: 2, at: '2027-01-06T10:00:00Z' }] });
+  assert.strictEqual(figs([f]).medium.questions.editsLeft, 0);
+});
+
+test('both lanes divides by the items that landed, with a lane merge and an unlanded item', () => {
+  const lane = { bySize: { small: [{ key: 'A#50', number: 50, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order: null }], medium: [] }, givenBack: [] };
+  assert.strictEqual(figs([item({ merged: false })], { lane }).small.bothLanes, (10 + 100) / 1);
 });
 
 test('no medium baseline: baseline and bar null', () => {
