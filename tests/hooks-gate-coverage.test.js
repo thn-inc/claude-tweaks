@@ -4546,6 +4546,13 @@ test('#4211: a $VAR in a chained redirect still splits; ambiguity is per piece',
   assert.deepStrictEqual(fileWriteTargets("V='x y'; echo a>b>$V", '/r'), w('b'));
 });
 
+// #4211 f33: a whitespace-free $VAR before the bare `>` of a next-token word still cuts there.
+test('#4211 f33: a $VAR before the > in the word after >& still splits', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('WT=a; echo x>& ok$WT>/main/leak', '/r'), w('oka', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('WT=a; echo x>ok>& ok$WT>/main/leak', '/r'), w('ok', 'oka', '/main/leak'));
+});
+
 // #4211 review finding f6: a later `>&file` after a plain `>` writes the file (csh form); an fd dup
 // writes nothing, and `>>&f` is a syntax error.
 test('#4211: a later >&file piece resolves like the first one; a later fd dup does not', () => {

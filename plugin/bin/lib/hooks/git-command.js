@@ -3665,7 +3665,11 @@ function redirectRawTargets(t, quoting) {
     // text up to it and the `>` itself survived the substitution unchanged.
     const rc = bareGtAfterStart(quoting.raw[k], kindsOf[k]);
     if (rc <= 0 || (info && rc >= info.at)) return -1;
-    return t[k].slice(0, rc + 1) === quoting.raw[k].slice(0, rc + 1) ? rc : -1;
+    if (t[k].slice(0, rc + 1) === quoting.raw[k].slice(0, rc + 1)) return rc;
+    // f33: a reference before the `>` changed the prefix (`ok$WT>/x`); one reference per token, so
+    // the `>` and all after it survived, and the cut is the same distance from the end.
+    const tailRaw = quoting.raw[k].slice(rc);
+    return t[k].endsWith(tailRaw) && t[k].length > tailRaw.length ? t[k].length - tailRaw.length : -1;
   };
   // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
   let later = [];
