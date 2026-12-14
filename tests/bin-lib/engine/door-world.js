@@ -10,6 +10,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is the small one
 
 const NOW = new Date('2026-11-30T10:00:00.000Z');
@@ -125,4 +126,11 @@ function serveMergedState(w, { state, reason = null, prs = [] }) {
 }
 const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
 
-module.exports = { serveMergedState, world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };
+// #7015: the process data with an issue-body limit of ten characters, for the tests that hand the door a release.
+const tinyIssueLimit = (() => {
+  const p = structuredClone(shapes.loadProcess());
+  [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
+  return p;
+})();
+
+module.exports = { tinyIssueLimit, serveMergedState, world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };

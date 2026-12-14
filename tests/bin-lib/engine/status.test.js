@@ -1286,11 +1286,7 @@ test('AC12: an issue the list returns without ready is not read by the door and 
 });
 
 const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
-const tinyIssueLimit = (() => { // the process data with an issue-body limit of ten characters
-  const p = structuredClone(shapes.loadProcess());
-  [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
-  return p;
-})();
+const { tinyIssueLimit } = require('./door-world');
 
 test('#7015: doorRows hands the door the release it is given', (t) => {
   const w = world(t);

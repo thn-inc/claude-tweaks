@@ -4591,10 +4591,8 @@ test('engine-small: one permissions map serves every record of a pull', () => {
 
 test('#7015: doorReader hands the door the release it is given', () => {
   const { gh } = fakeDoorGh({ bodyOf: () => 'x'.repeat(11) });
-  const tiny = structuredClone(PROC);
-  [...require('../../../plugin/bin/lib/engine/shapes').routeWorkerSteps(tiny, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
   const { loadRelease } = require('../../../plugin/bin/lib/engine/release');
-  const read = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, release: loadRelease({ process: tiny }) }));
+  const read = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW, release: loadRelease({ process: doorWorld.tinyIssueLimit }) }));
   const v = read(9101);
   assert.deepEqual([v.verdict, v.reason], ['session', 'body-too-long']);
   // control: the default release lets the same body through

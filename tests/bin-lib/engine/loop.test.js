@@ -350,11 +350,7 @@ test('with engine-takes-wider on, a small part whose blocking part is merged is 
 test('#7015: engineParts reads the door with doorWho().release', (t) => {
   const shapes = require(path.join(LIB, 'engine', 'shapes'));
   const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
-  const tinyIssueLimit = (() => { // the process data with an issue-body limit of ten characters
-    const p = structuredClone(shapes.loadProcess());
-    [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
-    return p;
-  })();
+  const { tinyIssueLimit } = require('./door-world');
 
   const w = wideWorld(t, { issues: [PART(7)], bodies: { 'acme/widgets#7': 'x'.repeat(11) } });
   assert.deepStrictEqual(keys(w.list().items), [`${w.A}#7 ${at('00:00')}`], 'the shipped limit takes it');
