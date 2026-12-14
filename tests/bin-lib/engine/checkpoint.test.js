@@ -617,6 +617,34 @@ test('#7023: a tasks value of the wrong shape is refused with the key named', ()
   assert.deepStrictEqual(cp.readCheckpoint(i).tasks.built, [1]);
 });
 
+test('#7024: the review keys round-trip in their shapes and a wrong shape is refused with the key named', () => {
+  const { i } = item();
+  const note = { id: 'f1', n: 2, last: 3, start: 'abc', from: 'a1', to: 'b2', files: ['x.js'], card: 'text', reads: 1 };
+  const fix = { base: 'abc', notes: [note, { id: 'f2', n: 1 }], sent: 2 };
+  const put = (over) => cp.writeCheckpoint(i, cp.bump(EXAMPLE, over), NOW);
+  const bad = (key, v) => assert.throws(() => put({ [key]: v }), new RegExp(key));
+  put({ reviewLeft: ['a.js'], reviewFiles: 4, reviewReads: { change: 1, fix: 0 }, reviewFix: fix });
+  const got = cp.readCheckpoint(i);
+  assert.deepStrictEqual([got.reviewLeft, got.reviewFiles, got.reviewReads, got.reviewFix], [['a.js'], 4, { change: 1, fix: 0 }, fix]);
+  put({});
+  assert.strictEqual('reviewFix' in cp.readCheckpoint(i), false);
+  bad('reviewLeft', 'x'); bad('reviewLeft', [1]);
+  bad('reviewFiles', -1); bad('reviewFiles', 1.5);
+  bad('reviewReads', { change: -1, fix: 0 }); bad('reviewReads', { change: 1 }); bad('reviewReads', 3);
+  bad('reviewFix', { ...fix, sent: 3 });
+  bad('reviewFix', { ...fix, sent: -1 });
+  bad('reviewFix', { ...fix, base: 5 });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, from: 'a' }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: [] }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: [], card: null }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 3, last: 2 }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 0 }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, reads: -1 }] });
+  bad('reviewFix', { ...fix, notes: [{ id: 'f', n: 1, start: 5 }] });
+  bad('reviewFix', { ...fix, notes: [{ n: 1 }] });
+  put({ reviewFix: { base: 'a', notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: ['x'], card: 'c' }], sent: 0 } });
+});
+
 test('#7019: editLeft round-trips with each step and with step null; a wrong shape is refused with the key named', () => {
   assert.deepStrictEqual(cp.EDIT_LEFT_STEPS, ['labelled', 'reopened', 'released', 'replied']);
   const { i } = item();

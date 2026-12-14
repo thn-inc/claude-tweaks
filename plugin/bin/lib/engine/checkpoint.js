@@ -20,6 +20,9 @@
 // planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021),
 // tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
 // kept: the files the current task changed before a merge from main moved its from),
+// reviewLeft (the change's files a cut or no-room read did not read), reviewFiles (the change's file count at the change read),
+// reviewReads ({change, fix}: reads routed for the change and for its fix) and reviewFix ({base, notes, sent}: the commit Review read, #7024;
+// each note {id, n, last?, start?, from?, to?, files?, card?, reads?} with from, to, files and card together or not at all, and sent at most notes.length),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
@@ -43,6 +46,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isPositive = (v) => Number.isInteger(v) && v >= 1;
 const isStr = (v) => typeof v === 'string';
+const isReviewNote = (n) => isObject(n) && isStr(n.id) && isPositive(n.n) && (n.last === undefined || (isPositive(n.last) && n.last >= n.n)) && (n.start === undefined || isStr(n.start))
+  && (n.reads === undefined || isCount(n.reads)) && ['from', 'to', 'files', 'card'].filter((k) => n[k] !== undefined).length % 4 === 0
+  && (n.from === undefined || (isStr(n.from) && isStr(n.to) && isStr(n.card) && Array.isArray(n.files) && n.files.every(isStr)));
 const orNull = (check) => (v) => v === null || check(v);
 const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
@@ -110,6 +116,13 @@ const ADDITIVE = Object.freeze({
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
+  // #7024, the medium route's Review read; each key is optional and a checkpoint without it reads as no read yet. Lifetime of all four: kept across a note
+  // task's own trips (a tests-failed trip included), cleared by a change answer's trip, a trip to a fresh branch and the small route's trip back, so a changed
+  // change is read and sized again. reviewLeft is present only after a cut or a no-room read; reviewReads.fix counts the fix reads done, all notes together.
+  reviewLeft: [(v) => Array.isArray(v) && v.every(isStr), 'a list of paths'],
+  reviewFiles: [isCount, 'a non-negative integer'],
+  reviewReads: [(v) => isObject(v) && isCount(v.change) && isCount(v.fix), '{change, fix} of non-negative integers'],
+  reviewFix: [(v) => isObject(v) && isStr(v.base) && isCount(v.sent) && Array.isArray(v.notes) && v.sent <= v.notes.length && v.notes.every(isReviewNote), '{base, notes, sent} with base a string, sent a non-negative integer at most notes.length, and each note {id, n, last?, start?, from?, to?, files?, card?, reads?} with id a string, n of 1 or more, last (when present) n or more, start, from, to and card strings, files a list of strings, reads a non-negative integer, and from, to, files and card all present or all absent'],
   tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, kept?, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],

@@ -1635,6 +1635,30 @@ test('tasks rides only on a finished event at plan.write or plan.split', () => {
   }
 });
 
+// #7024: the medium route's review read leaves the change's files it did not read
+const readFinished = () => ({ ...copy(EVENTS.find((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read')) });
+
+test('AC5.1: a cut read\'s finished event at review.read carries left and validates', () => {
+  assert.deepStrictEqual(FIELD_TYPES.event.left, ['array']);
+  assert.deepStrictEqual(validateEvent({ ...readFinished(), left: ['src/b.js'] }), { ok: true, errors: [] });
+  assert.deepStrictEqual(validateEvent({ ...readFinished(), left: [] }), { ok: true, errors: [] });
+});
+
+test('AC5.2: validateEvent fails left: "x" and left: [3], naming left', () => {
+  for (const left of ['x', [3], [null], {}]) {
+    const r = validateEvent({ ...readFinished(), left });
+    assert.strictEqual(r.ok, false, JSON.stringify(left));
+    assert.ok(r.errors.some((m) => m.startsWith('left')), JSON.stringify(left) + ' ' + r.errors);
+  }
+});
+
+test('left is allowed only on a finished event at review.read', () => {
+  const only = 'left is allowed only on a finished event at review.read';
+  assert.ok(validateEvent({ ...taskStarted, left: ['a'] }).errors.includes(only));
+  assert.ok(validateEvent({ ...readFinished(), step: 'facts', left: ['a'] }).errors.includes(only));
+  assert.ok(validateEvent({ ...taskFinished('task'), left: ['a'] }).errors.includes(only));
+});
+
 // ---- validatePlan (#7021) ----
 const planTask = (n, over = {}) => ({ n, title: 'Task ' + n, files: ['plugin/a.js'], doneWhen: [1], tests: ['tests/a.test.js'], after: [], needs: [], ...over });
 const planOf = (count, over = {}) => ({ v: 1, tasks: Array.from({ length: count }, (_, i) => planTask(i + 1)), ...over });

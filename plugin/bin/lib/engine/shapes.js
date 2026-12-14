@@ -503,6 +503,8 @@ const FIELD_TYPES = Object.freeze({
     about: ['object'],
     // the medium route's task of a visit and the plan's task count (#7020)
     task: ['object'], tasks: ['integer'],
+    // the medium route's review read (#7024): the change's files the read did not read, on its finished event
+    left: ['array'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -939,6 +941,11 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       if (!ofOk) errors.push('task.of must be a positive integer');
       if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
     }
+  }
+  // left is the files a cut read did not read: strings, on the review read's finished event only
+  if ('left' in event) {
+    if (!(event.kind === 'finished' && event.station === 'review' && event.step === 'read')) errors.push('left is allowed only on a finished event at review.read');
+    if (Array.isArray(event.left) && !event.left.every((f) => typeof f === 'string')) errors.push('left must be a list of strings');
   }
   if ('editsLeft' in event) {
     if (!(event.kind === 'decided' && event.decision === 'accept')) errors.push('editsLeft is allowed only on a decided event with decision accept');
