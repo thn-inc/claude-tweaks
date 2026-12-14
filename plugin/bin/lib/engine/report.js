@@ -167,6 +167,17 @@ function readJson(text, validate) {
   return checked.ok ? { ok: parsed } : { invalid: checked.errors.join('; ') };
 }
 
+// An item's points: its events weighed with the engine folder's weights.json -> a number (0 when no event has a worker block), or null when the weights are missing or invalid.
+function itemPoints({ dir, events }) {
+  let text;
+  try { text = files.readText(path.join(dir, 'weights.json')); } catch { return null; } // a directory or a link there is no weights file the engine will read
+  const weights = readJson(text, shapes.validateWeights);
+  if (!weights.ok) return null;
+  let sum = 0;
+  for (const p of weigh(events, weights.ok).perEvent.values()) sum += p.points;
+  return sum;
+}
+
 function readInputs(dir, { readText = files.readText } = {}) {
   return {
     eventsText: readText(path.join(dir, 'events.jsonl')) ?? '',
@@ -1038,4 +1049,4 @@ function countedEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, itemPoints, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
