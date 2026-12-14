@@ -60,6 +60,14 @@ function pathOfPiece(piece) {
   return at < 0 ? null : newSidePath(rest.slice(at + 1));
 }
 
+// A piece whose path could not be read is named by its header text, so `left` never holds a null.
+function labelOf(piece) {
+  if (piece.path !== null && piece.path !== undefined) return piece.path;
+  const header = /^diff --git (.*)$/m.exec(piece.text);
+  const label = (header ? header[1] : piece.text.split(/\r?\n/)[0]).trim();
+  return label === '' ? '(unnamed)' : label;
+}
+
 function cutPieces(pieces, room) {
   let kept = '';
   const left = [];
@@ -67,7 +75,7 @@ function cutPieces(pieces, room) {
   for (const piece of pieces) {
     if (!cutting && room(kept.length + piece.text.length)) { kept += piece.text; continue; }
     cutting = true;
-    left.push(piece.path);
+    left.push(labelOf(piece));
   }
   return { kept, left };
 }
@@ -94,7 +102,7 @@ function noteTask(finding, plan, { workDir, built = [], fileExists } = {}) {
   return {
     n: tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1,
     title,
-    files: files.length > 0 ? files : [...tasks[tasks.length - 1].files],
+    files: files.length > 0 ? files : (tasks.length > 0 ? [...tasks[tasks.length - 1].files] : []),
     doneWhen: [],
     tests: [],
     after: [...built].sort((a, b) => a - b),
