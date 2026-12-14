@@ -4342,3 +4342,24 @@ test('#7030: a failed setting pull request pass prints one line and the loop goe
   assert.ok(said.length >= 1, textOf(c.out));
   assert.ok(said[0].includes('boom') && said[0].includes('tried again next cycle'));
 });
+test('#7030: a NoCredentialError from the setting pull request pass goes to the token gate: its wait is written and the repository is left out of the pass', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const calls = [];
+  const c = loopCli(w, {
+    settingPrPass: ({ slug }) => { calls.push(slug); throw Object.assign(new Error(`the GitHub token for ${W.SLUG} was refused`), { name: 'NoCredentialError', refused: true }); },
+    onSleep: (_c, n) => (n > 1 ? 'stop' : null),
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(calls, [W.SLUG], 'asked once: the token gate left the repository out of every later pass');
+  assert.strictEqual(credentialWaits(w, W.SLUG).length, 1, textOf(c.out));
+  assert.ok(!c.out.some((l) => l.includes('the settings pull requests could not be read')), textOf(c.out));
+});
+test('#7030: an error that is no GithubError and no NoCredentialError is not swallowed by the setting pull request pass catch', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const c = loopCli(w, { settingPrPass: () => { throw new TypeError('a bug'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  let result = null;
+  let thrown = null;
+  try { result = await engineCli.run(['run'], c.deps); } catch (err) { thrown = err; }
+  assert.ok(thrown ? /a bug/.test(thrown.message) : (result !== 130 && c.out.some((l) => l.includes('a bug'))), `not swallowed: ${result} ${textOf(c.out)}`);
+  assert.ok(!c.out.some((l) => l.includes('the settings pull requests could not be read')), textOf(c.out));
+});
