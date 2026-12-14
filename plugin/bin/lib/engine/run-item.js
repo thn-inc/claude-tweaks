@@ -1618,20 +1618,24 @@ async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }
   const card = note.card === '' ? null : note.card;
   const read = mediumRead(s, cp, { base: note.from, commit: note.to, paths: note.files, card, finding: noteFinding(doc, note.id), earlierTry });
   const named = `the fix of task ${note.n}`;
+  // what the read leaves unread rides on the note (readFiles, readLeft), so Accept names it; a whole read clears an earlier try's
+  const left = read.left.length > 0 ? { readFiles: read.files, readLeft: read.left } : { readFiles: undefined, readLeft: undefined };
   if (read.none) {
     s.say(collapse(`${stepColumn(READ)}${named}: no room beside the brief, card, plan and finding for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
-    return fixRouted(s, cp, doc, note, { unread: { last: { ...READ, try: tryNo }, ends } });
+    return fixRouted(s, cp, doc, note, { unread: { last: { ...READ, try: tryNo }, ends }, unreadFiles: left });
   }
   const cutLine = read.left.length > 0 ? collapse(`${stepColumn(READ)}${named}: ${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400) : null;
-  return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds: [note.id], card, route: 'medium', left: read.left, line: cutLine });
+  const extra = { reviewFix: withNote(cp.reviewFix, note.id, left) };
+  return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds: [note.id], card, route: 'medium', extra, left: read.left, line: cutLine });
 }
 
 // A fix read routed (#7024): its note, if still open, and every finding it newly reported that is open are left as is
 // (`listed`, as Accept counts them); the notes whose fix is not read yet stay open. Then one write: the note's reads and
 // reviewReads.fix one more, and after the last note's read the item `reviewed` (`unread`, a fix read that launched no worker,
 // puts `last` at the read too); before it, review · read with no try, so the next note's fix is read. Repeated after a kill
-// between findings.json and the checkpoint, it lists nothing new and counts once.
-function fixRouted(s, cp, doc, note, { unread = {} } = {}) {
+// between findings.json and the checkpoint, it lists nothing new and counts once. `unreadFiles`, a fix read with no room's, is what it
+// left unread (readFiles, readLeft), written on the note in the same write.
+function fixRouted(s, cp, doc, note, { unread = {}, unreadFiles = {} } = {}) {
   // noteTrips writes reviewReads with reviewFix: a fix routed without it is a damaged checkpoint, never counted from a default
   if (!cp.reviewReads) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id}'s fix read is routed with no reviewReads`);
   const { fixReads } = s.proc.limits.medium;
@@ -1639,7 +1643,7 @@ function fixRouted(s, cp, doc, note, { unread = {} } = {}) {
   const left = doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id));
   for (const f of left) f.state = 'listed';
   if (left.length > 0) findings.writeFindings(s.itemDir, doc);
-  const reviewFix = withNote(cp.reviewFix, note.id, { reads: (note.reads || 0) + 1 });
+  const reviewFix = withNote(cp.reviewFix, note.id, { reads: (note.reads || 0) + 1, ...unreadFiles });
   const reads = cp.reviewReads;
   const done = fixDue(s, { reviewFix }) === null;
   put(s, { reviewFix, reviewReads: { ...reads, fix: reads.fix + 1 }, ...(done ? { reviewed: true, ...unread } : { last: { ...READ, try: 0 }, ends: [] }) });

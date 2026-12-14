@@ -163,11 +163,16 @@ function factLines({ routeLine: route, plan = [], findingsUnread = false, yes = 
   ];
   const trimDot = (t) => (t.endsWith('.') ? t.slice(0, -1) : t);
   const notePart = notes.length ? `${counted(notes.length, 'note')} left as is: ${notes.map(trimDot).join('; ')}` : 'no note left as is';
-  // the medium route's read (#7024): { of, left: [paths], fixed } puts what one read covered, and the notes made tasks, before the notes; null is the small route's line
+  // the medium route's read (#7024): { of, left: [paths], fixed, fixLeft? } puts what one read covered, and the notes made tasks, before
+  // the notes, and each fix read that left files unread ({ n, of, left }) after them; null is the small route's line
   const readPart = reviewRead === null ? [] : [reviewRead.left.length === 0 ? 'the whole change in one read'
     : `${reviewRead.of - reviewRead.left.length} of ${reviewRead.of} files read in one read; not read: ${reviewRead.left.join(', ')}`,
   ...(reviewRead.fixed > 0 ? [reviewRead.fixed === 1 ? '1 note made a task and fixed' : `${reviewRead.fixed} notes made tasks and fixed`] : [])];
-  const reviewParts = [...readPart, notePart].join(' · ');
+  const fixPart = ((reviewRead && reviewRead.fixLeft) || []).map(({ n, of, left }) => (
+    `the fix of task ${n} ${of === left.length ? 'not read' : 'read in part'}: ${of - left.length} of ${of} files read; not read: ${left.join(', ')}`));
+  const reviewParts = [...readPart, notePart, ...fixPart].join(' · ');
+  // findings that could not be read: what the read covered comes from the checkpoint, so it is still said
+  const unreadLine = `Review: ${[...readPart, ...fixPart, 'the review\'s findings could not be read'].join(' · ')}.`;
   const filedPart = filed.length ? `${counted(filed.length, 'defect')} found outside this item, filed as ${filed.map((n) => `#${n}`).join(', ')}` : 'No defect found outside this item';
   const readingLine = readings === null ? [] : [
     `The reviewer's readings, a model's and not a check: ${readings.instruction ? 'changes an' : 'changes no'} instruction an agent follows · ${readings.sensitive ? 'touches something' : 'touches nothing'} sensitive.`,
@@ -178,7 +183,7 @@ function factLines({ routeLine: route, plan = [], findingsUnread = false, yes = 
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   return {
     head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
-    tail: [route ?? 'The route could not be read.', ...plan, ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${reviewParts}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
+    tail: [route ?? 'The route could not be read.', ...plan, ...changed, findingsUnread ? unreadLine : `Review: ${reviewParts}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
   };
 }
 
@@ -333,7 +338,10 @@ function gather(s, cp, ask) {
   let reviewRead = null;
   if (cp.route === 'medium' && Number.isInteger(cp.reviewFiles)) {
     const taskIds = new Set(((cp.reviewFix && cp.reviewFix.notes) || []).map((x) => x.id));
-    reviewRead = { of: cp.reviewFiles, left: Array.isArray(cp.reviewLeft) ? cp.reviewLeft.map((p) => files.collapse(s.scrub(p), 200)) : [], fixed: all.filter((f) => taskIds.has(f.id) && f.state === 'fixed').length };
+    // each note whose fix read left files unread (run-item's fixRead): its task, the files that read covered and those it left
+    const fixLeft = ((cp.reviewFix && cp.reviewFix.notes) || []).filter((x) => Array.isArray(x.readLeft) && x.readLeft.length > 0)
+      .map((x) => ({ n: x.n, of: x.readFiles, left: x.readLeft.map((p) => files.collapse(s.scrub(p), 200)) }));
+    reviewRead = { of: cp.reviewFiles, left: Array.isArray(cp.reviewLeft) ? cp.reviewLeft.map((p) => files.collapse(s.scrub(p), 200)) : [], fixed: all.filter((f) => taskIds.has(f.id) && f.state === 'fixed').length, ...(fixLeft.length > 0 ? { fixLeft } : {}) };
   }
   const touched = cp.guardedTouched;
   const repoName = s.slug.split('/')[1];

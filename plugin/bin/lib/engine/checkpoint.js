@@ -51,7 +51,8 @@ const REVIEW_NOTE_RANGE_KEYS = ['from', 'to', 'files', 'card'];
 const isReviewNoteRange = (n) => REVIEW_NOTE_RANGE_KEYS.every((k) => n[k] === undefined)
   || (isStr(n.from) && isStr(n.to) && isStr(n.card) && Array.isArray(n.files) && n.files.every(isStr));
 const isReviewNote = (n) => isObject(n) && isStr(n.id) && isPositive(n.n) && (n.last === undefined || (isPositive(n.last) && n.last >= n.n)) && (n.start === undefined || isStr(n.start))
-  && (n.reads === undefined || isCount(n.reads)) && (n.partFiles === undefined || (Array.isArray(n.partFiles) && n.partFiles.every(isStr))) && isReviewNoteRange(n);
+  && (n.reads === undefined || isCount(n.reads)) && (n.partFiles === undefined || (Array.isArray(n.partFiles) && n.partFiles.every(isStr))) && isReviewNoteRange(n)
+  && ((n.readFiles === undefined && n.readLeft === undefined) || (isCount(n.readFiles) && Array.isArray(n.readLeft) && n.readLeft.every(isStr)));
 const orNull = (check) => (v) => v === null || check(v);
 const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
@@ -141,7 +142,7 @@ const ADDITIVE = Object.freeze({
   reviewLeft: [(v) => Array.isArray(v) && v.every(isStr), 'a list of paths'],
   reviewFiles: [isCount, 'a non-negative integer'],
   reviewReads: [(v) => isObject(v) && isCount(v.change) && isCount(v.fix), '{change, fix} of non-negative integers'],
-  reviewFix: [(v) => isObject(v) && isStr(v.base) && isCount(v.sent) && Array.isArray(v.notes) && v.sent <= v.notes.length && v.notes.every(isReviewNote), '{base, notes, sent} with base a string, sent a non-negative integer at most notes.length, and each note {id, n, last?, start?, from?, to?, files?, card?, reads?, partFiles?} with id a string, n of 1 or more, last (when present) n or more, start, from, to and card strings, files and partFiles lists of strings, reads a non-negative integer, and from, to, files and card all present or all absent'],
+  reviewFix: [(v) => isObject(v) && isStr(v.base) && isCount(v.sent) && Array.isArray(v.notes) && v.sent <= v.notes.length && v.notes.every(isReviewNote), '{base, notes, sent} with base a string, sent a non-negative integer at most notes.length, and each note {id, n, last?, start?, from?, to?, files?, card?, reads?, partFiles?, readFiles?, readLeft?} with id a string, n of 1 or more, last (when present) n or more, start, from, to and card strings, files, partFiles and readLeft lists of strings, reads and readFiles non-negative integers, from, to, files and card all present or all absent, and readFiles and readLeft both present or both absent'],
   tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, kept?, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],

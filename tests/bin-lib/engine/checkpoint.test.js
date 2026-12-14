@@ -660,6 +660,12 @@ test('#7024: the review keys round-trip in their shapes and a wrong shape is ref
   bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: [1] }] });
   bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: 'x.js' }] });
   put({ reviewFix: { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: ['x.js'] }] } });
+  // what a fix read left unread: readFiles and readLeft come together
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readLeft: ['x.js'] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: -1, readLeft: ['x.js'] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2, readLeft: [1] }] });
+  put({ reviewFix: { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2, readLeft: ['x.js'] }] } });
   put({ reviewFix: { base: 'a', notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: ['x'], card: 'c' }], sent: 0 } });
 });
 

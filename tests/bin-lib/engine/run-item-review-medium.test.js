@@ -614,8 +614,27 @@ test('a fix whose first file alone does not fit launches no read: the note is le
   const cp = w.cp();
   assert.deepStrictEqual([cp.reviewed, cp.reviewReads, cp.reviewFix.notes[0].reads], [true, { change: 1, fix: 1 }, 1]);
   assert.deepStrictEqual([cp.reviewFiles, 'reviewLeft' in cp], [change.reviewFiles, false], 'the change read\'s records stay');
+  assert.deepStrictEqual([cp.reviewFix.notes[0].readFiles, cp.reviewFix.notes[0].readLeft], [1, ['src/b.js']], 'what the fix read left, for Accept');
   assert.ok(w.lines.some((l) => /the fix of task 6: no room .*0 of 1 files read; not read: src\/b\.js/.test(l)), w.lines.join('\n'));
   validAll(w);
+});
+
+test('a fix read cut at whole files records the files it left on the note, for Accept; a whole fix read records none', async (t) => {
+  const { w } = await fixAtReview(t, { fixEdits: [fixWrites({ 'src/b.js': 70000, 'src/c.js': 70000 })] });
+  w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const diff = diffOf(w.reviewLaunches[1].input);
+  assert.ok(diff.includes('diff --git a/src/b.js b/src/b.js') && !diff.includes('src/c.js'), 'b is read, c is left');
+  const [note] = w.cp().reviewFix.notes;
+  assert.deepStrictEqual([note.readFiles, note.readLeft], [2, ['src/c.js']]);
+  assert.deepStrictEqual(finishedReads(w).map((e) => e.left), [undefined, ['src/c.js']]);
+  validAll(w);
+  // AC9.4's whole fix read leaves no such record
+  const whole = await fixAtReview(t);
+  whole.w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  assert.strictEqual((await go(whole.w)).end, 'reviewed');
+  assert.ok(!('readLeft' in whole.w.cp().reviewFix.notes[0]) && !('readFiles' in whole.w.cp().reviewFix.notes[0]));
 });
 
 test('a note task that fails its Test once still reads from the commit it began at', async (t) => {

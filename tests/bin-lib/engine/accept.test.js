@@ -1711,6 +1711,34 @@ test('#7024: the medium route\'s Review line says what one read covered and the 
   assert.strictEqual(review({}), `Review: no note left as is. ${tail}`);
 });
 
+test('#7024: a note whose fix read was cut or had no room is named after the notes part; with none, the forms are unchanged', () => {
+  const base = {
+    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
+    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
+  };
+  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
+  const tail = 'No defect found outside this item.';
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 1, fixLeft: [{ n: 6, of: 2, left: ['src/c.js'] }] } }),
+    `Review: the whole change in one read · 1 note made a task and fixed · no note left as is · the fix of task 6 read in part: 1 of 2 files read; not read: src/c.js. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0, fixLeft: [{ n: 6, of: 1, left: ['src/b.js'] }] }, notes: ['Guard the empty case.'] }),
+    `Review: the whole change in one read · 1 note left as is: Guard the empty case · the fix of task 6 not read: 0 of 1 files read; not read: src/b.js. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0, fixLeft: [{ n: 6, of: 1, left: ['src/b.js'] }, { n: 7, of: 3, left: ['src/d.js', 'src/e.js'] }] }, notes: ['a', 'b'] }),
+    `Review: the whole change in one read · 2 notes left as is: a; b · the fix of task 6 not read: 0 of 1 files read; not read: src/b.js · the fix of task 7 read in part: 1 of 3 files read; not read: src/d.js, src/e.js. ${tail}`);
+});
+
+test('#7024: findings that could not be read keep the medium read part beside the words saying so; the small route\'s line is unchanged', () => {
+  const base = {
+    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
+    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false }, findingsUnread: true,
+  };
+  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
+  assert.strictEqual(review({ reviewRead: { of: 3, left: ['src/c.js'], fixed: 0 } }), 'Review: 2 of 3 files read in one read; not read: src/c.js · the review\'s findings could not be read.');
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0 } }), 'Review: the whole change in one read · the review\'s findings could not be read.');
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0, fixLeft: [{ n: 6, of: 1, left: ['src/b.js'] }] } }),
+    'Review: the whole change in one read · the fix of task 6 not read: 0 of 1 files read; not read: src/b.js · the review\'s findings could not be read.');
+  assert.strictEqual(review({ reviewRead: null }), 'Review: the review\'s findings could not be read.');
+});
+
 test('#7024 with #7025: a medium question reads the route, the plan lines, What changed, then the Review line, in that order', () => {
   const plan = ['The plan: 1 the parser · 2 the report reads it', '  3 the tests'];
   const lines = accept.questionText({
@@ -1738,6 +1766,9 @@ test('#7024: gather builds the medium read from the checkpoint and counts the fi
   assert.deepStrictEqual(accept.gather(stateOf(w), cp, 1).reviewRead, { of: 4, left: ['src/x.js'], fixed: 1 });
   const whole = { ...cp, reviewLeft: undefined, reviewFix: undefined };
   assert.deepStrictEqual(accept.gather(stateOf(w), whole, 1).reviewRead, { of: 4, left: [], fixed: 0 });
+  // a note whose fix read left files unread: its task, the files that read covered and those it left
+  const cutFix = { ...cp, reviewFix: { base: 'abc', sent: 2, notes: [{ id: 'f2', n: 3, readFiles: 2, readLeft: ['src/y.js'] }, { id: 'f3', n: 4 }] } };
+  assert.deepStrictEqual(accept.gather(stateOf(w), cutFix, 1).reviewRead, { of: 4, left: ['src/x.js'], fixed: 1, fixLeft: [{ n: 3, of: 2, left: ['src/y.js'] }] });
 });
 
 test('#7024: gather scrubs and collapses the paths the change read left unread', async (t) => {
