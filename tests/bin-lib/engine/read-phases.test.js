@@ -16,16 +16,16 @@ test('AC12.2: every phaseOf value outside READ_PHASES is a known worker phase', 
   const WORKER = ['workspace', 'plan', 'implement', 'checks', 'test', 'review', 'task', 'task-checks', 'task-test', 'whole-test', 'unknown'];
   const seen = new Set();
   for (const step of Object.values(STEPS)) {
-  for (const route of [undefined, 'medium']) {
-    for (const ends of [[], [{}], [{}, {}]]) {
-      for (const tryAt of [1, ends.length, ends.length + 1, ends.length + 2]) {
-        for (const reviewed of [true, false]) {
-          const phase = phaseOf({ route, last: { station: step.station, step: step.step, try: tryAt }, ends, reviewed });
-          seen.add(phase);
-          if (!READ_PHASES.includes(phase)) assert.ok(WORKER.includes(phase), `${step.station} · ${step.step} gives the unlisted phase ${phase}`);
+    for (const route of [undefined, 'medium']) {
+      for (const ends of [[], [{}], [{}, {}]]) {
+        for (const tryAt of [1, ends.length, ends.length + 1, ends.length + 2]) {
+          for (const reviewed of [true, false]) {
+            const phase = phaseOf({ route, last: { station: step.station, step: step.step, try: tryAt }, ends, reviewed });
+            seen.add(phase);
+            if (!READ_PHASES.includes(phase)) assert.ok(WORKER.includes(phase), `${step.station} · ${step.step} gives the unlisted phase ${phase}`);
+          }
         }
       }
-    }
     }
   }
   for (const p of ['task', 'task-checks', 'task-test', 'whole-test']) assert.ok(seen.has(p) && !READ_PHASES.includes(p), `${p} is reached and is a worker phase`);
