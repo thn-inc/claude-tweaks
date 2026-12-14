@@ -49,7 +49,7 @@ test('pull parses state, merger (login and type), mergeability', () => {
   }));
   assert.deepStrictEqual(pulls.pull(gh, SLUG, 9), {
     number: 9, state: 'closed', merged: true, mergedBy: { login: 'maint', type: 'User' }, mergeCommit: 'm1', headSha: 'h1', baseRef: 'trunk',
-    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u', commits: 3,
+    mergeable: null, mergeableState: 'unknown', createdAt: 'c', url: 'u', commits: 3, mergedAt: null,
   });
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/9`]]);
   const open = pulls.pull(fake(good({ number: 9, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, head: { sha: 'h' }, base: { ref: 'trunk' }, mergeable: true, mergeable_state: 'clean' })), SLUG, 9);
@@ -67,6 +67,49 @@ test('pullFiles lists a rename under both names', () => {
     { path: 'bin.png', patch: '', sha: 's3' }, { path: 'c.js', patch: '', sha: null },
   ]);
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls/3/files`, '--paginate', '-q', '.[]']]);
+});
+
+test('openPulls lists every open pull request across pages with both shas', () => {
+  const gh = fake(good(ndjson([
+    { number: 4, title: 'A', head: { sha: 'h4' }, base: { sha: 'b4', ref: 'main', repo: { default_branch: 'main' } } },
+    { number: 9, title: 'B', head: { sha: 'h9' }, base: { sha: 'b9', ref: 'release/1', repo: { default_branch: 'main' } } },
+    { number: 11, head: {}, base: {} },
+  ])));
+  assert.deepStrictEqual(pulls.openPulls(gh, SLUG), [
+    { number: 4, headSha: 'h4', baseSha: 'b4', baseRef: 'main', defaultBranch: 'main', title: 'A' },
+    { number: 9, headSha: 'h9', baseSha: 'b9', baseRef: 'release/1', defaultBranch: 'main', title: 'B' },
+    { number: 11, headSha: null, baseSha: null, baseRef: null, defaultBranch: null, title: '' },
+  ]);
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/pulls?state=open&per_page=100`, '--paginate', '-q', '.[]']]);
+  assert.deepStrictEqual(pulls.openPulls(fake(good('')), SLUG), []);
+  assert.throws(() => pulls.openPulls(fake(http(502)), SLUG), GithubError);
+});
+
+test('fileAtCommit decodes the file, null on a 404, throws on a refusal or a directory', () => {
+  const text = 'engine-takes-wider: on\n€';
+  const gh = fake(good({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), sha: 's' }));
+  assert.deepStrictEqual(pulls.fileAtCommit(gh, SLUG, '.claude-tweaks/policy.yml', 'abc123'), { text });
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/contents/.claude-tweaks/policy.yml?ref=abc123`]]);
+  assert.strictEqual(pulls.fileAtCommit(fake(http(404)), SLUG, 'p.yml', 'abc'), null);
+  assert.throws(() => pulls.fileAtCommit(fake(http(502)), SLUG, 'p.yml', 'abc'), GithubError);
+  assert.throws(() => pulls.fileAtCommit(fake(good([{ type: 'file', name: 'x' }])), SLUG, 'p.yml', 'abc'), GithubError);
+  assert.throws(() => pulls.fileAtCommit(fake(good({ type: 'dir' })), SLUG, 'p.yml', 'abc'), GithubError);
+  assert.throws(() => pulls.fileAtCommit(fake(good({})), SLUG, '../x', 'abc'), GithubError);
+});
+
+test('pull reads merged_at, null when absent', () => {
+  const base = { number: 9, state: 'closed', merged: true, head: { sha: 'h' }, base: { ref: 'trunk' } };
+  assert.strictEqual(pulls.pull(fake(good({ ...base, merged_at: '2026-12-01T00:00:00Z' })), SLUG, 9).mergedAt, '2026-12-01T00:00:00Z');
+  assert.strictEqual(pulls.pull(fake(good({ ...base, merged_at: null })), SLUG, 9).mergedAt, null);
+  assert.strictEqual(pulls.pull(fake(good(base)), SLUG, 9).mergedAt, null);
+});
+
+test('commitParent is the first parent, null for a root commit', () => {
+  const gh = fake(good({ sha: 'c', parents: [{ sha: 'p1' }, { sha: 'p2' }] }));
+  assert.strictEqual(pulls.commitParent(gh, SLUG, 'abc123'), 'p1');
+  assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/commits/abc123`]]);
+  assert.strictEqual(pulls.commitParent(fake(good({ sha: 'c', parents: [] })), SLUG, 'abc'), null);
+  assert.throws(() => pulls.commitParent(fake(http(404)), SLUG, 'abc'), GithubError);
 });
 
 test('closePull patches the state to closed', () => {
@@ -635,7 +678,9 @@ test('every pulls call passes its call name', () => {
       seen.push(call);
       const p = args.find((a) => typeof a === 'string' && (a.startsWith('repos/') || a.startsWith('installation/'))) || args[0];
       if (p.includes('/git/ref/heads/')) return good({ object: { sha: 's' } });
-      if (p.includes('/pulls?state=open')) return good([]);
+      if (p.includes('/pulls?state=open')) return args.includes('-q') ? good('') : good([]);
+      if (p.includes('/contents/')) return good({ type: 'file', encoding: 'base64', content: 'YQ==' });
+      if (/\/commits\/[^/]+$/.test(p)) return good({ parents: [] });
       if (p.endsWith('/pulls')) return good({ number: 1 });
       if (p.endsWith('/merge')) return good({ merged: true, sha: 'm' });
       if (p.includes('/runs?')) return good({ workflow_runs: [] });
@@ -653,6 +698,9 @@ test('every pulls call passes its call name', () => {
   eq(() => pulls.openPull(gh, SLUG, { branch: BRANCH, base: 'main', title: 't', body: 'b' }), ['open a pull request']);
   eq(() => pulls.pull(gh, SLUG, 3), ['read a pull request']);
   eq(() => pulls.pullFiles(gh, SLUG, 3), ['list the files of a pull request']);
+  eq(() => pulls.openPulls(gh, SLUG), ['list open pull requests']);
+  eq(() => pulls.fileAtCommit(gh, SLUG, 'a.yml', 'abc'), ['read a file at a commit']);
+  eq(() => pulls.commitParent(gh, SLUG, 'abc'), ['read a commit']);
   eq(() => pulls.pullDiff(gh, SLUG, 3, 10), ['read the diff of a pull request']);
   eq(() => pulls.closePull(gh, SLUG, 3), ['close a pull request']);
   eq(() => pulls.squashMerge(gh, SLUG, 3, { sha: 's', title: 't' }), ['squash merge a pull request']);
