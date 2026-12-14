@@ -1711,6 +1711,24 @@ test('#7024: the medium route\'s Review line says what one read covered and the 
   assert.strictEqual(review({}), `Review: no note left as is. ${tail}`);
 });
 
+test('#7024 with #7025: a medium question reads the route, the plan lines, What changed, then the Review line, in that order', () => {
+  const plan = ['The plan: 1 the parser · 2 the report reads it', '  3 the tests'];
+  const lines = accept.questionText({
+    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123',
+    routeLine: 'Medium route · 7 stations, 3 tasks, no trip back, no restart · 3 workers', plan,
+    yes: [], readings: null, card: { did: 'Parsed the filter.' }, notes: [], filed: [], guarded: { touched: [], allowed: false },
+    reviewRead: { of: 4, left: ['src/d.js'], fixed: 1 },
+  }).split('\n');
+  const at = lines.indexOf('Medium route · 7 stations, 3 tasks, no trip back, no restart · 3 workers');
+  assert.ok(at >= 0, lines.join('\n'));
+  assert.deepStrictEqual(lines.slice(at, at + 5), [
+    'Medium route · 7 stations, 3 tasks, no trip back, no restart · 3 workers',
+    ...plan,
+    'What changed: Parsed the filter.',
+    'Review: 3 of 4 files read in one read; not read: src/d.js · 1 note made a task and fixed · no note left as is. No defect found outside this item.',
+  ]);
+});
+
 test('#7024: gather builds the medium read from the checkpoint and counts the fixed notes; a small route has none', async (t) => {
   const { w } = await toAccept(t);
   const fixedNote = { id: 'f2', inside: true, ship: true, where: 'src/a.js:2', text: 'Made a task.', state: 'fixed' };
