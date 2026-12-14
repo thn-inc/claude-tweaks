@@ -60,6 +60,25 @@ test("AC4.2: a protected name or a scored file gives back with the door's reason
   assert.deepStrictEqual(scored, { kind: 'give-back-path', task: 2, file: 'plugin/engine/briefs/plan.md', reason: 'scored-file', words: 'a scored file' });
 });
 
+test("a file is put in the door's comparison form first: './', '//' and '/./' forms of a scored file and a protected name are refused, named canonical", () => {
+  const scoredRelease = { protectedNames: ['.github/workflows'], stamps: { ok: true, routes: { small: { scored: ['plugin/engine/briefs/plan.md'] } } } };
+  for (const file of ['./plugin/engine/briefs/plan.md', 'plugin//engine/briefs/plan.md', 'plugin/engine/./briefs/plan.md']) {
+    const v = check({ plan: aPlan(4, { 2: { files: ['src/a.js', file] } }), pathReason: door.pathReason, release: scoredRelease });
+    assert.deepStrictEqual(v, { kind: 'give-back-path', task: 2, file: 'plugin/engine/briefs/plan.md', reason: 'scored-file', words: 'a scored file' }, file);
+  }
+  for (const file of ['./.github/workflows/ci.yml', '.github//workflows/ci.yml', '.github/./workflows/ci.yml']) {
+    const v = check({ plan: aPlan(4, { 1: { files: [file] } }), pathReason: door.pathReason });
+    assert.deepStrictEqual(v, { kind: 'give-back-path', task: 1, file: '.github/workflows/ci.yml', reason: 'no-write-path', words: 'a path no worker may write' }, file);
+  }
+});
+
+test('a file whose comparison form names the repository root is refused as a path no worker may write (fail closed)', () => {
+  for (const file of ['.', './', 'src/..']) {
+    const v = check({ plan: aPlan(4, { 3: { files: ['src/a.js', file] } }), pathReason: door.pathReason });
+    assert.deepStrictEqual(v, { kind: 'give-back-path', task: 3, file, reason: 'no-write-path', words: 'a path no worker may write' }, file);
+  }
+});
+
 test("a reason the door names that has no words is refused, never given back with words undefined", () => {
   const unknown = () => ({ path: 'src/a.js', reason: 'mystery' });
   assert.throws(() => check({ pathReason: unknown }), { message: 'checkPlan: mystery is not a state the plan check knows; add it to the closed set' });

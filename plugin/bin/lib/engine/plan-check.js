@@ -15,10 +15,11 @@
 //  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
 //    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
-const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
 const { keyFileTexts, planStep } = require('./plan');
 const { conventionsFor } = require('./paths');
+const { canonicalPath } = require('../issues/blast-radius');
 const { REASON_WORDS } = require('./door');
 const { mv, put, without } = require('./item-state');
 
@@ -75,7 +76,13 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
   if (missingLines.length || noFiles.length) return { kind: 'replan', missing: { doneWhen: missingLines, noFiles } };
 
   for (const task of tasks) {
-    const hit = pathReason(task.files, { card, release });
+    // each file in the comparison form paths.js matches in (canonicalPath): the door's no-write and scored-file rows match whole
+    // strings, so './a', 'a//b' and 'a/./b' must reach them as the file git names. A form that names the root or leaves it is
+    // refused fail-closed as a path no worker may write: no row of the door can be asked about it, and the planner's own file is named.
+    const files = task.files.map(canonicalPath);
+    const outside = files.findIndex((f) => f === '.' || !isRepoRelative(f));
+    if (outside !== -1) return { kind: 'give-back-path', task: task.n, file: task.files[outside], reason: 'no-write-path', words: REASON_WORDS['no-write-path'] };
+    const hit = pathReason(files, { card, release });
     if (hit === null) continue;
     if (REASON_WORDS[hit.reason] === undefined) throw refuse(hit.reason);
     return { kind: 'give-back-path', task: task.n, file: hit.path, reason: hit.reason, words: REASON_WORDS[hit.reason] };
