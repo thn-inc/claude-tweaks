@@ -55,6 +55,29 @@ test('AC2.1: the proved-large form', () => {
   assert.ok(gb.givenBackComment({ where: 'build', need: 'large', built: null, points: 1, repoName: 'r', number: 1, release: '1.0.0' }).split('\n')[1] === '  Nothing was built.');
 });
 
+test('the Plan large form names its cause, keeps the Build large form, and reads back as large', () => {
+  const mk = require(path.join(LIB, 'engine', 'given-back-marker'));
+  const c = gb.givenBackComment({ where: 'plan', need: 'large', words: 'the plan needs more than 8 tasks', built: null, points: 0.5, repoName: 'r', number: 9, release: '1.0.0' });
+  const lines = c.split('\n');
+  assert.strictEqual(lines[0], 'The engine gives this item back: the plan needs more than 8 tasks.');
+  assert.strictEqual(lines[1], '  Nothing was built.');
+  assert.ok(c.includes('Otherwise the planner gives\n  it back again, for the price of another plan.'));
+  assert.strictEqual(mk.readGivenBack(c).need, 'large');
+  const build = gb.givenBackComment({ where: 'build', need: 'large', words: 'ignored', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });
+  assert.strictEqual(build.split('\n')[0], 'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.');
+});
+
+test('a large give-back at Plan ends the run with given back at Plan: large; at Build it stays given back at Build: proved large', (t) => {
+  const w = world(t);
+  seed(w);
+  const r = gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), { where: 'plan', need: 'large', words: 'the plan needs more than 8 tasks', built: null, spent: 0.5 });
+  assert.strictEqual(r.text, 'given back at Plan: large');
+  const w2 = world(t);
+  seed(w2);
+  const r2 = gb.giveBack(stateOf(w2), checkpoint.readCheckpoint(w2.itemDir), { where: 'build', need: 'large', words: null, built: 'half the parser', spent: 1.25 });
+  assert.strictEqual(r2.text, 'given back at Build: proved large');
+});
+
 test('the Build form with a need', () => {
   const c = gb.givenBackComment({ ...planArgs, where: 'build', built: 'the helper' });
   const lines = c.split('\n');

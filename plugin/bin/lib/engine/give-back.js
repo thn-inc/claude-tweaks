@@ -50,10 +50,16 @@ function givenBackComment({ where, need, words, built, points, route, repoName, 
   const builtLine = nothingBuilt ? 'Nothing was built.' : `Built, in the builder's words: ${shown(built)}.`;
   // a small item has no plan, so its builder's give-back costs another build only; an ending without a route keeps the planned form
   let lastSentence = 'Otherwise a builder gives\n  it back again, for the price of another plan and build.';
-  if (where === 'plan' && !large) lastSentence = 'Otherwise the planner gives\n  it back again, for the price of another plan.';
+  if (where === 'plan') lastSentence = 'Otherwise the planner gives\n  it back again, for the price of another plan.';
   else if (!large && route === 'small') lastSentence = 'Otherwise a builder gives\n  it back again, for the price of another build.';
   let head;
-  if (large) {
+  if (large && where === 'plan') {
+    head = [ // the plan itself is too large: nothing was built, and the cause is the plan check's own words
+      `The engine gives this item back: ${shown(words)}.`,
+      '  Nothing was built.',
+      `  Spent ${spent} points. The engine has released its claim.`,
+    ];
+  } else if (large) {
     head = [
       'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.',
       nothingBuilt ? '  Nothing was built.' : `  Built, in the builder's words and not checked: ${shown(built)}`,
@@ -80,7 +86,7 @@ function givenBackComment({ where, need, words, built, points, route, repoName, 
   ].join('\n');
 }
 
-const lineOfResult = (where, need) => (need === 'large' ? 'given back at Build: proved large'
+const lineOfResult = (where, need) => (need === 'large' ? (where === 'plan' ? 'given back at Plan: large' : 'given back at Build: proved large')
   : `given back at ${where === 'plan' ? 'Plan' : 'Build'}: needs ${NEED_LABELS[need]}`);
 
 // The comment is posted once: found by its marker among the engine's own comments before it is posted. -> { ok } | { ok: false, detail }
