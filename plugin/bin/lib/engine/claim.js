@@ -157,6 +157,7 @@ const CALL_PERMISSIONS = Object.freeze({
   'read the history of a file on main': entry('contents', 'read'),
   'search closed issues and their closing pull requests': entry('pull_requests', 'read'), // its answer is pull request facts
   'list releases': entry('contents', 'read'),
+  'list the runs of a workflow': entry('actions', 'read'),
   'compare two commits': entry('contents', 'read'),
   'find the CI runs of a commit': entry('actions', 'read'),
   'read the result of a named job': entry('actions', 'read'),

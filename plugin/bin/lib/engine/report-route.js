@@ -544,4 +544,163 @@ function readEditLeftOpen({ githubFor, repos }) {
   return n;
 }
 
-module.exports = { readSessionClaims, doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+// ---- yours to do, main failed in the engine, the sandbox check (#7029) ----
+const nodePath = require('node:path');
+const baseState = require('./base-state');
+const WORKFLOW = 'engine-test-step.yml';
+const WORKFLOW_PATH = `.github/workflows/${WORKFLOW}`;
+const SANDBOX_JOB = 'engine sandbox (macOS)';
+
+// bases: { dir } (the engine folder) -> { state } | { notRead } when bases.json is there and cannot be read the way the engine reads it (no file is no state).
+function readBasesFor(bases) {
+  if (!bases || bases.notRead !== undefined || typeof bases.dir !== 'string') return { notRead: (bases && bases.notRead) || 'bases.json is not given' };
+  let text;
+  try { text = files.readText(nodePath.join(bases.dir, baseState.BASES_FILE)); } catch { return { notRead: 'bases.json cannot be read' }; }
+  if (text === null) return { state: { repos: {} } };
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return { notRead: 'bases.json does not parse' }; }
+  if (parsed === null || typeof parsed !== 'object' || parsed.v !== 1 || parsed.repos === null || typeof parsed.repos !== 'object') return { notRead: 'bases.json is of another version' };
+  return { state: parsed };
+}
+
+// The open edit-left issues with the time each got its (last) edit-left label: [{ repo, number, since }] or { notRead }.
+// One list read per repository, one history read per issue.
+function readEditLeft({ githubFor, repos }) {
+  const out = [];
+  for (const repo of repos) {
+    try {
+      const github = githubFor(repo);
+      for (const i of issues.listOpenIssues(github, repo, { labels: ['edit-left'] }).issues.filter((x) => x.labels.includes('edit-left'))) {
+        const at = pulls.issueEvents(github, repo, i.number).filter((e) => e.event === 'labeled' && e.label === 'edit-left' && typeof e.createdAt === 'string').map((e) => e.createdAt).sort().pop();
+        out.push({ repo, number: i.number, since: at === undefined ? null : at });
+      }
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  return out;
+}
+
+// "Yours to do, open now". editLeftOpen: readEditLeft's result; bases: { dir }; readyAt: readyAtOf's result. The failing-base issues open now are the ones
+// bases.json names under `failing`, counted when readyAt holds no time for them (never made ready, or never asked about).
+// -> { editLeft: [{ number, ageMs|null }] | { notRead }, failingOpenCount: n | { notRead } }
+function yoursFigures({ editLeftOpen, bases, readyAt, now }) {
+  const nowMs = Date.parse(now);
+  const editLeft = Array.isArray(editLeftOpen)
+    ? editLeftOpen.map((i) => ({ number: i.number, ageMs: typeof i.since === 'string' ? nowMs - Date.parse(i.since) : null }))
+    : { notRead: editLeftOpen && editLeftOpen.notRead };
+  const read = readBasesFor(bases);
+  let failingOpenCount;
+  if (read.notRead !== undefined) failingOpenCount = { notRead: read.notRead };
+  else if (!(readyAt instanceof Map)) failingOpenCount = { notRead: readyAt && readyAt.notRead };
+  else {
+    failingOpenCount = Object.entries(read.state.repos)
+      .filter(([repo, e]) => e && e.failing && Number.isInteger(e.failing.issue) && !readyAt.get(`${repo}#${e.failing.issue}`)).length;
+  }
+  return { editLeft, failingOpenCount };
+}
+
+const isBaseWait = (e) => e.kind === 'waiting' && e.cause === 'base-failed' && (e.changed === 'main' || e.changed === 'machine');
+const isBaseClear = (e) => e.kind === 'cleared' && e.cause === 'base-failed';
+// When an item's place in a repository ended: its landing or its stop, null while it is open.
+const endedAt = (f) => {
+  const ends = f.events.filter((e) => e.kind === 'stopped' || (e.kind === 'decided' && e.decision === 'stop')).map((e) => Date.parse(e.at));
+  const land = landAtOf(f);
+  return [...ends, ...(land === null ? [] : [land])].reduce((a, t) => (a === null || t < a ? t : a), null);
+};
+
+// The failing-base episodes of the window (#7029), one row per failing-base issue. An episode runs from a `waiting` event whose `changed` is main or
+// machine to the repository's `cleared` event (an open one to `now`, at most the window's end). readyAt is readyAtOf's Map: readyAfterMs is the time the
+// issue was made ready minus the episode's start (null when never, or not read). The issue of an episode: the repository's failing-base issues, oldest to
+// newest, matched to its episodes from the newest back (the events carry no issue number). Items kept: items of the repository taken before the episode
+// ended and not landed or stopped before it began; kept time is the episode's span; questions are the `held` events in it.
+// -> { mainChanged, machineChanged, issues: [{ repo, number, readyAfterMs, rounds, points, itemsKept, keptMs, questions }] } | { notRead }
+function failingDays({ facts, window, bases, readyAt, now }) {
+  const read = readBasesFor(bases);
+  if (read.notRead !== undefined) return { notRead: read.notRead };
+  if (!window || window.state !== 'on') return { mainChanged: 0, machineChanged: 0, issues: [] };
+  const from = Date.parse(window.start);
+  const to = Date.parse(window.end);
+  const nowMs = Date.parse(now);
+  const all = [...facts.events].filter((e) => typeof e.repo === 'string').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const items = [...facts.items.values()];
+  const out = { mainChanged: 0, machineChanged: 0, issues: [] };
+  for (const repo of [...new Set(all.filter((e) => isBaseWait(e) || isBaseClear(e)).map((e) => e.repo))].sort()) {
+    const episodes = [];
+    let open = null;
+    for (const e of all.filter((x) => x.repo === repo)) {
+      if (isBaseWait(e) && open === null) { open = { start: Date.parse(e.at), changed: e.changed, end: null }; episodes.push(open); } else if (isBaseClear(e) && open !== null) { open.end = Date.parse(e.at); open = null; }
+    }
+    const inWindow = episodes.filter((ep) => ep.start >= from && ep.start <= to);
+    const entry = read.state.repos[repo];
+    const numbers = new Set(Object.keys(entry && entry.fixRuns && typeof entry.fixRuns === 'object' ? entry.fixRuns : {}).map(Number).filter(Number.isInteger));
+    if (entry && entry.failing && Number.isInteger(entry.failing.issue)) numbers.add(entry.failing.issue);
+    const byAge = [...numbers].sort((a, b) => a - b);
+    for (const ep of inWindow) {
+      if (ep.changed === 'main') out.mainChanged += 1; else out.machineChanged += 1;
+      const number = byAge[byAge.length - (episodes.length - episodes.indexOf(ep))];
+      if (number === undefined) continue;
+      const end = ep.end === null ? Math.min(nowMs, to) : ep.end;
+      const rows = baseState.fixRunsOf(bases.dir, repo, number);
+      const pointed = rows.filter((r) => typeof r.points === 'number' && Number.isFinite(r.points));
+      const ready = readyAt instanceof Map ? readyAt.get(`${repo}#${number}`) : null;
+      out.issues.push({
+        repo, number,
+        readyAfterMs: typeof ready === 'string' ? Date.parse(ready) - ep.start : null,
+        rounds: rows.length,
+        points: pointed.length ? sum(pointed.map((r) => r.points)) : null,
+        itemsKept: items.filter((f) => f.repo === repo && f.takenAt !== null && Date.parse(f.takenAt) <= end && (endedAt(f) === null || endedAt(f) >= ep.start)).length,
+        keptMs: end - ep.start,
+        questions: all.filter((e) => e.kind === 'held' && e.repo === repo && Date.parse(e.at) >= ep.start && Date.parse(e.at) <= end).length,
+      });
+    }
+  }
+  return out;
+}
+
+// One repository's runs of the sandbox workflow created on or after `date`, paged: -> [run]. Throws the client's error.
+function workflowRuns({ github, slug, date }) {
+  checkSlug(slug);
+  const what = `the runs of ${WORKFLOW} at ${slug}`;
+  const out = pulls.must(github, what, [`repos/${slug}/actions/workflows/${WORKFLOW}/runs?created=>=${date}&per_page=100`, '--paginate', '-q', '.workflow_runs[]'], 'list the runs of a workflow');
+  return String(out).split('\n').filter((l) => l.trim() !== '').map((l) => pulls.json(what, l)).filter((r) => r && typeof r === 'object');
+}
+
+// The "engine sandbox" check row (#7029). since: the oldest commit date at which any repository's workflow file holds the job (Settled reading 9), null when
+// none does (the row prints `not in any repository`; no run is read then). Counted over the window: distinct pull requests with a failed pull_request
+// run; failed push runs on main at a sha in passedBases (a Set or array of shas the engine recorded passing); failed push runs on main titled
+// `chore(main): release`. -> { since, redBeforeMerge, redWhileBasePassed, redAfterRelease } | { notRead }
+function readSandboxCheck({ githubFor, repos, window, passedBases }) {
+  if (!window || window.state !== 'on') throw new TypeError('readSandboxCheck: the window must be one that is on');
+  const passed = new Set(passedBases);
+  const from = Date.parse(window.start);
+  const to = Date.parse(window.end);
+  let since = null;
+  const failed = [];
+  for (const repo of repos) {
+    try {
+      const github = githubFor(repo);
+      const got = firstCommitHolding({ github, slug: repo, path: WORKFLOW_PATH, holds: (text) => text.includes(SANDBOX_JOB) });
+      if (got === null) continue;
+      if (since === null || Date.parse(got.at) < Date.parse(since)) since = got.at;
+      for (const r of workflowRuns({ github, slug: repo, date: window.start.slice(0, 10) })) {
+        const t = Date.parse(r.created_at);
+        if (r.conclusion === 'failure' && t >= from && t <= to) failed.push({ repo, ...r });
+      }
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  const prs = new Set(failed.filter((r) => r.event === 'pull_request').map((r) => `${r.repo}#${Array.isArray(r.pull_requests) && r.pull_requests[0] ? r.pull_requests[0].number : r.head_branch}`));
+  const onMain = failed.filter((r) => r.event === 'push' && r.head_branch === 'main');
+  return {
+    since,
+    redBeforeMerge: prs.size,
+    redWhileBasePassed: onMain.filter((r) => passed.has(r.head_sha)).length,
+    redAfterRelease: onMain.filter((r) => typeof r.display_title === 'string' && r.display_title.startsWith('chore(main): release')).length,
+  };
+}
+
+module.exports = { yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
