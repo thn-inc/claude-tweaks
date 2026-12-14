@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
+const fsT = require('node:fs');
+const osT = require('node:os');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const rr = require(path.join(LIB, 'report-route'));
 
@@ -671,6 +673,7 @@ function issuesGithub({ byRepo, fail }) {
   const calls = [];
   return { calls, api(args, call) {
     calls.push({ args, call });
+    if (call === 'read the history of an issue') return { stdout: '', failure: null, status: null };
     assert.strictEqual(call, 'list open issues');
     if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
     const nodes = byRepo.map((labels, i) => ({ number: i + 1, title: 't', labels: { nodes: labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
@@ -678,19 +681,21 @@ function issuesGithub({ byRepo, fail }) {
   } };
 }
 
-test('readEditLeftOpen: counts open issues carrying edit-left across repositories', () => {
+test('readEditLeft: lists open issues carrying edit-left across repositories, one list call per repository', () => {
   const g = issuesGithub({ byRepo: [['edit-left'], ['bug'], ['edit-left', 'x']] });
-  assert.strictEqual(rr.readEditLeftOpen({ githubFor: () => g, repos: ['a/b', 'c/d'] }), 4);
-  assert.strictEqual(g.calls.length, 2);
+  const got = rr.readEditLeft({ githubFor: () => g, repos: ['a/b', 'c/d'] });
+  assert.deepStrictEqual(got.map((x) => [x.repo, x.number]), [['a/b', 1], ['a/b', 3], ['c/d', 1], ['c/d', 3]]);
+  assert.strictEqual(g.calls.filter((c) => c.call === 'list open issues').length, 2);
 });
 
-test('an edit-left read failing is not read only for its row', () => {
-  const n = rr.readEditLeftOpen({ githubFor: () => issuesGithub({ byRepo: [], fail: true }), repos: ['a/b'] });
+test('an edit-left read failing is not read only for its row, and the door counts the list', () => {
+  const n = rr.readEditLeft({ githubFor: () => issuesGithub({ byRepo: [], fail: true }), repos: ['a/b'] });
   assert.deepStrictEqual(n, { notRead: 'HTTP 403' });
   const a = item({ route: 'small', extra: [{ kind: 'decided', decision: 'accept', editsLeft: 1 }] });
   const d = door([a], { editLeftOpen: n });
   assert.deepStrictEqual(d.editIssuesOpen, { notRead: 'HTTP 403' });
   assert.strictEqual(d.editsLeft, 1);
+  assert.strictEqual(door([a], { editLeftOpen: [{ number: 1 }, { number: 2 }] }).editIssuesOpen, 2);
 });
 
 function claimsGithub(claims, files) {
@@ -744,9 +749,6 @@ test('door: a failed issue-history read makes only set aside not read', () => {
 
 
 // ---- Task 7: yours to do, main failed in the engine, the sandbox check ----
-const fsT = require('node:fs');
-const osT = require('node:os');
-const { GithubError: GhErr } = require(path.join(LIB, 'claim'));
 const madeDirs = [];
 test.after(() => { for (const d of madeDirs) fsT.rmSync(d, { recursive: true, force: true }); });
 const basesDir = (repos) => {
@@ -755,20 +757,38 @@ const basesDir = (repos) => {
   fsT.writeFileSync(path.join(dir, 'bases.json'), JSON.stringify({ v: 1, repos }));
   return dir;
 };
-const wait = (at, changed, repo = 'a/b') => ({ kind: 'waiting', repo, item: null, reason: 'setup', cause: 'base-failed', changed, at });
+const wait = (at, changed, repo = 'a/b', base = 'abc1234def') => ({ kind: 'waiting', repo, item: null, reason: 'setup', cause: 'base-failed', changed, base, at });
 const cleared = (at, repo = 'a/b') => ({ kind: 'cleared', repo, item: null, reason: 'setup', cause: 'base-failed', at });
 const failFacts = (events, list = []) => ({ items: new Map(list.map((f) => [f.key, f])), events: [...events, ...list.flatMap((f) => f.events)] });
 const READY = new Map([['a/b#50', '2027-01-14T10:00:00Z']]);
-const failDays = (events, repos, over = {}) => rr.failingDays({ facts: failFacts(events, over.list), window: WIN, bases: { dir: basesDir(repos) }, readyAt: READY, now: NOW, ...over });
+const marked = (number, sha, changed = 'main') => ({ number, body: `The base fails.\n<!-- engine-base-failed b ${sha} ${changed} -->` });
+// the search of the failing-base issues: one paged call per repository
+function searchGithub(found, { fail } = {}) {
+  const calls = [];
+  return { calls, api(args, call) {
+    calls.push({ args, call });
+    assert.strictEqual(call, 'search issues');
+    if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
+    return { stdout: found.map((i) => JSON.stringify(i)).join('\n'), failure: null, status: null };
+  } };
+}
+const failDays = (events, repos, over = {}) => {
+  const g = over.github || searchGithub(over.found || [marked(50, 'abc1234')]);
+  return rr.failingDays({ facts: failFacts(events, over.list), window: WIN, bases: { dir: basesDir(repos) }, readyAt: READY, now: NOW, githubFor: () => g, ...over });
+};
 const fix = (issue, extra = {}) => ({ issue, pr: 900 + issue, head: 'abc' + issue, ...extra });
 
 test('two fixRuns rows after the base passed print 2 rounds', () => {
-  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null, fixRuns: { 50: [fix(50), { ...fix(50), pr: 951 }] } } });
+  const g = searchGithub([marked(50, 'abc1234')]);
+  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null, fixRuns: { 50: [fix(50), { ...fix(50), pr: 951 }] } } }, { github: g });
   assert.strictEqual(d.issues.length, 1);
   assert.strictEqual(d.issues[0].number, 50);
   assert.strictEqual(d.issues[0].rounds, 2);
   assert.strictEqual(d.mainChanged, 1);
   assert.strictEqual(d.machineChanged, 0);
+  assert.strictEqual(g.calls.length, 1);
+  assert.ok(decodeURIComponent(g.calls[0].args[0]).includes('repo:a/b'));
+  assert.ok(decodeURIComponent(g.calls[0].args[0]).includes('engine-base-failed'));
 });
 
 test('rows with no points field print points not recorded, rows with points print their sum', () => {
@@ -779,35 +799,68 @@ test('rows with no points field print points not recorded, rows with points prin
   assert.strictEqual(some.issues[0].points, 3.5);
 });
 
-test('failing days: ready-after, kept items and time, questions in the span', () => {
-  const kept = item({ repo: 'a/b', n: 7, route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', at: day(14) }] });
-  const gone = item({ repo: 'a/b', n: 8, route: 'small', merged: true });
-  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { list: [kept, gone] });
+test('failing days: each episode is tied to its issue by the marker, not by position', () => {
+  const found = [marked(50, 'aaa1111'), marked(51, 'bbb2222', 'machine'), marked(52, 'ccc3333', 'cannot-tell'), { number: 53, body: '<!-- engine-base-failed other aaa1111 main -->' }];
+  const repos = { 'a/b': { failing: null, fixRuns: { 50: [fix(50), { ...fix(50), pr: 2 }], 52: [fix(52), { ...fix(52), pr: 3 }, { ...fix(52), pr: 4 }] } } };
+  const d = failDays([
+    wait(day(13), 'main', 'a/b', 'aaa1111ffff'), cleared(day(14)),
+    wait(day(15), 'machine', 'a/b', 'bbb2222ffff'), cleared(day(16)),
+    wait(day(17), 'cannot-tell', 'a/b', 'ccc3333ffff'), cleared(day(18)),
+    wait(day(19), 'main', 'a/b', 'ddd4444ffff'), cleared('2027-01-19T12:00:00Z'),
+  ], repos, { found });
+  assert.deepStrictEqual(d.issues.map((r) => [r.number, r.rounds, r.points]), [[50, 2, null], [51, 0, null], [52, 3, null], [null, null, null]]);
+  assert.strictEqual(d.mainChanged, 2);
+  assert.strictEqual(d.machineChanged, 1);
+});
+
+test('failing days: an episode starts at its first base-failed wait, a cannot-tell one included', () => {
+  const d = failDays([wait(day(13), 'cannot-tell'), wait(day(14), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } });
+  assert.strictEqual(d.issues.length, 1);
+  assert.strictEqual(d.issues[0].readyAfterMs, Date.parse('2027-01-14T10:00:00Z') - Date.parse(day(13)));
+  assert.strictEqual(d.issues[0].keptMs, 2 * 86400e3);
+  assert.strictEqual(d.mainChanged, 1);
+});
+
+test('failing days: kept items are exact, a landed item and an item held at the start are not kept', () => {
+  const taken = (n, extra = []) => item({ repo: 'a/b', n, route: 'small', merged: false, extra });
+  const open = taken(7, [{ kind: 'held', reason: 'plan', at: day(14) }]); // asked inside the episode
+  const heldBefore = taken(8, [{ kind: 'held', reason: 'plan', at: '2027-01-12T09:00:00Z' }]); // hold open at the start
+  const answered = taken(9, [{ kind: 'held', reason: 'plan', at: '2027-01-12T09:00:00Z' }, { kind: 'decided', decision: 'accept', at: '2027-01-12T10:00:00Z' }]);
+  const landed = item({ repo: 'a/b', n: 10, route: 'small', merged: true }); // lands at its own time, long before the episode
+  const elsewhere = item({ repo: 'c/d', n: 11, route: 'small', merged: false });
+  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { list: [open, heldBefore, answered, landed, elsewhere] });
   const row = d.issues[0];
-  assert.strictEqual(row.readyAfterMs, Date.parse('2027-01-14T10:00:00Z') - Date.parse(day(13)));
+  assert.strictEqual(row.itemsKept, 2); // open and answered
   assert.strictEqual(row.keptMs, 2 * 86400e3);
   assert.strictEqual(row.questions, 1);
-  assert.ok(row.itemsKept >= 1);
   const noReady = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { readyAt: new Map([['a/b#50', null]]) });
   assert.strictEqual(noReady.issues[0].readyAfterMs, null);
   const unread = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { readyAt: { notRead: 'HTTP 403' } });
   assert.strictEqual(unread.issues[0].readyAfterMs, null);
 });
 
-test('failing days: an episode outside the window is left out, cannot-tell is no episode, an open episode runs to now', () => {
-  const out = failDays([wait('2026-12-01T10:00:00Z', 'main'), cleared('2026-12-02T10:00:00Z'), wait(day(16), 'cannot-tell')], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } });
+test('failing days: an episode outside the window is left out, an open episode runs to now', () => {
+  const out = failDays([wait('2026-12-01T10:00:00Z', 'main'), cleared('2026-12-02T10:00:00Z')], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } });
   assert.deepStrictEqual(out.issues, []);
   assert.strictEqual(out.mainChanged, 0);
-  const open = failDays([wait(day(18), 'machine')], { 'a/b': { failing: { issue: 51, since: day(18) }, fixRuns: {} } });
+  const open = failDays([wait(day(18), 'machine', 'a/b', 'eee5555aaa')], { 'a/b': { failing: { issue: 51, since: day(18) }, fixRuns: {} } }, { found: [marked(51, 'eee5555', 'machine')] });
   assert.strictEqual(open.issues[0].number, 51);
   assert.strictEqual(open.issues[0].keptMs, Date.parse(NOW) - Date.parse(day(18)));
 });
 
-test('failing days: bases.json unreadable is notRead for the row only', () => {
+test('failing days: a failed issue search is notRead, and no marker match prints the row without an issue', () => {
+  const events = [wait(day(13), 'main'), cleared(day(15))];
+  const repos = { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } };
+  assert.deepStrictEqual(failDays(events, repos, { github: searchGithub([], { fail: true }) }), { notRead: 'HTTP 403' });
+  const none = failDays(events, repos, { found: [] });
+  assert.deepStrictEqual(none.issues.map((r) => [r.number, r.rounds, r.points, r.readyAfterMs]), [[null, null, null, null]]);
+});
+
+test('failing days: bases.json unreadable is notRead for this figure and yoursFigures keeps its edit-left rows', () => {
   const dir = fsT.mkdtempSync(path.join(osT.tmpdir(), 'rr-bases-'));
   madeDirs.push(dir);
   fsT.writeFileSync(path.join(dir, 'bases.json'), '{ not json');
-  const d = rr.failingDays({ facts: failFacts([]), window: WIN, bases: { dir }, readyAt: READY, now: NOW });
+  const d = rr.failingDays({ facts: failFacts([]), window: WIN, bases: { dir }, readyAt: READY, now: NOW, githubFor: () => searchGithub([]) });
   assert.strictEqual(typeof d.notRead, 'string');
   const y = rr.yoursFigures({ editLeftOpen: [{ number: 3, since: '2027-01-19T00:00:00Z' }], bases: { dir }, readyAt: READY, now: NOW });
   assert.deepStrictEqual(y.editLeft, [{ number: 3, ageMs: 86400e3 }]);
@@ -875,11 +928,9 @@ test('a repository that never held the sandbox job adds nothing, none at all rea
   assert.strictEqual(g.calls.filter((c) => c.call === 'list the runs of a workflow').length, 0);
 });
 
-test('the check\'s runs read failing is not read and other rows print', () => {
+test('the check\'s runs read failing is not read, and a window that is not on is refused', () => {
   const got = sandboxOf(runsGithub({ __holds: ['a/b'] }, { fail: true }));
   assert.deepStrictEqual(got, { notRead: 'HTTP 403' });
-  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } });
-  assert.strictEqual(d.issues.length, 1);
   assert.throws(() => sandboxOf(runsGithub({}), { window: null }), TypeError);
 });
 

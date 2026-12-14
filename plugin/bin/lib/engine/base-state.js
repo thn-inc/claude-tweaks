@@ -35,25 +35,25 @@ const emptyState = () => ({ v: 1, repos: {} });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const fileOf = (dir) => path.join(dir, BASES_FILE);
 
-// -> { state, blocked }: blocked is true for a file that exists but may not be read or written over.
+// -> { state, blocked, reason? }: blocked is true for a file that exists but may not be read or written over (reason says why).
 function load(dir, say) {
   const file = fileOf(dir);
   let text;
   // a link or a non-file is refused, not followed, as every other engine state file is
   try { text = files.readText(file); } catch {
     sayOnce(say, file + ':unreadable', `${BASES_FILE} cannot be read: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} cannot be read` };
   }
   if (text === null) return { state: emptyState(), blocked: false };
   let parsed;
   try { parsed = JSON.parse(text); } catch { parsed = undefined; }
   if (parsed === undefined || !isObject(parsed)) {
     sayOnce(say, file + ':unparseable', `${BASES_FILE} does not parse: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} does not parse` };
   }
   if (parsed.v !== 1 || !isObject(parsed.repos)) {
     sayOnce(say, file + ':version', `${BASES_FILE} is of another version: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} is of another version` };
   }
   // #7101: a saved tests failure with no named test reads as one NO_TEST_LINE (in memory; any later update writes it back)
   for (const entry of Object.values(parsed.repos)) {
@@ -63,6 +63,8 @@ function load(dir, say) {
 }
 
 const readBases = (dir, { say = noSay } = {}) => load(dir, say).state;
+// -> { state } | { notRead: reason } for a file that exists and may not be read (a missing file is an empty state)
+const readBasesChecked = (dir) => { const r = load(dir, noSay); return r.blocked ? { notRead: r.reason } : { state: r.state }; };
 
 // Re-reads, applies `change` to the repository's entry and writes; false when the file may not be written over.
 function update(dir, repo, say, change) {
@@ -537,7 +539,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, fixRunsOf, recordFixRun, dropFixRun, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, readBasesChecked, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, fixRunsOf, recordFixRun, dropFixRun, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };

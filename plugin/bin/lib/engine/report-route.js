@@ -11,6 +11,8 @@ const { sessionClaims } = require('./claim-history');
 const { isOlderRelease } = require('../issues/claims');
 const { isReleaseVersion } = require('../plugin-version');
 const { markerNeed, lastLine } = require('./given-back-marker');
+const { parseBaseFailedMarker } = require('./base-failed-marker');
+const baseState = require('./base-state');
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 const MEDIUM_LANDS = 20;
@@ -465,7 +467,7 @@ const tally = (texts) => {
 };
 const latestRefusal = (f) => f.events.filter((e) => e.kind === 'refused').reduce((a, e) => (a === null || Date.parse(e.at) >= Date.parse(a.at) ? e : a), null);
 
-// The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeftOpen's, `small`/`medium`
+// The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeft's list (or a count / { notRead }), `small`/`medium`
 // the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
 function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, githubFor, now }) {
   if (!window || window.state !== 'on') return null;
@@ -510,7 +512,7 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
     setAside: setAsideCount({ items, githubFor, inWindow }),
     unnamedNeeds: { count: needWords.length, words: tally(needWords) },
     editsLeft: events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number').reduce((n, e) => n + e.editsLeft, 0),
-    editIssuesOpen: editLeftOpen,
+    editIssuesOpen: Array.isArray(editLeftOpen) ? editLeftOpen.length : editLeftOpen,
     sentBackNotes: tally(events.filter((e) => e.kind === 'sent-back' && typeof e.note === 'string' && e.note !== '').map((e) => files.collapse(e.note, 200))),
     waitedOverDay: claimsRead ? waited() : { notRead: claims && claims.notRead },
   };
@@ -530,37 +532,15 @@ function readSessionClaims({ githubFor, repos, since }) {
   return out;
 }
 
-// repos: slugs -> the number of open issues labelled `edit-left` (one paged call per repository), or { notRead } when a read fails.
-function readEditLeftOpen({ githubFor, repos }) {
-  let n = 0;
-  for (const repo of repos) {
-    try {
-      n += issues.listOpenIssues(githubFor(repo), repo, { labels: ['edit-left'] }).issues.filter((i) => i.labels.includes('edit-left')).length;
-    } catch (err) {
-      if (isReadFault(err)) return notReadOf(err);
-      throw err;
-    }
-  }
-  return n;
-}
-
 // ---- yours to do, main failed in the engine, the sandbox check (#7029) ----
-const nodePath = require('node:path');
-const baseState = require('./base-state');
 const WORKFLOW = 'engine-test-step.yml';
 const WORKFLOW_PATH = `.github/workflows/${WORKFLOW}`;
 const SANDBOX_JOB = 'engine sandbox (macOS)';
 
-// bases: { dir } (the engine folder) -> { state } | { notRead } when bases.json is there and cannot be read the way the engine reads it (no file is no state).
+// bases: { dir } (the engine folder) or { notRead } -> { state } | { notRead }, base-state's own read.
 function readBasesFor(bases) {
   if (!bases || bases.notRead !== undefined || typeof bases.dir !== 'string') return { notRead: (bases && bases.notRead) || 'bases.json is not given' };
-  let text;
-  try { text = files.readText(nodePath.join(bases.dir, baseState.BASES_FILE)); } catch { return { notRead: 'bases.json cannot be read' }; }
-  if (text === null) return { state: { repos: {} } };
-  let parsed;
-  try { parsed = JSON.parse(text); } catch { return { notRead: 'bases.json does not parse' }; }
-  if (parsed === null || typeof parsed !== 'object' || parsed.v !== 1 || parsed.repos === null || typeof parsed.repos !== 'object') return { notRead: 'bases.json is of another version' };
-  return { state: parsed };
+  return baseState.readBasesChecked(bases.dir);
 }
 
 // The open edit-left issues with the time each got its (last) edit-left label: [{ repo, number, since }] or { notRead }.
@@ -601,22 +581,50 @@ function yoursFigures({ editLeftOpen, bases, readyAt, now }) {
   return { editLeft, failingOpenCount };
 }
 
-const isBaseWait = (e) => e.kind === 'waiting' && e.cause === 'base-failed' && (e.changed === 'main' || e.changed === 'machine');
+const isBaseWait = (e) => e.kind === 'waiting' && e.cause === 'base-failed';
 const isBaseClear = (e) => e.kind === 'cleared' && e.cause === 'base-failed';
-// When an item's place in a repository ended: its landing or its stop, null while it is open.
+const sha7 = (s) => String(s).slice(0, 7);
+// When an item's place ended: its landing or its stop, null while it is open.
 const endedAt = (f) => {
   const ends = f.events.filter((e) => e.kind === 'stopped' || (e.kind === 'decided' && e.decision === 'stop')).map((e) => Date.parse(e.at));
   const land = landAtOf(f);
   return [...ends, ...(land === null ? [] : [land])].reduce((a, t) => (a === null || t < a ? t : a), null);
 };
+// True when the item had a question open at `at`: a held event, with no decided, stopped or given-back event after it before then.
+const heldAt = (f, at) => {
+  const before = f.events.filter((e) => Date.parse(e.at) < at);
+  const last = before.map((e, i) => (e.kind === 'held' ? i : -1)).reduce((a, i) => Math.max(a, i), -1);
+  return last >= 0 && !before.slice(last + 1).some((e) => endsHold(e) || e.kind === 'given-back');
+};
 
-// The failing-base episodes of the window (#7029), one row per failing-base issue. An episode runs from a `waiting` event whose `changed` is main or
-// machine to the repository's `cleared` event (an open one to `now`, at most the window's end). readyAt is readyAtOf's Map: readyAfterMs is the time the
-// issue was made ready minus the episode's start (null when never, or not read). The issue of an episode: the repository's failing-base issues, oldest to
-// newest, matched to its episodes from the newest back (the events carry no issue number). Items kept: items of the repository taken before the episode
-// ended and not landed or stopped before it began; kept time is the episode's span; questions are the `held` events in it.
+// One repository's failing-base issues, from ONE paged search of issue bodies for the engine's marker (open and closed): Map of the marker's sha to the issue number
+// (the lowest when several carry it). Only a marker naming this repository counts. Throws the client's error.
+function failingBaseIssues({ github, slug }) {
+  checkSlug(slug);
+  const what = `the failing-base issues of ${slug}`;
+  const q = encodeURIComponent(`repo:${slug} is:issue in:body "engine-base-failed"`);
+  const out = pulls.must(github, what, [`search/issues?q=${q}&per_page=100`, '--paginate', '-q', '.items[]'], 'search issues');
+  const bySha = new Map();
+  for (const l of String(out).split('\n').filter((x) => x.trim() !== '')) {
+    const i = pulls.json(what, l);
+    if (!i || !Number.isInteger(i.number) || i.pull_request || typeof i.body !== 'string') continue;
+    for (const line of i.body.replace(/\r\n/g, '\n').split('\n')) {
+      const m = parseBaseFailedMarker(line);
+      if (m && m.repoName === slug.split('/')[1] && (!bySha.has(m.sha) || i.number < bySha.get(m.sha))) bySha.set(m.sha, i.number);
+    }
+  }
+  return bySha;
+}
+
+// The failing-base episodes of the window (#7029), one row per episode. An episode runs from a repository's first base-failed `waiting` event, of any verdict
+// (that is when bases.json's failing.since is set), to its `cleared` event (an open one to `now`, at most the window's end); its verdict is the last
+// `changed` it was given, and only main and machine episodes count in mainChanged and machineChanged. The issue of an episode is the one whose marker names
+// the sha7 of the base on any waiting event of the episode (one search per repository); none matches, and the row has no issue (number, rounds and points null).
+// readyAfterMs: readyAt's time for the issue minus the episode's start (null when never, not read or no issue). rounds and points come from the issue's
+// fixRuns rows (points: the sum of the numeric ones, null when no row has one). Items kept: items of the repository taken before the episode ended, not landed
+// or stopped before it began and with no question open at its start; kept time is the episode's span; questions are the `held` events in it.
 // -> { mainChanged, machineChanged, issues: [{ repo, number, readyAfterMs, rounds, points, itemsKept, keptMs, questions }] } | { notRead }
-function failingDays({ facts, window, bases, readyAt, now }) {
+function failingDays({ facts, window, bases, readyAt, now, githubFor }) {
   const read = readBasesFor(bases);
   if (read.notRead !== undefined) return { notRead: read.notRead };
   if (!window || window.state !== 'on') return { mainChanged: 0, machineChanged: 0, issues: [] };
@@ -624,33 +632,42 @@ function failingDays({ facts, window, bases, readyAt, now }) {
   const to = Date.parse(window.end);
   const nowMs = Date.parse(now);
   const all = [...facts.events].filter((e) => typeof e.repo === 'string').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const items = [...facts.items.values()];
+  const items = [...facts.items.values()].filter((f) => f.takenAt !== null).map((f) => ({ f, ended: endedAt(f), taken: Date.parse(f.takenAt) }));
   const out = { mainChanged: 0, machineChanged: 0, issues: [] };
   for (const repo of [...new Set(all.filter((e) => isBaseWait(e) || isBaseClear(e)).map((e) => e.repo))].sort()) {
     const episodes = [];
     let open = null;
     for (const e of all.filter((x) => x.repo === repo)) {
-      if (isBaseWait(e) && open === null) { open = { start: Date.parse(e.at), changed: e.changed, end: null }; episodes.push(open); } else if (isBaseClear(e) && open !== null) { open.end = Date.parse(e.at); open = null; }
+      if (isBaseWait(e)) {
+        if (open === null) { open = { start: Date.parse(e.at), end: null, changed: e.changed, shas: new Set() }; episodes.push(open); }
+        open.changed = e.changed;
+        if (typeof e.base === 'string') open.shas.add(sha7(e.base));
+      } else if (isBaseClear(e) && open !== null) { open.end = Date.parse(e.at); open = null; }
     }
     const inWindow = episodes.filter((ep) => ep.start >= from && ep.start <= to);
+    if (inWindow.length === 0) continue;
+    let bySha;
+    try {
+      bySha = failingBaseIssues({ github: githubFor(repo), slug: repo });
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
     const entry = read.state.repos[repo];
-    const numbers = new Set(Object.keys(entry && entry.fixRuns && typeof entry.fixRuns === 'object' ? entry.fixRuns : {}).map(Number).filter(Number.isInteger));
-    if (entry && entry.failing && Number.isInteger(entry.failing.issue)) numbers.add(entry.failing.issue);
-    const byAge = [...numbers].sort((a, b) => a - b);
     for (const ep of inWindow) {
-      if (ep.changed === 'main') out.mainChanged += 1; else out.machineChanged += 1;
-      const number = byAge[byAge.length - (episodes.length - episodes.indexOf(ep))];
-      if (number === undefined) continue;
+      if (ep.changed === 'main') out.mainChanged += 1;
+      else if (ep.changed === 'machine') out.machineChanged += 1;
+      const number = [...ep.shas].map((s) => bySha.get(s)).filter((n) => n !== undefined).sort((a, b) => a - b)[0] ?? null;
       const end = ep.end === null ? Math.min(nowMs, to) : ep.end;
-      const rows = baseState.fixRunsOf(bases.dir, repo, number);
-      const pointed = rows.filter((r) => typeof r.points === 'number' && Number.isFinite(r.points));
-      const ready = readyAt instanceof Map ? readyAt.get(`${repo}#${number}`) : null;
+      const stored = number !== null && entry && entry.fixRuns && Array.isArray(entry.fixRuns[String(number)]) ? entry.fixRuns[String(number)].filter((r) => r !== null && typeof r === 'object') : [];
+      const pointed = stored.filter((r) => typeof r.points === 'number' && Number.isFinite(r.points));
+      const ready = number !== null && readyAt instanceof Map ? readyAt.get(`${repo}#${number}`) : null;
       out.issues.push({
         repo, number,
         readyAfterMs: typeof ready === 'string' ? Date.parse(ready) - ep.start : null,
-        rounds: rows.length,
+        rounds: number === null ? null : stored.length,
         points: pointed.length ? sum(pointed.map((r) => r.points)) : null,
-        itemsKept: items.filter((f) => f.repo === repo && f.takenAt !== null && Date.parse(f.takenAt) <= end && (endedAt(f) === null || endedAt(f) >= ep.start)).length,
+        itemsKept: items.filter((x) => x.f.repo === repo && x.taken <= end && (x.ended === null || x.ended >= ep.start) && !heldAt(x.f, ep.start)).length,
         keptMs: end - ep.start,
         questions: all.filter((e) => e.kind === 'held' && e.repo === repo && Date.parse(e.at) >= ep.start && Date.parse(e.at) <= end).length,
       });
@@ -703,4 +720,4 @@ function readSandboxCheck({ githubFor, repos, window, passedBases }) {
   };
 }
 
-module.exports = { yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
