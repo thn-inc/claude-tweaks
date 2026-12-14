@@ -291,7 +291,7 @@ A `change` answer to a hold at `plan.write` starts the plan visit again, never B
 { "v": 1, "tasks": [ { "n": 1, "title": "Add the parser", "files": ["plugin/bin/lib/x.js"], "doneWhen": [1, 2], "tests": ["tests/x.test.js"], "after": [], "needs": [] } ] }
 ```
 
-The checkpoint carries three additive keys for the plan station: `planState` (`written`, `ceiling` or `too-large`), `planInput` (the sha256 of the planner visit's input text, so a resume can tell the visit is the same) and `planSize` (the visit's size part by part: `{ tokens, may, parts: [{ kind, name?, tokens }] }`, so a hold or a give-back can name the large part).
+The checkpoint carries three additive keys for the plan station: `planState` (`written`, `ceiling` or `too-large`), `planInput` (the sha256 of the planner visit's input text, so a resume can tell the visit is the same) and `planSize` (the visit's size part by part: `{ tokens, may, parts: [{ kind, name?, tokens }] }`, so a hold or a give-back can name the large part). The plan check (#7022) adds three more: `splits` (the splits used so far), `splitting` (the task the running split replaces) and `planEnds` (the `plan.write` visit's ends, kept while a split runs).
 
 The plan brief, `plugin/engine/briefs/plan.md`, has five tokens, filled by `plan.js`: `{turns}` (the step's), `{tasks}` and `{planChars}` (the medium route's `limits.tasks` and `limits.plan`), `{titleMax}` (120) and `{wordsMax}` (300).
 
