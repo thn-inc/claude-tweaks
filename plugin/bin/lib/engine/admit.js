@@ -26,6 +26,7 @@ const { appendEvent } = require('./events');
 const { STEPS, routeWorkerSteps, parseEventLines } = require('./shapes');
 const { CARD_PATH, POLICY_PATH, readMain, keyFilesOf, gatherDoor, verdict, DoorSetupError } = require('./door');
 const { isPart } = require('./order');
+const { loadRelease } = require('./release');
 const { resolve } = require('../model-profiles/profiles');
 const { parsePolicyModelConfig } = require('../model-profiles/policy-fragment');
 const { LABELS } = require('../issues/record-vocabulary');
@@ -70,10 +71,11 @@ function alreadyRefused(dir, slug, number, reason) {
   return parseEventLines(text).some((l) => l.event && l.event.kind === 'refused' && l.event.repo === slug && l.event.item === number && l.event.reason === reason);
 }
 
-function refusedEvent({ slug, number }, reason) {
-  return { kind: 'refused', repo: slug, item: number, ...STEPS.ADMIT, reason };
+// `text` rides only on a `large` refusal: its numbers are the reason's evidence (the others' text is in the refusal, not the event)
+function refusedEvent({ slug, number }, reason, text) {
+  return { kind: 'refused', repo: slug, item: number, ...STEPS.ADMIT, reason, ...(reason === 'large' ? { text } : {}) };
 }
-const refusal = (item, reason, text) => ({ ok: false, refused: reason, text, event: refusedEvent(item, reason) });
+const refusal = (item, reason, text) => ({ ok: false, refused: reason, text, event: refusedEvent(item, reason, text) });
 
 // Appends a refusal's event, unless this repository, item and reason has one.
 function recordRefusal({ dir, event, now, account }) {
@@ -107,7 +109,7 @@ function modelsFor(proc, policy, route = 'small') {
 
 // { github, slug, number, host, machine, dir, process, account, now, policy, named, checkAllowance }
 // `checkAllowance` false: the allowance file is not read (#6556: with cc-router each worker step picks its own account).
-function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true, say = null, permissions = new Map(), noticed }) {
+function admit({ github, slug, number, host, machine, dir, process: proc, account, now, policy, named = false, checkAllowance = true, say = null, permissions = new Map(), noticed, release = loadRelease({ process: proc }) }) {
   const who = account && typeof account === 'object' ? account : { name: account, source: null };
   const ctx = { slug, number };
   const where = `${slug}#${number}`;
@@ -123,7 +125,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   const setup = (text) => wait('setup', `${slug}: ${text}`);
   let door;
   try {
-    door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc });
+    door = gatherDoor({ github, slug, number, permissions, host, machine, now, issue, policy, process: proc, release });
   } catch (err) {
     if (err instanceof DoorSetupError) return setup(err.text);
     throw err;
@@ -132,15 +134,17 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
     noticeNotCounted(say, number, LABELS.AUTO_BUILD, door.grant, noticed);
     noticeNotCounted(say, number, LABELS.SET_ASIDE, door.aside, noticed);
   }
-  const v = verdict(door.facts, { process: proc });
-  let late = null; // a screen path or conventions over the limit are refused after the repository's setup waits (the card's tests.*, the policy)
+  const v = verdict(door.facts, release);
+  let late = null; // a verdict a card mark decided (a screen path, a path no worker may write, a scored file, conventions over the limit, large, and behind the line a body over the limit or not small) is refused after the repository's setup waits (the card's tests.*, the policy)
   if (v.verdict === null) {
     if (v.outside === 'claimed') return refusal(ctx, 'claimed', v.text);
     return refusal(ctx, v.why === 'not-granted' ? 'not-granted' : 'not-ready', v.text); // a closed item never gets here: admit refused it above
   }
   if (v.verdict === 'waits') return refusal(ctx, v.reason, v.text);
   if (v.verdict === 'session') {
-    if (v.reason === 'screen-path' || v.reason === 'conventions-too-long') late = v;
+    // the card was read only because no early mark decided, so a card mark did (door.js MARKS and walk: the card is read only past
+    // every `card: false` mark, and every later mark is `card: true`)
+    if (door.facts.card) late = v;
     else return refusal(ctx, v.reason, v.text);
   }
   const card = door.card;

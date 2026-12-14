@@ -132,3 +132,10 @@ test('#7006: the baseline section has the medium baseline step', () => {
     assert.ok(body.includes(w), `the baseline section lacks ${w}`);
   }
 });
+
+test('#7015: the setup doc says set-aside has no effect on a held item only where engine-takes-wider is absent, and what it does with the line on', () => {
+  const text = readText(DOC);
+  assert.match(text, /once the engine holds the item, the label has no effect where `engine-takes-wider` is absent; where it is on, an admin's `set-aside` on a held item is a stop that keeps `ready`/);
+  assert.match(text, /removes the item's branch, releases its claim and replies once/);
+  assert.doesNotMatch(text, /once the engine holds the item the label has no effect\./);
+});

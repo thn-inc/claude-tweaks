@@ -1205,6 +1205,16 @@ test('AC12: the count line orders reasons by count, then by REASON_WORDS, counts
   assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'screen-path' }]), ["  the session lane's, by the door's reason   a screen path 1          list them: engine status --not-taken"]);
 });
 
+test('#7015 AC15: the count line names the new reasons as the storyboard draws them', () => {
+  const rep = (reason, n) => Array(n).fill(reason);
+  const items = [...rep('screen-path', 14), ...rep('no-write-path', 5), ...rep('large', 3), ...rep('body-too-long', 1), ...rep('set-aside', 1)].map((reason, i) => ({ number: i + 1, reason }));
+  assert.deepStrictEqual(status.doorCountLines(items), [
+    "  the session lane's, by the door's reason   a screen path 14 · a path no worker may write 5 · large 3 · too long 1",
+    "                                             · set aside 1          list them: engine status --not-taken",
+  ]);
+  assert.deepStrictEqual(status.doorCountLines([{ number: 1, reason: 'scored-file' }]), ["  the session lane's, by the door's reason   a scored file 1          list them: engine status --not-taken"]);
+});
+
 test('AC12: the storyboard\'s example prints byte for byte', () => {
   const words = { 'screen-path': 'a screen path', 'no-worker-path': 'a path no worker may write', large: 'large', 'body-too-long': 'too long', 'set-aside': 'set aside' };
   const items = [...Array(14).fill('screen-path'), ...Array(5).fill('no-worker-path'), ...Array(3).fill('large'), 'body-too-long', 'set-aside'].map((reason, i) => ({ number: i + 1, reason }));
@@ -1274,6 +1284,19 @@ test('AC12: an issue the list returns without ready is not read by the door and 
   const rows = status.doorRows({ github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() });
   assert.deepStrictEqual(reads.filter((n) => n !== 7), []); // #7 is the world's own ready item
   assert.ok(rows[0].items.every((it) => it.number === 7));
+});
+
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { tinyIssueLimit } = require('./door-world');
+
+test('#7015: doorRows hands the door the release it is given', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const github = anyLabelList(w).github;
+  const args = { github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() };
+  assert.deepStrictEqual(status.doorRows(args)[0].items, [], 'the shipped process data takes the world\'s ready item');
+  assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long', givenBack: undefined }]);
+  assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines, ['  acme/widgets #7   too long']);
 });
 
 test('AC12: a list that stopped at the cap says so in the count block and in --not-taken, and a complete list does not', (t) => {
@@ -1651,6 +1674,16 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
 test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
   const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
   assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
+});
+
+test('#7015 AC15: a --not-taken row for a scored-file item reads a scored file', (t) => {
+  const w = world(t);
+  paths_add(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER_LINES, sha7: 'abcdef0' });
+  const stamps = require(path.join(LIB, 'engine', 'stamps')).readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['src/a.js'], files: {}, runs: [] } } }));
+  const release = { ...loadRelease({ process: shapes.loadProcess() }), stamps };
+  const r = status.notTakenLines({ github: anyLabelList(w).github, dir: w.dir, now: now(w), machine: MACHINE, proc: shapes.loadProcess(), release });
+  assert.deepStrictEqual(r.lines, ['  acme/widgets #7   a scored file']);
 });
 
 // ---- #7026: what waits for a part before it ----

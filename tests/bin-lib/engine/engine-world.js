@@ -535,6 +535,13 @@ function world(t, opts = {}) {
         if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
         return f || null;
       },
+      fileSizeAtMain: (slug, p) => {
+        pick(slug);
+        w.reads.push(`size ${p}`);
+        const f = w.files.get(p);
+        if (f && f.down) throw new mod.GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+        return f ? { size: f.size !== undefined ? f.size : Buffer.byteLength(f.text) } : null;
+      },
       listBranches: (slug, prefix) => {
         pick(slug);
         const r = run('git', ['for-each-ref', '--format=%(refname:short)', `refs/heads/${prefix}`], { cwd: bare, env: hermetic(home) });

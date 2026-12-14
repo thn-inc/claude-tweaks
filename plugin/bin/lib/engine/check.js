@@ -25,6 +25,7 @@ const { CARD_PATH, POLICY_PATH, admit } = require('./admit');
 const { matchesAny } = require('./paths');
 const { parseProjectCard, validateProjectCard, loadProcess } = require('./shapes');
 const door = require('./door');
+const { loadRelease } = require('./release');
 const { isPart } = require('./order');
 const lock = require('./lock');
 const { readItems } = require('./checkpoint');
@@ -128,7 +129,7 @@ function readSingles({ github, slug, dir, machine = os.hostname(), machineId, no
   const held = new Set(readItems(dir, damaged).map((cp) => cp.item));
   const repoName = slug.slice(slug.indexOf('/') + 1);
   const wider = door.settingOf(flat, false).setting.wider;
-  const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
+  const asked = { github, slug, policy: flat, permissions: new Map(), host: machine, machine: machineId, now, process: undefined, release: undefined }; // one permissions cache, one process read, the policy already parsed: for every part
   const countedPart = (i) => wider && isPart(i) && (!i.labels.includes(LABELS.READY) || !partWaits(asked, i.number));
   const singles = all.issues.filter((i) => !isSettingsIssue(i)).slice(0, limit).filter((i) => (i.parent === null && i.subIssues === 0) || countedPart(i));
   const withParts = singles.some((i) => i.parent !== null); // parts are counted only behind the setting line
@@ -140,9 +141,10 @@ function readSingles({ github, slug, dir, machine = os.hostname(), machineId, no
 // A part that is not ready is outside the line before any wait: the caller does not ask. `asked` carries the reads every part shares.
 function partWaits(asked, number) {
   asked.process ??= loadProcess();
+  asked.release ??= loadRelease({ process: asked.process });
   try {
     const facts = door.readDoorFacts({ ...asked, number });
-    return door.verdict(facts, { process: asked.process }).verdict === 'waits';
+    return door.verdict(facts, asked.release).verdict === 'waits';
   } catch (err) {
     if (err && (err.name === 'GithubError' || err.name === 'DoorSetupError')) return true;
     throw err;

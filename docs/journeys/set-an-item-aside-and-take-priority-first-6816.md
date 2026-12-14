@@ -3,6 +3,9 @@ files:
   - plugin/bin/lib/engine/loop.js
   - plugin/bin/lib/engine/admit.js
   - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/answers.js
+  - plugin/bin/lib/engine/end.js
+  - plugin/bin/lib/engine/holds.js
   - plugin/bin/lib/engine/admin-labels.js
   - plugin/bin/lib/engine/settings.js
   - plugin/bin/lib/engine/shapes.js
@@ -25,11 +28,11 @@ files:
 - **Should feel:** a plain hold. One label, no comment needed, and the engine's word for it is the maintainer's own: set aside.
 - **Should understand:**
   - Only the last change an admin made to the label counts. A non-admin putting it on changes nothing; a non-admin taking it off does not put the item back.
-  - The label acts only before the engine takes the item. Once the engine holds the item, it has no effect until the item returns to the line.
+  - The label acts only before the engine takes the item, where `engine-takes-wider` is absent: once the engine holds the item, it has no effect until the item returns to the line. Where the repository's setting line is on, an admin's `set-aside` on an item the engine holds is a stop that keeps `ready` (step 6).
   - Set aside is the maintainer's choice. "Held at {Station}" stays the engine's own word for its own questions.
 - **Red flags:**
   - An item set aside by a non-admin's label.
-  - An item the engine already works stopping because the label was added.
+  - Where `engine-takes-wider` is absent, an item the engine already works stopping because the label was added.
 
 ### 2. See the engine skip it
 - **URL:** `events.jsonl`, the `line` event for the repository (and the refusal line of `engine once #N`)
@@ -72,12 +75,30 @@ files:
 - **Should feel:** confirmed in two places. The event says `orderBy: priority` and lists `line` in the new order; the report says when it changed.
 - **Should understand:**
   - With the switch off, the event carries `wouldBe` and `moved`: the order the repository would have with priority first, and how many places differ. That tells the maintainer what switching on would change before doing it.
-  - `larger` counts the ready medium and large items, which the engine does not take; `unread` lists a small item whose label history could not be read this pass.
+  - `larger` counts the ready medium and large items the engine does not take (behind `engine-takes-wider`, a medium item the door gives to the engine is in `line` instead); `unread` lists a small item whose label history could not be read this pass.
   - `engine report` prints one line per change of a repository's order: `{owner/repo}: the line takes priority first since {date}`, and after `off`, `{owner/repo}: the line takes the oldest grant first again since {date}`.
 - **Red flags:**
   - An order change with no new `line` event.
   - A report line for a repository whose order did not change.
   - More than one report line for one change.
 
+### 6. Set aside an item the engine already holds (setting line on)
+- **URL:** the issue's labels on GitHub, and the issue's comments
+- **Action:** as an admin, add `set-aside` to an issue the engine holds, one it has asked a question on or is working, in a repository whose `engine-takes-wider` was on when the engine took the item. A hold's question already says how: its last lines before the marker read "For a session instead: put the label `set-aside` on this issue".
+- **Should feel:** a clear hand-back, never a loss. The engine does not argue: it stops, keeps the issue `ready` and leaves it to a session.
+- **Should understand:**
+  - The engine takes the label as a stop on its next turn: it closes the open question and the pull request, removes the item's branch, releases its claim and posts one reply, `Carried out: set aside by you. The item keeps `ready`.` It writes one `decided` event with decision `stop` and one `stopped` event, and no given-back comment.
+  - `ready` stays on the issue. The session lane's queue takes the item at its next pull, from main; the engine does not take it again while the label stands.
+  - Take the label off and the engine may take the item again from the start: nothing of the stopped visit is kept.
+  - The setting line recorded when the engine took the item decides this. An item the engine took before the line was on is not stopped by the label.
+  - A non-admin's `set-aside` on a held item changes nothing and is said once.
+- **Red flags:**
+  - `ready` removed by this stop, as an ordinary stop removes it.
+  - The branch still there, or the claim still held, after the reply.
+  - Two replies, or two `stopped` events, for one label.
+  - A given-back comment on an item an admin set aside.
+
 ## Origin
 - Created during the build of #6816 (run `2026-12-08T064654-spec-6816`): the `set-aside` label, the `/set priority-first` order switch, the `line` event, and `engine report`'s order lines.
+- Updated during the build of #7015 (run `2026-12-13T170928-spec-7015`): step 1 says the label acts on a held item where the setting line is on; step 6 is the stop that keeps `ready`, with the hold question's three lines. `files:` adds `answers.js`, `end.js` and `holds.js`.
+- Updated at wrap-up of #7015 (run `2026-12-13T170928-spec-7015`): step 5 says a medium item the door gives the engine behind the setting line is listed in `line`, not counted in `larger`.

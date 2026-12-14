@@ -94,9 +94,9 @@ const ADDITIVE = Object.freeze({
   reviewed: [(v) => typeof v === 'boolean', 'a boolean'],
   pending: [orNull((v) => isObject(v) && isStr(v.key)), 'null or an event with a string key'],
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
-    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)
+    && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true) && (v.setAside === undefined || typeof v.setAside === 'boolean')
     && (v.reason !== 'given-back' || isGivenBackEnding(v))),
-  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present, and for a given-back ending where (plan or build), a need from the given-back needs, words and built (a string or null), points (a number of 0 or more), and closed (true) and route (a string) when present'],
+  'null or {reason, commented, claimRunId?, eventDue?, superseded?, setAside?} with eventDue and superseded true and setAside a boolean when present, and for a given-back ending where (plan or build), a need from the given-back needs, words and built (a string or null), points (a number of 0 or more), and closed (true) and route (a string) when present'],
   branchRemoved: [(v) => v === true, 'true'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))

@@ -15,7 +15,7 @@ function lib() {
     const store = require('../issues/claim-store');
     loaded = {
       GithubError: claim.GithubError, checkSlug: claim.checkSlug, issueFailure: claim.issueFailure, ISSUE_QUERY: claim.ISSUE_QUERY, shapeIssue: claim.shapeIssue,
-      settleRead: claim.settleRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain,
+      settleRead: claim.settleRead, parseRead: claim.parseRead, readDefaultBranch: claim.readDefaultBranch, readFileAtMain: claim.readFileAtMain, readSizeAtMain: claim.readSizeAtMain,
       classifyGhApiError: store.classifyGhApiError, ghErrorText: store.ghErrorText,
     };
   }
@@ -79,14 +79,20 @@ function createDoorGithub({ gh }) {
     return readFileAtMain(must, defaultBranch, slug, filePath);
   }
 
+  // -> { size } | null when the file is not on the default branch
+  function fileSizeAtMain(slug, filePath) {
+    const { checkSlug, readSizeAtMain } = lib();
+    checkSlug(slug);
+    return readSizeAtMain(must, defaultBranch, slug, filePath);
+  }
+
   // The session cannot know the engine's login, and the door's label counts (auto:build, set-aside) are an admin's, never the engine's.
-  return { issue, api, fileAtMain, isEngine: () => false, engineMatcher: () => () => false };
+  return { issue, api, fileAtMain, fileSizeAtMain, isEngine: () => false, engineMatcher: () => () => false };
 }
 
-// One read per slug and path per client; a failed read throws and is not kept (the shape engine/status.js's doorRows uses).
+// One read per slug and path per client: the door's own cachedFiles (door.js loads nothing that spawns, but it is required on first use).
 function withFileCache(client) {
-  const files = new Map();
-  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
+  return require('../engine/door').cachedFiles(client);
 }
 
 module.exports = { createDoorGithub, withFileCache };

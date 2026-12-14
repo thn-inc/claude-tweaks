@@ -263,20 +263,39 @@ function readDefaultBranch(read, defaults, slug) {
   return out;
 }
 
-// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
-// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
-function readFileAtMain(read, defaultBranch, slug, filePath) {
+// The read both file readers start with: the path check, the contents URL at the default branch and the allow404 read -> { what, j } | null when
+// the file is not on the default branch. `tagged`: the path refusal carries `refusal: 'path'` (the size reader's, which the door counts as no size).
+function contentsAtMain(read, defaultBranch, slug, filePath, tagged) {
   const what = oneLine(`${typeof filePath === 'string' ? filePath : JSON.stringify(filePath)} at ${slug}`);
   if (typeof filePath !== 'string' || filePath.split('/').some((s) => s === '' || s === '.' || s === '..')) {
-    throw new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    const err = new GithubError(what, 'is not a path inside the repository (empty, ., .. and leading / segments are refused)');
+    throw tagged ? Object.assign(err, { refusal: 'path' }) : err;
   }
   const branch = defaultBranch(slug);
   const out = read(what, [`repos/${slug}/contents/${encodePath(filePath)}?ref=${encodeURIComponent(branch)}`], { allow404: true });
   if (out === null) return null;
-  const j = parseRead(what, out);
+  return { what, j: parseRead(what, out) };
+}
+
+// -> { text, sha7 } | null when the file is not on the default branch. sha7 is the first 7 characters of the blob id.
+// `read(what, args, opts)` is a client's must; `defaultBranch(slug)` is the caller's.
+function readFileAtMain(read, defaultBranch, slug, filePath) {
+  const got = contentsAtMain(read, defaultBranch, slug, filePath, false);
+  if (got === null) return null;
+  const { what, j } = got;
   if (!j || j.type !== 'file') throw new GithubError(what, 'is not a file');
   if (j.encoding !== 'base64' || typeof j.content !== 'string' || typeof j.sha !== 'string') throw new GithubError(what, 'GitHub did not return its content (too large?)');
   return { text: Buffer.from(j.content, 'base64').toString('utf8'), sha7: j.sha.slice(0, 7) };
+}
+
+// -> { size: integer | null } | null when the file is not on the default branch. The contents API's size field, never the text:
+// GitHub leaves the content out of a large file's answer but still reports its size. Same path check and read as readFileAtMain.
+function readSizeAtMain(read, defaultBranch, slug, filePath) {
+  const got = contentsAtMain(read, defaultBranch, slug, filePath, true);
+  if (got === null) return null;
+  const { what, j } = got;
+  if (!j || Array.isArray(j) || j.type !== 'file') throw Object.assign(new GithubError(what, 'is not a file'), { refusal: 'not-file' }); // `refusal`: the two answers a reader may count as no size (the door); any other GithubError is a failed read
+  return { size: Number.isInteger(j.size) ? j.size : null };
 }
 
 const cleanEnvOf = (env) => {
@@ -595,6 +614,13 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     return readFileAtMain((what, args, opts) => must(what, args, 'read a file on a branch', opts), defaultBranch, slug, filePath);
   }
 
+  // -> { size } | null when the file is not on the default branch.
+  function fileSizeAtMain(slug, filePath) {
+    checkSlug(slug);
+    mustBeMine(slug);
+    return readSizeAtMain((what, args, opts) => must(what, args, 'read a file on a branch', opts), defaultBranch, slug, filePath);
+  }
+
   // Branch names (without refs/heads/) that start with `prefix`.
   function listBranches(slug, prefix) {
     checkSlug(slug);
@@ -628,7 +654,7 @@ function createGithub({ exec: runTool = run, env = process.env, platform = proce
     };
   }
 
-  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, listBranches, login, isEngine, engineMatcher, for: forSlug };
+  const client = { host, slug, token, source, api, gitEnv, checkGit, scrub, issue, defaultBranch, fileAtMain, fileSizeAtMain, listBranches, login, isEngine, engineMatcher, for: forSlug };
   return client;
 }
 
@@ -647,6 +673,7 @@ function routeGithub({ host, make }) {
     issue: (slug, number) => forSlug(slug).issue(slug, number),
     defaultBranch: (slug) => forSlug(slug).defaultBranch(slug),
     fileAtMain: (slug, filePath) => forSlug(slug).fileAtMain(slug, filePath),
+    fileSizeAtMain: (slug, filePath) => forSlug(slug).fileSizeAtMain(slug, filePath),
     listBranches: (slug, prefix) => forSlug(slug).listBranches(slug, prefix),
     login: (slug = null) => forSlug(slug).login(),
     isEngine: (actor, slug = null) => forSlug(slug).isEngine(actor),
@@ -829,5 +856,5 @@ function releaseClaim({ github, slug, number, runId, reason, now, host, machine 
 
 module.exports = {
   CALL_PERMISSIONS, CallNameError, isEngineLogin, claimStoreApi, ENGINE_RUN_ID, ENGINE_CLAIM_TTL_HOURS, KEYCHAIN_SERVICE, KEYCHAIN_TEXT, IN_PROGRESS_LABEL,
-  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, settleRead, parseRead, readDefaultBranch, readFileAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
+  NoCredentialError, GithubError, cleanEnvOf, checkSlug, encodePath, errorEntries, hasNotFoundAt, issueFailure, settleRead, parseRead, readDefaultBranch, readFileAtMain, readSizeAtMain, ISSUE_QUERY, shapeIssue, createGithub, routeGithub, repoOfArgs, keychainHolds, shellQuote, loginKeychain, keychainTryLine, mintRunId, readClaim, claimIssue, releaseClaim, ensureLabel,
 };

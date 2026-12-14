@@ -10,6 +10,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
 const { GithubError } = require(path.join(LIB, 'engine', 'claim'));
 const { LABELS, TIERS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const SMALL = `size:${TIERS[0]}`; // the record's own vocabulary: size:low is the small one
 
 const NOW = new Date('2026-11-30T10:00:00.000Z');
@@ -56,6 +57,17 @@ function world(opts = {}) {
       if (f && f.dir) throw new GithubError(`${p} at ${slug}`, 'is not a file');
       if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
       return f || null;
+    },
+    // as claim.js's fileSizeAtMain: the contents API size ({ size } from the entry's own size, else its text's bytes), null for an absent file
+    fileSizeAtMain: (slug, p) => {
+      w.reads.push(`size ${p}`);
+      if (p.split('/').some((s) => s === '' || s === '.' || s === '..')) throw Object.assign(new GithubError(`${p} at ${slug}`, 'is not a path inside the repository'), { refusal: 'path' });
+      const f = w.files.get(p);
+      if (f && f.dir) throw Object.assign(new GithubError(`${p} at ${slug}`, 'is not a file'), { refusal: 'not-file' });
+      if (f && f.down) throw new GithubError(`${p} at ${slug}`, 'HTTP 502', { failure: 'network-failure' });
+      if (f && f.garbled) throw new GithubError(`${p} at ${slug}`, 'GitHub answered with text that is not JSON');
+      if (!f) return null;
+      return { size: f.size !== undefined ? f.size : Buffer.byteLength(f.text) };
     },
     api: (args, call) => {
       const cm = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(args[0]);
@@ -114,4 +126,11 @@ function serveMergedState(w, { state, reason = null, prs = [] }) {
 }
 const liveClaim = (runId = '2026-11-30T090000-fix-engine-12', host = 'other-host') => ({ runId, claimedAt: new Date(NOW.getTime() - 3600e3).toISOString(), ttlHours: 8760, host });
 
-module.exports = { serveMergedState, world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };
+// #7015: the process data with an issue-body limit of ten characters, for the tests that hand the door a release.
+const tinyIssueLimit = (() => {
+  const p = structuredClone(shapes.loadProcess());
+  [...shapes.routeWorkerSteps(p, 'small').values()].find((s) => s.material && Number.isInteger(s.material.issue)).material.issue = 10;
+  return p;
+})();
+
+module.exports = { tinyIssueLimit, serveMergedState, world, goodIssue, liveClaim, NOW, SLUG, HOST, CARD, ACCOUNT };
