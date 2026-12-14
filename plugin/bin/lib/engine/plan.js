@@ -17,6 +17,7 @@ const { redactOrWithhold, WITHHELD_TEXT } = require('../walkthrough/redact');
 const { resolveWithin } = require('../path-guard');
 
 const PLAN_STEP = `${STEPS.PLAN_WRITE.station}.${STEPS.PLAN_WRITE.step}`; // 'plan.write'
+const SPLIT_STEP = `${STEPS.PLAN_SPLIT.station}.${STEPS.PLAN_SPLIT.step}`; // 'plan.split'
 const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
 // The code of planInput's refusal of a material kind over its limit: the one throw a caller makes a setup wait (any other is a fault)
@@ -79,10 +80,34 @@ function held(workDir, p) {
   }
 }
 
-const planStep = (proc) => {
-  const step = workerSteps(proc).get(PLAN_STEP);
-  if (step === undefined) throw new Error(`the process has no ${PLAN_STEP} worker step`);
+const stepOf = (proc, key) => {
+  const step = workerSteps(proc).get(key);
+  if (step === undefined) throw new Error(`the process has no ${key} worker step`);
   return step;
+};
+const planStep = (proc) => stepOf(proc, PLAN_STEP);
+const splitStep = (proc) => stepOf(proc, SPLIT_STEP);
+
+// The plan brief filled with the limits a reply is refused for, as planInput and splitInput both send it.
+const filledBrief = (proc, step, brief) => fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks, titleMax: PLAN_TITLE_MAX, wordsMax: PLAN_WORDS_MAX, planChars: proc.limits[ROUTE].plan }).trimEnd();
+
+// The pieces of the key-files section: a part per held file, then one nameless part for the paths the working copy does not hold.
+function keyFilePieces(keyFiles) {
+  if (keyFiles.length === 0) return [];
+  const heldFiles = keyFiles.filter((k) => k.text !== null);
+  const missing = keyFiles.filter((k) => k.text === null).map((k) => k.path);
+  const files = heldFiles.map((k) => ({ kind: 'key-file', name: k.path, text: `#### ${k.path}\n${k.text}` }));
+  if (missing.length > 0) files.push({ kind: 'key-file', text: `Not in the working copy: ${missing.join(', ')}` });
+  return files.map((f, i) => ({ ...f, text: `${i === 0 ? '\n\n## Key files\n' : '\n\n'}${f.text}` }));
+}
+const asVisit = (pieces) => {
+  const text = pieces.map((p) => p.text).join('');
+  const parts = pieces.map((p) => ({ kind: p.kind, ...(p.name === undefined ? {} : { name: p.name }), chars: p.text.length }));
+  return { text, parts, sha256: crypto.createHash('sha256').update(text).digest('hex') };
+};
+const refuseOver = (verdict) => {
+  const o = verdict.over[0];
+  throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: PLAN_MATERIAL_OVER });
 };
 
 // The planner's visit: -> { text, parts: [{ kind, chars, name? }], sha256 }. `issue` is the body, `keyFiles` is keyFileTexts'
@@ -91,46 +116,63 @@ const planStep = (proc) => {
 // code PLAN_MATERIAL_OVER); the issue and the key files are not refused here, the visit's size says whether they fit.
 // The parts add up to the text: each holds its own heading line and the blank line before it, and the line naming the key
 // files the working copy does not hold is a key-file part with no name.
-function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note }) {
+function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, missing }) {
   const step = planStep(proc);
-  const verdict = checkLimits({ convention: conventions, note }, step.material);
-  if (!verdict.ok) {
-    const o = verdict.over[0];
-    throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: PLAN_MATERIAL_OVER });
-  }
-  const head = fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks, titleMax: PLAN_TITLE_MAX, wordsMax: PLAN_WORDS_MAX, planChars: proc.limits[ROUTE].plan }).trimEnd();
+  const verdict = checkLimits({ convention: conventions, note, missing }, step.material);
+  if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
-  const heldFiles = keyFiles.filter((k) => k.text !== null);
-  const missing = keyFiles.filter((k) => k.text === null).map((k) => k.path);
-  const pieces = [{ kind: 'brief', text: head }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }];
-  if (keyFiles.length > 0) {
-    const files = heldFiles.map((k) => ({ kind: 'key-file', name: k.path, text: `#### ${k.path}\n${k.text}` }));
-    if (missing.length > 0) files.push({ kind: 'key-file', text: `Not in the working copy: ${missing.join(', ')}` });
-    files.forEach((f, i) => pieces.push({ ...f, text: `${i === 0 ? '\n\n## Key files\n' : '\n\n'}${f.text}` }));
-  }
+  const pieces = [{ kind: 'brief', text: filledBrief(proc, step, brief) }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }, ...keyFilePieces(keyFiles)];
   if (conventions.length > 0) {
     pieces.push({ kind: 'convention', text: `\n\n## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}` });
   }
   if (!isEmpty(note)) pieces.push({ kind: 'note', text: `\n\n## The maintainer's note\n${itemsOf(note).map(renderItem).join('\n\n')}` });
-  const text = pieces.map((p) => p.text).join('');
-  const parts = pieces.map((p) => ({ kind: p.kind, ...(p.name === undefined ? {} : { name: p.name }), chars: p.text.length }));
-  return { text, parts, sha256: crypto.createHash('sha256').update(text).digest('hex') };
+  if (!isEmpty(missing)) pieces.push({ kind: 'missing', text: `\n\n## What the last plan missed\n${itemsOf(missing).map(renderItem).join('\n\n')}` });
+  return asVisit(pieces);
+}
+
+// The split visit's text and parts (#7022): the plan brief, the done-when lines, the whole plan and the one task to split, then
+// that task's key files. `files` is keyFileTexts' output for task `n`'s files. Only the plan is refused over its limit
+// (PLAN_MATERIAL_OVER); the key files are not, as in planInput: a task that does not fit a build visit because of its files
+// would always throw here, and splitVisit's size says whether the visit fits.
+function splitInput({ proc, brief, plan, n, doneWhen, files }) {
+  const step = splitStep(proc);
+  const planText = JSON.stringify(plan);
+  const verdict = checkLimits({ plan: planText }, step.material);
+  if (!verdict.ok) refuseOver(verdict);
+  const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
+  return asVisit([
+    { kind: 'brief', text: filledBrief(proc, step, brief) },
+    { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` },
+    { kind: 'plan', text: `\n\n## The plan\n${planText}` },
+    { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
+    ...keyFilePieces(files),
+  ]);
 }
 
 // The planner's visit as both callers build it (run-item's planPhase and the replay harness's planTries): the plan brief, the
 // done-when lines, the key files read from `workDir` (`keyFiles` being their paths), planInput's text and its size. It throws
 // what planInput throws (PLAN_MATERIAL_OVER for a convention or a note over its limit). -> { doneWhen, input, fits, size }
-function planVisit({ proc, issue, workDir, keyFiles, conventions, note }) {
+function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing }) {
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${planStep(proc).brief}.md`), 'utf8');
   const doneWhen = doneWhenLines(issue);
-  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note });
+  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing });
   return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
+}
+
+// The split visit as both callers build it (#7022): the plan brief, task `n`'s key files read from `workDir`, splitInput's text and
+// its size, `size` shaped as sizePlanVisit's. Throws what splitInput throws, and for a task the plan does not hold. -> { input, fits, size }
+function splitVisit({ proc, plan, n, doneWhen, workDir }) {
+  const task = plan.tasks.find((t) => t.n === n);
+  if (task === undefined) throw new Error(`the plan has no task ${n} to split`);
+  const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${splitStep(proc).brief}.md`), 'utf8');
+  const input = splitInput({ proc, brief, plan, n, doneWhen, files: keyFileTexts(workDir, task.files) });
+  return { input, ...sizePlanVisit({ proc, parts: input.parts, step: SPLIT_STEP }) };
 }
 
 // -> { fits, size } with `size` as the checkpoint's planSize: tokens, what the visit may be, and each part's tokens, a
 // part that has a name carrying it, so a hold or a give-back can name the large part.
-function sizePlanVisit({ proc, parts }) {
-  const r = sizeVisit({ proc, route: ROUTE, step: PLAN_STEP, parts });
+function sizePlanVisit({ proc, parts, step = PLAN_STEP }) {
+  const r = sizeVisit({ proc, route: ROUTE, step, parts });
   return {
     fits: r.fits,
     size: { tokens: r.tokens, may: r.may, parts: r.byPart.map((p, i) => (parts[i].name === undefined ? p : { kind: p.kind, name: parts[i].name, tokens: p.tokens })) },
@@ -177,16 +219,26 @@ function readPlan(itemDir, { doneWhenCount }) {
   return plan;
 }
 
-// The planner's read-only launch (#7021): review.js's launchReadOnly for the plan.write step, `input` being planInput's text
-// (name `plan-{number}-{starts}`). A reply is read only from a worker that ended.
+// The planner's read-only launch (#7021): review.js's launchReadOnly for `step`, `input` being its visit's text (name
+// `{prefix}-{number}-{starts}`). A reply is read only from a worker that ended, and `parse(text)` reads it. runPlan and runSplit
+// are this, so both are launched and judged the same way.
 // ctx: as runReview's, less card and brief. -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts, try }
 //    | { setupFault: true, detail }
-async function runPlan({ ctx, try: tryNo, input, doneWhen, signal }) {
-  const r = await launchReadOnly({ ctx, step: planStep(ctx.proc), prefix: 'plan', input, signal });
+async function runReadOnlyPlan({ ctx, step, prefix, try: tryNo, input, parse, signal }) {
+  const r = await launchReadOnly({ ctx, step, prefix, input, signal });
   if (r.setupFault) return r;
-  const reply = r.launch.outcome === 'ended' ? parsePlan(replyText(r.launch.outputFile), { doneWhen, limits: ctx.proc.limits }) : null;
+  const reply = r.launch.outcome === 'ended' ? parse(replyText(r.launch.outputFile)) : null;
   return launchResult({ ...r, tryNo, reply });
 }
+
+// The plan.write launch, name `plan-{number}-{starts}`.
+const runPlan = ({ ctx, try: tryNo, input, doneWhen, signal }) =>
+  runReadOnlyPlan({ ctx, step: planStep(ctx.proc), prefix: 'plan', try: tryNo, input, parse: (text) => parsePlan(text, { doneWhen, limits: ctx.proc.limits }), signal });
+
+// The plan.split launch (#7022), name `split-{number}-{starts}`; the reply is the tasks that replace task `n`, read as the changed plan.
+// parse-split lives in plan-check.js, which reads this file, so it is required where it is used.
+const runSplit = ({ ctx, try: tryNo, input, plan, n, doneWhen, signal }) =>
+  runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => require('./plan-check').parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
 
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
 // (final, never another try), { passed: true, plan }, or { entry } in the shape tries.familyOf reads: a dead or silent worker
@@ -201,4 +253,7 @@ function planEnd(r) {
   return { entry: { outcome: 'ended', reason: r.reason, card: 'invalid' } };
 }
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };
+// What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
+const splitEnd = planEnd;
+
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };

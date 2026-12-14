@@ -17,7 +17,7 @@
 // Beside validateCheckpoint, readCheckpoint and writeCheckpoint check the additive keys when present: base, visit,
 // starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
-// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021),
+// planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
 // tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
 // kept: the files the current task changed before a merge from main moved its from),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
@@ -108,6 +108,9 @@ const ADDITIVE = Object.freeze({
   mergeCommit: [orNull(isStr), 'a string or null'],
   allowed: [orNull((v) => isObject(v) && Array.isArray(v.reasons) && v.reasons.every((r) => HELD_REASONS.includes(r)) && isObject(v.hashes) && Object.entries(v.hashes).every(([r, h]) => HELD_REASONS.includes(r) && isStr(h))), 'null or {reasons, hashes} with held reasons and a string hash per held reason'],
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
+  splits: [isCount, 'a non-negative integer'],
+  splitting: [(v) => Number.isInteger(v) && v >= 1, 'an integer of 1 or more'],
+  planEnds: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
   tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, kept?, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
@@ -303,12 +306,13 @@ const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => i
 // (run-item.js), by Merge (merge.js phaseOfMerge) and by `engine status`. A routed Review pass (`reviewed`) leads to
 // Merge's `open` (#6386), each Merge step to the next, and the last, clean-up, to `accept` (the acceptance part's).
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, TASK, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
+  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, TASK, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return cp.route === 'medium' ? 'plan' : 'implement'; // #7021: the medium route plans first
   if (is(PLAN_WRITE)) return cp.planState ? 'plan-check' : 'plan';
-  if (is(PLAN_CHECK)) return 'task'; // #7022 adds this same row; #7023 needs it
+  if (is(PLAN_CHECK)) return 'task'; // #7022: the medium route's first build phase
+  if (is(PLAN_SPLIT)) return cp.last.try > (cp.ends || []).length ? 'plan-check' : 'split';
   if (cp.route === 'medium') { // #7023: one plan task a visit; the small route's rows below are unchanged
     if (is(TASK)) return cp.last.try > (cp.ends || []).length ? 'task-checks' : 'task';
     if (is(COMMIT)) return 'task-test';

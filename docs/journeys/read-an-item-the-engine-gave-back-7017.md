@@ -1,6 +1,7 @@
 ---
 files:
   - plugin/bin/lib/engine/give-back.js
+  - plugin/bin/lib/engine/plan-check.js
   - plugin/bin/lib/engine/given-back-marker.js
   - plugin/bin/lib/engine/run-item.js
   - plugin/bin/lib/engine/judge-try.js
@@ -28,6 +29,7 @@ files:
 - **Should feel:** told plainly and once. There is no question to answer, no card and no buttons. It reads as one report of what happened and what it cost.
 - **Should understand:**
   - The first line names the station: `at Plan`, `at Build`, or the proved-large line. The second line gives the need in the worker's own words, marked "not checked".
+  - At Plan the engine's own plan check decides before any build visit starts (#7022). A large plan reads `The engine gives this item back: {cause}.`, the cause being one of "the plan needs more than 8 tasks", "the plan visit ended at the ceiling", "the plan visit is too large to start", "a task does not fit a visit and the planner has no split left", "the split visit ended at the ceiling" or "the split visit is too large to start". A file the door refuses reads as need `protected`, with the words `{file}: {the door's reason}`. A need the planner named reads as the need, with `(task N)` after its words.
   - `Spent {points} points.` is the engine's whole spend on the item: every worker block since its newest `planned` event, earlier Build visits and any Test and Review after a trip back included, weighed with `weights.json` (0 without it). At Plan the line also says `Nothing was built.`; at Build it says what the builder did, in its own `Did:` and `Changed:` words.
   - The engine has already released its claim, closed the pull request and deleted its branch. The issue keeps `ready` and its grant.
   - The comment names the plugin release from which the session lane's queue reads it, and the `/claude-tweaks:dispatch #N` line that builds it at once.
@@ -37,13 +39,15 @@ files:
   - A question or card posted with it.
   - `ready` or `auto:build` removed from the issue.
   - The engine's branch still on GitHub.
+  - A plan given back as large at Plan whose comment gives the Build reason ("a build visit ended at the ceiling").
+  - A plan check that posts a question or puts a hold on the item. The only hold it may leave is `no-valid-card`, after the planner's tries run out.
 
 ### 2. See the item in `engine status`
 - **URL:** the terminal, `engine status`, in the "not with the engine · {repo}" block
 - **Action:** run `engine status` on the engine's machine.
 - **Should feel:** accounted for. The item is not lost between lanes: it shows in the count line as `given back 1` and on its own line underneath.
 - **Should understand:**
-  - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`.
+  - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`. The run's own line for a plan given back as large reads `given back at Plan: large`.
   - Each line comes from the comment itself, since the item's folder on the engine's machine is gone. A comment edited out of shape still shows, with `given back (its comment no longer reads as written)`.
   - The engine reads nothing more of this item after the give-back's last step. It does not watch the issue.
   - The item also counts in the `waits for the session lane's next pull` block below, dated from the given-back comment; as the oldest it reads `the oldest: #5302, given back at Plan, {age} ago`, and the block names the last session claim's release against the engine's.
@@ -65,6 +69,7 @@ files:
   - A session lane on an older release leaving a given-back item to the engine with no lane taking it (the mixed-release case the comment's release line warns about).
 
 ## Origin
+- Updated during the build of #7022 (run `2026-12-14T082322-spec-7022`): step 1 gives the Plan give-backs the plan check makes (large causes, a refused path as need `protected`, a need with its task), and two red flags; step 2 gives the run line `given back at Plan: large`. `files:` adds `plugin/bin/lib/engine/plan-check.js`.
 - Updated during the build of #7028 (run `2026-12-13T183439-spec-7028`): step 2 says the item counts in the `waits for the session lane's next pull` block. `files:` adds `plugin/bin/lib/engine/pull-wait.js`.
 - Created during build of #7017 (factory v7 slice 4, the give-back act)
 - Steps 1-3 built in this session

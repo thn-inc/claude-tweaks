@@ -617,6 +617,33 @@ test('#7023: a tasks value of the wrong shape is refused with the key named', ()
   assert.deepStrictEqual(cp.readCheckpoint(i).tasks.built, [1]);
 });
 
+test('AC8.2 phaseOf: plan.check leads to task', () => {
+  const last = { station: 'plan', step: 'check', try: 0 };
+  assert.strictEqual(cp.phaseOf({ ...EXAMPLE, route: 'medium', last }), 'task');
+});
+
+test('phaseOf: plan.split at try 0 or a used try leads to split, a passed split back to plan-check', () => {
+  const at = (n, ends) => ({ ...EXAMPLE, route: 'medium', ends, last: { station: 'plan', step: 'split', try: n } });
+  assert.strictEqual(cp.phaseOf(at(0, [])), 'split');
+  assert.strictEqual(cp.phaseOf(at(1, [{ outcome: 'failed' }])), 'split');
+  assert.strictEqual(cp.phaseOf(at(1, [])), 'plan-check');
+  assert.strictEqual(cp.phaseOf(at(2, [{ outcome: 'failed' }])), 'plan-check');
+});
+
+test('splits, splitting and planEnds validate when present and are refused when malformed', () => {
+  const { i } = item();
+  const bad = (patch, re) => assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, patch), NOW), re);
+  bad({ splits: -1 }, /splits/);
+  bad({ splitting: 0 }, /splitting/);
+  bad({ planEnds: 'x' }, /planEnds/);
+  bad({ planEnds: [{ reason: 'x' }] }, /planEnds/);
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { splits: 0, splitting: 2, planEnds: [{ outcome: 'failed', reason: null }] }), NOW);
+  const back = cp.readCheckpoint(i);
+  assert.strictEqual(back.splitting, 2);
+  assert.strictEqual(back.splits, 0);
+  assert.strictEqual(back.planEnds.length, 1);
+});
+
 test('#7019: editLeft round-trips with each step and with step null; a wrong shape is refused with the key named', () => {
   assert.deepStrictEqual(cp.EDIT_LEFT_STEPS, ['labelled', 'reopened', 'released', 'replied']);
   const { i } = item();
