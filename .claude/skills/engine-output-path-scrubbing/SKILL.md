@@ -85,6 +85,12 @@ or footnote definition (`[a]: url`, `[^1]: text`, after any quote or list marker
 definition on one line makes `[x][a]` on another render as a link or image. `holds.quiet` runs over the whole, and the
 marker goes last. Pin: `end.test.js` AC1.4, AC4.3 and AC4.4.
 
+The scrub, `redactOrWithhold` and `modelWords` steps are one helper, `holds.publicWords(scrub, text, between)` in
+`plugin/bin/lib/engine/holds.js`; `between` is the caller's own cut of the redacted text before `modelWords` (the card passes
+`cutFences`). Accept's `modelLine`, `cardComment` and the given-back comment's `wordsOf` (`plugin/bin/lib/engine/give-back.js`)
+all call it. A new comment that carries a model's words calls it too and does not chain the three by hand: #7017's review
+found `wordsOf` was the third hand-written copy of the chain and folded all three into `publicWords`.
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### A maintainer tool that runs engine steps scrubs at its own edge
@@ -97,6 +103,8 @@ A tool under `tools/` that runs the engine's steps outside the engine's folder p
 - Scrub once, at the edge. Every printed line goes through the CLI's `say` and `warn`, and `scoreItem` scrubs what it returns (the line through `scrubDeep`, a not-run reason through the scrubber itself). The engine modules the tool calls get an identity scrub (the `github` stand-in in `score`), because a second scrubber inside would relabel paths the edge scrubber names.
 
 Pins: the `AC3.1` cases in `tests/engine-replay-score/score-item.test.js`.
+
+`engine sandbox` (`edgeScrubber` in `plugin/bin/lib/engine/sandbox-check.js`, #7003) builds the same edge over `<clone>`, `<checkout>` and `~`, and adds the after-the-cut case. It prints the Test step's setup-fault detail, which `runTest` has already cut to 400 characters (`DETAIL_MAX` in `test-step.js`), so it cannot scrub first and cut after as `failingLines` does: the cut can end inside a root, where the whole-prefix rule matches nothing. When a text ends with `collapse`'s `...`, the scrubber also replaces the longest trailing proper prefix of a root (two characters or more) with that root's label, but only where a path can start: at the start of the text, after a character that cannot continue a path name (`NAME_CHAR`), or right after a terminal colour code, with its ESC or without it (`collapse` turns the ESC into a space), read back from the code's own `[` because a 24-bit code is longer than any fixed window. A fragment that begins several roots takes the shortest root's label, since it has named no more than that. A text no earlier step cut is never fragment-matched, so one that merely ends like a root keeps it. A new caller that prints text the engine already cut uses this rule, not the whole-prefix rules alone. Pins: `tests/bin-lib/engine/sandbox-check.test.js`, "a detail runTest cut inside the clone root or the home prints the fragment as its label", "a cut fragment is labelled only where a path can start" and "a cut fragment that begins several roots is named by the shortest".
 
 A tool that calls the engine's GitHub client directly, without running a step, owes the same edge. The client scrubs tokens from what it returns (`github.scrub`), not paths, and an error's message can name the engine's folder, which lies under home. `tools/engine-identity-proof.js` (#6459) prints every line through `say`, which runs `github.scrub` and then `scrubHome` (`pathScrubber(null, { engineFolder: false })`), and its `fatalLine` and cannot-start line scrub home too; review added the home scrub after the first version printed the raw message. Pin: `tests/engine-identity-proof.test.js`, "a refusal whose error message holds the home directory prints ~ in its place".
 

@@ -9,7 +9,8 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const LIB = path.join(ROOT, 'plugin', 'bin', 'lib');
 const report = require(path.join(LIB, 'engine', 'report'));
 const events = require(path.join(LIB, 'engine', 'events'));
-const { loadProcess } = require(path.join(LIB, 'engine', 'shapes'));
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const { loadProcess } = shapes;
 
 const dirs = [];
 test.after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
@@ -1339,4 +1340,67 @@ test('AC16.4: a visit an older engine wrote is in neither number', () => {
   const { out } = branchLines([old]);
   assert.match(out, /^ {2}visits that started behind main: 0 of 0$/m);
   assert.doesNotMatch(out, /brought up to date before/);
+});
+
+// ---- #7018: the door block counts the given-back items ----
+const givenBackAt = (where, need, points, minutes, item = 7) => ({ repo: 'o/r', item, kind: 'given-back', where, need, points, minutes });
+const DOOR_NEEDS = ['network', 'tool', 'sandbox', 'large', 'remove or rename', 'protected', 'github'];
+const doorEvents = () => [
+  givenBackAt('plan', 'network', 0.1, 1), givenBackAt('plan', 'network', 0.1, 2),
+  givenBackAt('build', 'tool', 0.08, 3), givenBackAt('build', 'sandbox', 0.08, 4), givenBackAt('build', 'large', 0.08, 5),
+];
+
+test('AC6.1: the door block prints the given-back counts by need and by where', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), ...doorEvents()]));
+  assert.ok(r.text.includes([
+    'the door · same period',
+    '  given back, by need                   network 2 · tool 1 · sandbox 1 · large 1 · remove or rename 0 · protected 0 · github 0',
+    '    at Plan 2 · at Build 3              spent 0.44 on them',
+  ].join('\n')), r.text);
+});
+
+test('AC6.2: remove and rename are counted together', () => {
+  const c = report.givenBackCounts([
+    { kind: 'given-back', where: 'plan', need: 'remove', points: 0 }, { kind: 'given-back', where: 'build', need: 'rename', points: 0 },
+  ]);
+  assert.strictEqual(c.byNeed['remove or rename'], 2);
+  assert.deepStrictEqual(Object.keys(c.byNeed), DOOR_NEEDS);
+});
+
+test('AC7.1: plan + build equals the number of given-back events, and so does the sum of byNeed', () => {
+  const sumOf = (o) => Object.values(o).reduce((a, b) => a + b, 0);
+  const exampleEvents = readText(path.join(EXAMPLES, 'events.jsonl')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  for (const list of [doorEvents(), exampleEvents, []]) {
+    const c = report.givenBackCounts(list);
+    const n = list.filter((e) => e.kind === 'given-back').length;
+    assert.strictEqual(c.plan + c.build, n);
+    assert.strictEqual(sumOf(c.byNeed), n);
+  }
+  assert.deepStrictEqual(report.givenBackCounts([]), { byNeed: Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0])), plan: 0, build: 0, points: 0 });
+});
+
+test('givenBackCounts: a need named like an Object.prototype key counts in no column', () => {
+  for (const need of ['constructor', 'toString', 'hasOwnProperty']) {
+    const c = report.givenBackCounts([{ kind: 'given-back', where: 'build', need, points: 0.25 }]);
+    assert.deepStrictEqual(c, { byNeed: Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0])), plan: 0, build: 1, points: 0.25 });
+  }
+});
+
+test('the door columns come from GIVEN_BACK_NEEDS in the fixed print order; every need has a column', () => {
+  assert.deepStrictEqual([...report.DOOR_NEEDS], DOOR_NEEDS);
+  for (const need of shapes.GIVEN_BACK_NEEDS) assert.ok(report.DOOR_NEEDS.includes(report.doorColumn(need)), `need ${need} has no door column`);
+  // a need added to the list gets a column of its own, printed last, so it is never dropped from the counts
+  assert.deepStrictEqual([...report.doorColumns([...shapes.GIVEN_BACK_NEEDS, 'wifi'])], [...DOOR_NEEDS, 'wifi']);
+});
+
+test('givenBackCounts counts only given-back events', () => {
+  const c = report.givenBackCounts([{ kind: 'held', where: 'plan', need: 'network', points: 5 }, { kind: 'given-back', where: 'plan', need: 'network', points: 0.5 }]);
+  assert.strictEqual(c.byNeed.network, 1);
+  assert.strictEqual(c.points, 0.5);
+});
+
+test('a given-back event dated after the period is not in the door block', async () => {
+  const r = await runOnce(writtenFolder([planAt(1, 0), givenBackAt('plan', 'network', 0.1, 1), givenBackAt('plan', 'tool', 0.1, 60 * 24 * 40)]));
+  assert.ok(r.text.includes('network 1 · tool 0 ·'), r.text);
+  assert.ok(r.text.includes('at Plan 1 · at Build 0              spent 0.10 on them'), r.text);
 });
