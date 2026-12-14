@@ -14,7 +14,7 @@ files:
 **Persona:** a claude-tweaks maintainer whose factory engine builds items on their Mac, who opens `engine status` or the repository's issues on the day main fails on the engine's machine, and who wants one place that says what failed and what they can do.
 **Goal:** read one issue that says whether main or the machine changed (or that the engine cannot tell yet), decide what to do with it, and watch the engine keep that issue current until a base passes, without deleting any entry by hand.
 **Entry point:** `engine status`'s failing-base block for the repository, and the issue it names.
-**Success state:** one spec-shaped issue per repository and set of failing tests, without `ready` or a grant; the maintainer's chosen route (repair the machine, or `ready` plus the grant for the session lane) ends with a base passing, a closing comment and the issue closed by the engine.
+**Success state:** one spec-shaped issue per repository and set of failing tests, without `ready` or a grant; the maintainer's chosen route (repair the machine, or `ready` plus the grant for the session lane) ends with a base passing, a closing comment and the issue closed by the engine. A fix's pull request carries the engine's own run of the issue's tests before it merges.
 
 ## Steps
 
@@ -38,6 +38,7 @@ files:
   - `## Current State` says which side changed and why the engine thinks so: main changed names the pull requests merged since the last base that passed; the machine changed names the facts that differ; cannot tell says no base has passed here yet (or the last one could not be run again).
   - The failing list shows at most 10 lines, then `... {n} more`; the install form shows the install step's last 20 lines. Paths read `<engine folder>` and `~`, and secret-shaped values are redacted.
   - The engine never builds this issue and starts no session for it; the body's failing-base marker is what lets the session lane's queue take it whatever its size.
+  - The done-when lines end with `The engine runs these tests on a pull request that closes this issue and comments the result there, before the merge.`
 - **Red flags:**
   - A body that names the machine, an account or a host.
   - An issue the session lane's queue drops as not spec-shaped.
@@ -51,16 +52,26 @@ files:
   - A fix that merged and closed the issue while the same tests still fail reopens it, comments the new output and takes `ready` off, so it is yours again. A hand-closed issue gets one comment and stays closed.
   - A closed issue is reopened only for the set of tests it was filed for: when the base now fails another set, the engine files a new issue instead. An issue deleted (or moved away) while the base still fails is filed again, after one printed line (`the failing-base issue #N cannot be read (HTTP 410); the engine no longer follows it`).
   - While a session holds a claim on the issue, the engine only comments; it does not close, reopen or relabel it.
-  - On a pull request from a branch of the repository that closes the issue, the engine runs the issue's tests at its head and comments `On the engine's machine at {sha7}: …` once per head commit; a fork's pull request is left alone.
 - **Red flags:**
   - A second issue for the same repository and set of tests (after a crash, too).
   - The same comment posted twice.
   - The engine adding `ready`, `auto:build` or `auto:merge` to anything.
-  - A fix-run comment on a fork's pull request, or a second one for the same head commit.
 
-### 4. See a passing base close it
+### 4. Read the engine's comment on the fix pull request
+- **URL:** the pull request's comments, on a pull request from a branch of the repository that closes the issue (`Fixes #N`)
+- **Action:** push the fix and wait for the engine's next cycle; read its comment before merging.
+- **Should feel:** like a check on the machine that fails, before the merge rather than after it.
+- **Should understand:**
+  - The engine runs the issue's tests at the pull request's head, in its own copy of the repository, and comments once per head commit. Its first line is `On the engine's machine at {sha7}: the {n} tests pass`, or `{k} of the {n} tests still fail` followed by the failing tests (at most 10, then `... {m} more`), or `the tests could not be run` followed by the reason. An install-form issue reads `the install step and the tests pass`, `the install step still fails` or `the install step passes and the tests fail`.
+  - An issue test file the run was not given (a file the card leaves out, or one missing at the head) gets a `not run here: {file}` line, and the first line then reads `{k} of the {n} tests still fail` (`0 of` when every test it was given passed), never `the {n} tests pass`.
+  - A new push gets a new comment for its head; the same head is never run twice. A fork's pull request is left alone, with one printed line (`{owner/name}: pull request #N comes from a fork; the engine leaves it alone`).
+- **Red flags:**
+  - A fix-run comment on a fork's pull request, or a second one for the same head commit.
+  - A comment that names the machine, an account or a host.
+
+### 5. See a passing base close it
 - **URL:** the issue and `engine status`
-- **Action:** merge the fix (or repair the machine) and let a base pass.
+- **Action:** merge the fix once its comment says the tests pass (or repair the machine) and let a base pass.
 - **Should feel:** like the loop closing itself; no entry to remove by hand.
 - **Should understand:**
   - The engine comments `Main at {sha7} passes on the engine's machine. The engine goes on with the {m} items of this repository.` and closes the issue (under a claim it comments only and says so).
@@ -72,5 +83,5 @@ files:
 
 ## Origin
 - Created during the build of #7001 (run `2026-12-13T091129-spec-7001`), walk 4b of the factory v7 slice 4 storyboard ("A day main fails in the engine").
-- Updated during the build of #7002 (run `2026-12-14T063155-spec-7002`): the engine's run of the issue's tests on the fix pull request, and its comment there.
+- Updated during the build of #7002 (run `2026-12-14T063155-spec-7002`): the engine's run of the issue's tests on the fix pull request, and its comment there. Wrap-up gave that comment its own step (4) and named the done-when line in step 2.
 - Related: `wait-on-a-red-base-instead-of-a-trip-6572.md` (the failing state and its block, #7000), `pause-resume-and-read-the-engine-6388.md` (`engine status`).
