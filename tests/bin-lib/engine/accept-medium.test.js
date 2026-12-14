@@ -159,6 +159,13 @@ test('a title with @someone is neutralized', () => {
   assert.ok(f.body.join('\n').includes('@\u200Bsomeone'));
 });
 
+test('a title\'s markdown link is split by modelWords (holds.quiet leaves "](" alone)', () => {
+  const f = fixture({ events: full(), titles: ['see [docs](x) now'] });
+  const line = f.body.find((l) => l.startsWith('The plan:'));
+  assert.ok(line.includes('[docs] (x)'));
+  assert.ok(!line.includes('](x)'));
+});
+
 test('a title over 80 characters is cut', () => {
   const long = 'x'.repeat(100);
   const f = fixture({ events: full(), titles: [long] });
