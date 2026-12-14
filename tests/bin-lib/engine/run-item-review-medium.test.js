@@ -1061,6 +1061,41 @@ test('a split note\'s first part rebuilt after the whole change\'s Test failed m
 
 // ---- the review-fix findings (#7024 review) ----
 
+const fixedReply = (verdicts) => ({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts }) });
+const fixReadsTwo = () => { const p = JSON.parse(JSON.stringify(proc)); p.limits.medium.fixReads = 2; return p; };
+
+test('limits.medium.fixReads 2: a note still open after its fix\'s first read gets a second read, sent the note again', async (t) => {
+  const { w } = await fixAtReview(t);
+  // the first fix read leaves the note open (no verdict), the second marks it fixed
+  w.reviewQueue.push(fixedReply({}), fixedReply({ f1: 'fixed' }));
+  const r = await go(w, { ctx: { process: fixReadsTwo() } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 3, 'the change read, then two reads of the one fix');
+  const [first, second] = w.reviewLaunches.slice(1).map((l) => l.input);
+  assert.ok(diffOf(first).startsWith('diff --git a/src/b.js b/src/b.js'), diffOf(first).slice(0, 200));
+  assert.strictEqual(diffOf(second), diffOf(first), 'the second read reads the same fix');
+  assert.ok(first.includes(NOTE_1.text) && second.includes(NOTE_1.text), 'each read is sent the note while it is open');
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.reviewReads, cp.reviewFix.notes[0].reads, cp.reviewed], [{ change: 1, fix: 2 }, 2, true]);
+  assert.strictEqual(stateOf(w, 'f1'), 'fixed');
+  assert.strictEqual(sentBack(w).length, 1, 'no trip after the fix reads');
+  validAll(w);
+});
+
+test('limits.medium.fixReads 2: a note its fix\'s first read closed is not sent to the second read', async (t) => {
+  const { w } = await fixAtReview(t);
+  w.reviewQueue.push(fixedReply({ f1: 'fixed' }), fixedReply({}));
+  const r = await go(w, { ctx: { process: fixReadsTwo() } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 3);
+  const [first, second] = w.reviewLaunches.slice(1).map((l) => l.input);
+  assert.ok(first.includes(NOTE_1.text) && !second.includes(NOTE_1.text), 'the closed note is not sent again');
+  assert.strictEqual(diffOf(second), diffOf(first));
+  assert.deepStrictEqual(w.cp().reviewReads, { change: 1, fix: 2 });
+  assert.strictEqual(stateOf(w, 'f1'), 'fixed');
+  validAll(w);
+});
+
 test('a machine path in a note\'s text is scrubbed out of plan.json', async (t) => {
   const w = await fiveAtReview(t);
   const inEngine = path.join(w.dir, 'items');

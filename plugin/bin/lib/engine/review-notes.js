@@ -4,9 +4,10 @@
 // planCheckTries and fixReads) both take, so both take them by this code; the order they are taken in is mirrored by hand.
 // noteTask turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is, and
 // noteTaskNumbers every note's task; noteFinding is a note as its task's `finding` material; notesHold is the all-or-nothing trip
-// budget for the notes; passedPatch is what a passed task records on its note; fixRouting is which notes a routed fix read leaves
-// waiting and which open findings it lists. Pure but for the default file-existence check of noteTask and the CHECKPOINT_INVALID
-// throw of noteFinding (a note that is not an open finding of findings.json).
+// budget for the notes; passedPatch is what a passed task records on its note; fixMaterial is what a fix read is sent and asked
+// about, and fixRouting which notes a routed fix read leaves waiting and which open findings it lists. Pure but for the default
+// file-existence check of noteTask and the CHECKPOINT_INVALID throw of noteFinding (a note that is not an open finding of
+// findings.json).
 const fs = require('node:fs');
 const path = require('node:path');
 const { isRepoRelative, PLAN_TITLE_MAX } = require('./shapes');
@@ -94,12 +95,20 @@ function passedPatch(note, n, { changed, commit, readCard }) {
   return { partFiles: files };
 }
 
-// A fix read of note `id` routed: the notes whose fix is not read yet (every other note read fewer than `fixReads` times;
-// `readsOf(note)` is a note's reads before this read) stay `waiting`, open; every other open finding of `doc` is `listed`, left
-// as is (a note found in a fix read is never made a task again). -> { waiting: Set of ids, listed: [findings of doc] }
+const isOpen = (doc, id) => findings.openFindings(doc).some((f) => f.id === id);
+
+// What a fix read of note `id` is sent and asked about: the note as its finding and its id, while it is open. A later read of a
+// fix whose note an earlier read of it closed (limits.medium.fixReads above 1) is sent neither: it reads the fix for new notes.
+// -> { finding, openIds }
+const fixMaterial = (doc, id) => (isOpen(doc, id) ? { finding: noteFinding(doc, id), openIds: [id] } : { finding: undefined, openIds: [] });
+
+// A fix read of note `id` routed: the notes still to be read (each read fewer than `fixReads` times, this read of `id` counted;
+// `readsOf(note)` is a note's reads before this read) stay `waiting`, open; every other open finding of `doc` is `listed`, left as
+// is (a note found in a fix read is never made a task again). -> { waiting: Set of ids, listed: [findings of doc] }
 function fixRouting(doc, notes, id, { fixReads, readsOf = (x) => x.reads || 0 }) {
-  const waiting = new Set(notes.filter((x) => x.id !== id && readsOf(x) < fixReads).map((x) => x.id));
+  const after = (x) => readsOf(x) + (x.id === id ? 1 : 0);
+  const waiting = new Set(notes.filter((x) => after(x) < fixReads).map((x) => x.id));
   return { waiting, listed: doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id)) };
 }
 
-module.exports = { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting };
+module.exports = { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixMaterial, fixRouting };

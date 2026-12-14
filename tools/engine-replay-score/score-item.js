@@ -37,7 +37,7 @@ const { pathReason } = require('../../plugin/bin/lib/engine/door');
 const { loadRelease } = require('../../plugin/bin/lib/engine/release');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const reviewRead = require('../../plugin/bin/lib/engine/review-read');
-const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
+const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixMaterial, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
@@ -959,8 +959,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     const slot = card === null ? `#${number} ${item.title}` : card;
     return (earlierTry) => reviewRead.sizeRead({ proc, plan, slot, change, finding, earlierTry });
   };
-  // run-item's fixRead and fixRouted over the notes in order: each note's fix is read limits.medium.fixReads times, on its own; a
-  // fix read with no room is no worker; after a read the notes still open (but those whose fix is not read yet) are listed.
+  // run-item's fixRead and fixRouted over the notes in order: each note's fix is read limits.medium.fixReads times, on its own,
+  // sent its note while it is open (review-notes.js's fixMaterial); a fix read with no room is no worker; after a read the notes
+  // still open (but those whose fix is still to be read) are listed (review-notes.js's fixRouting).
   // -> findings.json as it stands after the last read
   const fixReads = async ({ doc: doc0, commit: last, tasker: t, reviewCtx: rc, reviewBlocks: blocksOut }) => {
     const { fixReads: perNote } = proc.limits.medium;
@@ -971,9 +972,10 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       for (let k = 0; k < perNote; k += 1) {
         if (note.to === undefined) stop(`review note ${note.id}'s fix has no tested commit`);
         const card = note.card === '' ? null : note.card;
+        const { finding, openIds } = fixMaterial(now, note.id);
         const got = await reviewTries({
-          reviewCtx: { ...rc, card }, openIds: [note.id], workDir, signal, stepTries: reviewStep.tries, overLimit, route,
-          material: mediumGiven({ base: note.from, commit: note.to, paths: note.files, card, finding: noteFinding(now, note.id) }),
+          reviewCtx: { ...rc, card }, openIds, workDir, signal, stepTries: reviewStep.tries, overLimit, route,
+          material: mediumGiven({ base: note.from, commit: note.to, paths: note.files, card, finding }),
         });
         if (!got.none) {
           blocksOut.push(...got.blocks);

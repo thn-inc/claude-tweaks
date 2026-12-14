@@ -8,7 +8,7 @@ const os = require('node:os');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const shapes = require(path.join(LIB, 'shapes'));
 const door = require(path.join(LIB, 'door'));
-const { noteTask, noteTaskNumbers, noteFinding, notesHold, passedPatch } = require(path.join(LIB, 'review-notes'));
+const { noteTask, noteTaskNumbers, noteFinding, notesHold, passedPatch, fixMaterial, fixRouting } = require(path.join(LIB, 'review-notes'));
 
 const plan = { v: 1, tasks: [1, 2, 3].map((n) => ({ n, title: `t${n}`, files: [`src/t${n}.js`], doneWhen: [1], tests: [], after: [], needs: [] })) };
 const has = (...ok) => (rel) => ok.includes(rel);
@@ -102,6 +102,27 @@ test('passedPatch: the last task records the fix, an earlier split part its file
 });
 
 const finding = (id, state = 'open') => ({ id, inside: true, ship: false, where: 'src/a.js:1', text: `note ${id}.`, state });
+
+test('fixRouting: the notes still to be read stay open, every other open finding is listed; fixReads 1 lists the read note', () => {
+  const doc = { findings: [finding('f1'), finding('f2'), finding('f3')] };
+  const notes = [{ id: 'f1', n: 6 }, { id: 'f2', n: 7 }];
+  const one = fixRouting(doc, notes, 'f1', { fixReads: 1 });
+  assert.deepStrictEqual([[...one.waiting], one.listed.map((f) => f.id)], [['f2'], ['f1', 'f3']]);
+  // fixReads 2: the read note waits for its second read; after it, it is listed
+  const two = fixRouting(doc, notes, 'f1', { fixReads: 2 });
+  assert.deepStrictEqual([[...two.waiting], two.listed.map((f) => f.id)], [['f1', 'f2'], ['f3']]);
+  const again = fixRouting(doc, [{ id: 'f1', n: 6, reads: 1 }, { id: 'f2', n: 7 }], 'f1', { fixReads: 2 });
+  assert.deepStrictEqual([[...again.waiting], again.listed.map((f) => f.id)], [['f2'], ['f1', 'f3']]);
+  // the harness counts reads apart from the notes
+  const counted = fixRouting(doc, notes, 'f2', { fixReads: 1, readsOf: (x) => ({ f1: 1 })[x.id] || 0 });
+  assert.deepStrictEqual([[...counted.waiting], counted.listed.map((f) => f.id)], [[], ['f1', 'f2', 'f3']]);
+});
+
+test('fixMaterial: an open note is sent as its finding and asked about; a closed one is sent neither', () => {
+  const doc = { findings: [finding('f1'), finding('f2', 'fixed')] };
+  assert.deepStrictEqual(fixMaterial(doc, 'f1'), { finding: noteFinding(doc, 'f1'), openIds: ['f1'] });
+  assert.deepStrictEqual(fixMaterial(doc, 'f2'), { finding: undefined, openIds: [] });
+});
 
 test('noteFinding: a note that is not an open finding is a damaged checkpoint', () => {
   assert.throws(() => noteFinding({ findings: [finding('f1', 'listed')] }, 'f1'), (err) => err.code === 'CHECKPOINT_INVALID');

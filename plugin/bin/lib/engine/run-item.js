@@ -100,7 +100,7 @@ const deputy = require('./deputy');
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
-const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('./review-notes');
+const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixMaterial, fixRouting } = require('./review-notes');
 const reviewRead = require('./review-read');
 const planMod = require('./plan');
 const taskMod = require('./task');
@@ -1626,12 +1626,13 @@ const fixDue = (s, cp) => (cp.reviewFix && cp.reviewFix.sent === cp.reviewFix.no
 
 // One read of a note's fix (#7024): the diff from the commit its task began at to the one its Test passed at, limited to the
 // task's files (file by file, in path order), sized and cut as the change read is, and sent the card that task's build left,
-// the plan and that note alone as its finding. Its cut rides only on its own finished event: the change read's reviewLeft and
-// reviewFiles stay. With no room for the first file, no worker: the fix counts as read and is routed as one with no reply.
+// the plan and that note alone as its finding while it is open (review-notes.js's fixMaterial). Its cut rides only on its own
+// finished event: the change read's reviewLeft and reviewFiles stay. With no room for the first file, no worker: the fix counts as read and is routed as one with no reply.
 async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }) {
   if (note.to === undefined) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id}'s fix has no tested commit`);
   const card = note.card === '' ? null : note.card;
-  const read = mediumRead(s, cp, { base: note.from, commit: note.to, paths: note.files, card, finding: noteFinding(doc, note.id), earlierTry });
+  const { finding, openIds } = fixMaterial(doc, note.id);
+  const read = mediumRead(s, cp, { base: note.from, commit: note.to, paths: note.files, card, finding, earlierTry });
   const named = `the fix of task ${note.n}`;
   // what the read leaves unread rides on the note (readFiles, readLeft), so Accept names it; a whole read clears an earlier try's
   const left = read.left.length > 0 ? { readFiles: read.files, readLeft: read.left } : { readFiles: undefined, readLeft: undefined };
@@ -1641,11 +1642,12 @@ async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }
   }
   const cutLine = read.left.length > 0 ? leftLine(s, `${stepColumn(READ)}${named}: ${read.files - read.left.length} of ${read.files} files read in one read; not read: `, read.left) : null;
   const extra = { reviewFix: withNote(cp.reviewFix, note.id, left) };
-  return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds: [note.id], card, route: 'medium', extra, left: read.left, line: cutLine });
+  return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds, card, route: 'medium', extra, left: read.left, line: cutLine });
 }
 
 // A fix read routed (#7024): its note, if still open, and every finding it newly reported that is open are left as is
-// (`listed`, as Accept counts them); the notes whose fix is not read yet stay open. Then one write: the note's reads and
+// (`listed`, as Accept counts them); the notes whose fix is still to be read stay open, this one too while
+// limits.medium.fixReads allows its fix another read (review-notes.js's fixRouting). Then one write: the note's reads and
 // reviewReads.fix one more, and after the last note's read the item `reviewed` (`unread`, a fix read that launched no worker,
 // puts `last` at the read too); before it, review · read with no try, so the next note's fix is read. Repeated after a kill
 // between findings.json and the checkpoint, it lists nothing new and counts once. `unreadFiles`, a fix read with no room's, is what it
@@ -1742,7 +1744,7 @@ async function routePhase(s, cp) {
   let parsed = null;
   if (!merged) {
     const text = replyText(last.file);
-    parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: fixNote ? [fixNote.id] : findings.openFindings(doc).map((f) => f.id) });
+    parsed = text === null ? { ok: false } : findings.parseReply(text, { openIds: fixNote ? fixMaterial(doc, fixNote.id).openIds : findings.openFindings(doc).map((f) => f.id) });
     if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
   }
   ensureCopy(s, cp); // the diff is read from the working copy
