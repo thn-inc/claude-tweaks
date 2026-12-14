@@ -10,7 +10,7 @@
 
 **Spec:** `.claude-tweaks/pipelines/2026-12-14T082325-spec-7030/work/7030-spec.md` (record #7030). Design: `docs/superpowers/specs/2026-12-10-factory-v7-slice-4-the-full-route/storyboard.md`, walk "0. Before it is switched on".
 
-Scope keywords: setting-pr, sessionClaims, engine-takes-wider, setting-prs.json
+Scope keywords: setting-pr, sessionClaims, setting-prs.json
 
 ## Settled at build (record corrections, logged in decisions.md)
 
@@ -169,7 +169,9 @@ Proof(auth): the pass's only write call is `'comment on an issue'`; a test recor
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/loop.js` (after the hourly orders look block in `runLoop`)
-- Modify: `docs/engine-setup.md` (new section after "## Switching the loop on"), `docs/engine-files.md` (a `setting-prs.json` row), `docs/plugin-structure.md` (setting-pr.js and claim-history.js in the engine lib list)
+- Modify: `docs/engine-setup.md` (new section after "## Switching the loop on")
+- Modify: `docs/engine-files.md` (a `setting-prs.json` row)
+- Modify: `docs/plugin-structure.md` (setting-pr.js and claim-history.js in the engine lib list)
 - Test: `tests/bin-lib/engine/loop.test.js`, `tests/bin-lib/engine/engine-setup-doc.test.js`
 
 **Interfaces:**
