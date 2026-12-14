@@ -96,7 +96,8 @@ const deputy = require('./deputy');
 
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
-const { readStep, replyText, runReview } = require('./review');
+const { readStep, replyText, runReview, reviewInput } = require('./review');
+const { sizeReviewRead, splitDiff, cutPieces } = require('./review-size');
 const planMod = require('./plan');
 const taskMod = require('./task');
 const report = require('./report');
@@ -609,8 +610,9 @@ function judge(s, cp, r, where = IMPLEMENT) {
 // `where` is Build's implement, Review's read or the plan station's write (`ends` then the visit's review or plan ends); a
 // valid reply's readings ride on its finished event, a written plan's `passed` and task count on its. `account`, the picked
 // one (#6556), rides on the closing event.
-// A task visit's (`where` the medium route's build · task, #7023) `task` ({ n, of }) rides on its finished event.
-async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends, account = null, task = null }) {
+// A task visit's (`where` the medium route's build · task, #7023) `task` ({ n, of }) rides on its finished event; a medium review
+// read's `left` (the files a cut read did not read, #7024) rides on its finished event when there is one.
+async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends, account = null, task = null, left = [] }) {
   const review = where === READ;
   const plan = where === PLAN_WRITE;
   const word = stepColumn(where);
@@ -634,7 +636,7 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...(account ? { account } : {}), ...extra });
   const over = { worker: null, engine: null };
   let closer;
-  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}), ...(end.closing || {}), ...(task ? { task } : {}) });
+  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}), ...(end.closing || {}), ...(task ? { task } : {}), ...(left.length > 0 ? { left } : {}) });
   else if (r.outcome && !ended) closer = closing('interrupted', { reason: r.reason });
   else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
   if (end.givesBack) {
@@ -1255,6 +1257,34 @@ async function reviewPhase(s, cp) {
   ensureCopy(s, cp); // the diff is read from the working copy
   const doc = readDoc(s);
   const open = findings.openFindings(doc);
+  // the medium route's change read (#7024): sized in tokens and cut at whole files, never held for its size
+  if (cp.route === 'medium' && ((cp.reviewReads && cp.reviewReads.change) || 0) < s.proc.limits.medium.reviewReads) {
+    if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
+    const card = cp.startCard === undefined || cp.startCard === null ? null : cp.startCard;
+    const read = mediumRead(s, cp, { base: cp.base, commit: cp.commit, card, finding: open.length ? findings.findingMaterial(doc) : undefined });
+    if (read.none) {
+      // no worker: every file is left, the change read is spent, and nothing is merged into findings.json; `last` at the read
+      // with one try more than its ends, so the next step is Merge's open (checkpoint.phaseOf)
+      put(s, { reviewLeft: read.left, reviewFiles: read.files, reviewReads: { change: 1, fix: 0 }, reviewed: true, last: { ...READ, try: tryNo }, ends });
+      s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
+      return null;
+    }
+    if (read.left.length > 0) s.say(collapse(`${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400));
+    const material = read.material;
+    const earlier = ends[ends.length - 1];
+    if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
+    const held = await accountFor(s, cp, READ);
+    if (held) return held;
+    if (await stopped(s.signal)) return interruptedEnd(s);
+    // the read's records ride on the started move: a whole read clears an earlier cut's `reviewLeft`
+    const extra = { ends, reviewFiles: read.files, reviewLeft: read.left.length > 0 ? read.left : undefined };
+    const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra, pick });
+    let r;
+    try {
+      r = await runReview({ ctx: { ...ctx, card }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal, route: 'medium' });
+    } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
+    return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends, account: pick && pick.account, left: read.left });
+  }
   let diff;
   // Two ways a diff is too large, one hold: git's output overflows the buffer it is read into, or the text it gave is over
   // the material's limit. A diff is never cut (a reviewer shown part of a change finds less). Each hold is one question on
@@ -1290,6 +1320,55 @@ async function findingsOver(s, size, limit) {
   });
 }
 
+// The pieces of the change `base`..`commit`, one a file, in the diff's order (#7024). A diff git cannot hand back in one piece
+// is read file by file (changedFiles, then fileDiff each); from the first file whose own diff is too large for git's buffer,
+// every file is `over`: it never fits. -> { pieces: [{ path, text }], over: [path], files }
+function changePieces(s, { base, commit }) {
+  try {
+    const pieces = splitDiff(workspace.diffText({ ...at(s), base, commit }));
+    return { pieces, over: [], files: pieces.length };
+  } catch (err) {
+    if (!(err && err.code === 'too-large')) throw err;
+  }
+  const files = workspace.changedFiles({ ...at(s), base, tree: commit });
+  const pieces = [];
+  for (const [i, file] of files.entries()) {
+    try { pieces.push({ path: file, text: workspace.fileDiff({ ...at(s), base, commit, path: file }) }); } catch (err) {
+      if (!(err && err.code === 'too-large')) throw err;
+      return { pieces, over: files.slice(i), files: files.length };
+    }
+  }
+  return { pieces, over: [], files: files.length };
+}
+
+// The medium route's read of a change (#7024): the diff sized in tokens beside what the read is sent besides it (the brief
+// filled, the card's slot, plan.json's text, the finding material), as reviewInput sizes them with an empty diff, so the
+// sizing counts what is sent. Whole when it fits; else whole files in order while they fit, the rest `left`. `card` null is
+// the `#{n} {title}` slot. A material kind reviewInput refuses (a plan over limits.medium.plan) is not sized: the read goes
+// on whole and runReview refuses it, as for any read that sends it.
+// -> { material, left, files } | { none: true, left, files } (no room for the first file)
+function mediumRead(s, cp, { base, commit, card, finding }) {
+  const step = readStep(s.proc);
+  writtenPlan(s); // a missing or invalid plan.json is a damaged checkpoint
+  const plan = readText(path.join(s.itemDir, 'plan.json'));
+  const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }) };
+  const { pieces, over, files } = changePieces(s, { base, commit });
+  let sizes = null;
+  try {
+    const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+    const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card;
+    ({ sizes } = reviewInput({ proc: s.proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
+  } catch { /* runReview reads the same input again, and refuses or faults the read */ }
+  const all = pieces.map((p) => p.text).join('');
+  if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };
+  const fixed = [{ kind: 'brief', chars: sizes.brief }, { kind: 'card', chars: sizes.card }, ...['plan', 'finding'].map((kind) => ({ kind, chars: sizes.material[kind] || 0 }))];
+  const sized = sizeReviewRead({ proc: s.proc, diff: all.length, fixed });
+  const cut = over.length === 0 && sized.verdict === 'whole' ? { kept: all, left: [] } : cutPieces(pieces, sized.room);
+  const left = [...cut.left, ...over];
+  if (cut.kept === '' && left.length > 0) return { none: true, left, files };
+  return { material: { diff: cut.kept, ...fixedMaterial }, left, files };
+}
+
 // The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
 function readDoc(s) {
   try { return findings.readFindings(s.itemDir); } catch (err) { throw new SetupFault(messageOf(err), READ); }
@@ -1317,8 +1396,12 @@ async function routePhase(s, cp) {
     if (!parsed.ok) return faulted(s, 'incomplete-stream', `${s.where}: the reviewer's stream is gone or its reply no longer parses, so it cannot be routed; nothing was changed`);
   }
   ensureCopy(s, cp); // the diff is read from the working copy
-  // the hunks place a where, and tell a changed b/ file from the diff's b/ prefix in the twin checks too
-  const place = { hunks: findings.hunksOf(workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit })), workDir: s.workDir };
+  // the hunks place a where, and tell a changed b/ file from the diff's b/ prefix in the twin checks too; a medium change git cannot
+  // hand back in one piece is read file by file, as its read was (#7024)
+  const changeText = cp.route === 'medium'
+    ? changePieces(s, { base: cp.base, commit: cp.commit }).pieces.map((p) => p.text).join('')
+    : workspace.diffText({ ...at(s), base: cp.base, commit: cp.commit });
+  const place = { hunks: findings.hunksOf(changeText), workDir: s.workDir };
   if (!merged) {
     doc = findings.mergePass(doc, parsed.reply, { ...place, worker: last.name });
     findings.writeFindings(s.itemDir, doc);
