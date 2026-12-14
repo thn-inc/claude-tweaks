@@ -87,7 +87,7 @@ const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted, without,
 } = require('./item-state');
-const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages, reanchorPatch } = require('./step-start');
+const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages } = require('./step-start');
 const settings = require('./settings');
 const { modelWords, highestAsk, deputyAnswered, deputyDrafted, TEST_HOLD, testHoldFound, testHoldEffects, taskLine } = require('./holds');
 const pulls = require('./pulls');
@@ -311,7 +311,16 @@ async function workspacePhase(s, cp) {
 // copy and its conventions. `ends` are the visit's plan ends: none while `last` is the workspace's. A visit too large to send
 // starts nothing: the checkpoint alone records it (planState too-large, with the input's hash and size), and the Plan check
 // gives it back. A changed process version is left to Build, which takes it up as it starts.
+// A plan visit during a Build-time split with tasks built (a change answer to a hold at the plan station, planAgain) would
+// rewrite the plan the built tasks are numbered by: the item is given back as large at Build, naming them, with no planner
+// started and no renumbering (#7023).
 async function planPhase(s, cp) {
+  if (cp.route === 'medium') {
+    const split = atBuildSplit(s, cp);
+    if (split.where === 'build') {
+      return giveBack.giveBack(s, cp, { ...split, need: 'large', words: planCheck.largeWords('no-split-left', s.proc, 'build'), spent: giveBack.spentOf(s), route: cp.route });
+    }
+  }
   const step = planMod.planStep(s.proc);
   const atWrite = cp.last.station === PLAN_WRITE.station && cp.last.step === PLAN_WRITE.step;
   const ends = atWrite ? cp.ends : [];
@@ -896,9 +905,11 @@ function taskStreamsOf(s, n) {
 
 // The shared part of every task visit of the item (task.js sharedPart): the brief, admit's conventions, the item, and the
 // bytes of plan.json as they are on disk.
+// `s.ctx.brief` and `s.ctx.needsBrief` replace the shipped briefs, as they do for an implement visit (build.js runBuild).
 function sharedOf(s, admitted, step) {
-  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-  const needs = admitted.wider === true ? fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'needs.md'), 'utf8') : undefined;
+  const brief = s.ctx.brief !== undefined ? s.ctx.brief : fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+  let needs;
+  if (admitted.wider === true) needs = s.ctx.needsBrief !== undefined ? s.ctx.needsBrief : fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'needs.md'), 'utf8');
   const planText = readText(path.join(s.itemDir, 'plan.json'));
   if (planText === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
   const conventions = (admitted.conventions || []).map((c) => ({ read: c.read, text: c.text }));
@@ -989,6 +1000,8 @@ async function taskPhase(s, cp) {
   material['key-file'] = planMod.keyFileTexts(s.workDir, task.files);
   let input;
   try { input = taskMod.taskInput({ proc: s.proc, shared, task, material }); } catch (err) {
+    // the task's own plan entry over its limit is a visit that cannot be sent, never smaller on a later pass: split as one that does not fit
+    if (err && err.code === taskMod.TASK_OVER) return splitPath(s, cp, n);
     return waitSetup(s, messageOf(err), TASK, pick ? { account: pick.account } : {});
   }
   if (!taskMod.sizeTaskVisit({ proc: s.proc, input }).fits) return splitPath(s, cp, n);
@@ -1090,10 +1103,18 @@ async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, st
     return taskHold(s, { n, plan, tasks, reason, where, material });
   }
   const visit = (cp.visit || 1) + 1;
+  // The card on disk is the last worker's: the current task's, or with every task built the last task built. A trip to another
+  // task (a failure of the whole change's Test naming an earlier task) starts it with no card, and its change is read from the
+  // commit the trip starts at, what the tasks before it changed since `from` kept in `kept`: so the checks after its visit read
+  // a range its own workers' streams cover (#7023).
+  const owner = tasks.current !== null ? tasks.current : tasks.built[tasks.built.length - 1];
+  const elsewhere = !again && owner !== undefined && n !== owner;
   let startCard;
+  let moved = null;
   try {
     checkpoint.writeMaterial(s.itemDir, { ...material(), forVisit: visit, added });
-    startCard = keptCard === undefined ? checkpoint.readCard(s.itemDir) : keptCard;
+    startCard = keptCard === undefined ? (elsewhere ? null : checkpoint.readCard(s.itemDir)) : keptCard;
+    if (elsewhere) moved = { from: cp.commit, kept: withKept(cp, workspace.changedFiles({ ...at(s), base: taskBase(cp), tree: cp.commit })) };
   } catch (err) {
     put(s, { engine: null });
     throw new SetupFault(`the trip back to task ${n} could not be prepared: ${messageOf(err)}`, where);
@@ -1101,7 +1122,9 @@ async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, st
   // a trip to a fresh branch cut from main (a change after the merge): what was found about the old branch is left, as tripBack
   // leaves it, and the task starts again at the fresh branch's commit
   const freshBranch = patch.branch !== undefined && patch.branch !== cp.branch;
-  const anchor = freshBranch ? { ...ownTasks(tasks), from: patch.commit || patch.base } : tasks;
+  let anchor = tasks;
+  if (freshBranch) anchor = { ...ownTasks(tasks), from: patch.commit || patch.base };
+  else if (moved) anchor = { ...tasks, ...moved };
   const next = again
     ? { ...anchor, current: n, built: [], trips: {}, itemTrips: tasks.itemTrips + 1 }
     : { ...anchor, current: n, built: tasks.built.filter((m) => m !== n), trips: { ...tasks.trips, [n]: resetTrips ? 0 : used + 1 }, itemTrips: resetTrips ? 0 : tasks.itemTrips + 1 };
@@ -1282,10 +1305,10 @@ async function commitDone(s, cp, r, began) {
 
 // The item's branch, merged with the default branch and pushed, is the commit to test: the branch's base is that merge's second
 // parent (`bringUpToDate` moved `refs/engine/base` to it), the one commit a fix on main reaches the item by (#6572). Recorded in
-// one write; no event, the pass goes on testing.
-function takeUpdate(s, cp, commit, base) {
-  put(s, { commit, base, pushed: true, startTree: workspace.headTree(at(s)), baseRed: null, updating: null, ...reanchorPatch(s, cp, commit) });
-  s.say(`test · affected      main moved: ${cp.branch} brought up to date at ${commit.slice(0, 7)}; tested again, no trip counted`);
+// one write, the merge's `patch` (its commit, base and a medium item's re-anchored tasks); no event, the pass goes on testing.
+function takeUpdate(s, cp, r) {
+  put(s, { ...r.patch, pushed: true, startTree: workspace.headTree(at(s)), baseRed: null, updating: null });
+  s.say(`test · affected      main moved: ${cp.branch} brought up to date at ${r.commit.slice(0, 7)}; tested again, no trip counted`);
 }
 
 // After a red base the item waited on setup. The next pass brings the branch up to date with the default branch first, so a fix
@@ -1303,7 +1326,7 @@ async function updateFromMain(s, cp) {
   }
   // `replace`: these waits and the red base's share the item's setup scope; each names its own state, never the open one's (#6572)
   if (r.state === 'push-refused') return { end: waitSetup(s, r.detail || `the branch ${cp.branch} could not be pushed`, AFFECTED, { suffix: PUSH_REFUSED_SUFFIX, replace: true }) };
-  takeUpdate(s, cp, r.commit, r.base);
+  takeUpdate(s, cp, r);
   return { fetched: r.fetched === true };
 }
 
@@ -1793,7 +1816,8 @@ function credentialHold(s) {
   return { end: 'waiting', reason: 'setup', cause: 'credential', text, taken: hasCheckpoint(s) };
 }
 
-// ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main) }
+// ctx: { github, slug, number, dir, account, runId, now, mode, process, machine (its name), machineId (lock.js), policy (a test seam: absent, the policy is read from main),
+// brief and needsBrief (test seams: a task visit's briefs in place of the shipped ones, as build.js runBuild's ctx takes them) }
 // deps: { exec, print, pid, bootId, alive, settingsDir, launchWorker, runTestCommand, runInstallCommand, openPackages, workerDeps, claimIssue, between, beforeStep, onTaken, ... }
 //    `beforeStep(s, cp)` is asked before every step of the loop: a result it returns ends the run with that result (end 'paused').
 // -> { end: 'merged' | 'held' | 'waiting' | 'interrupted' | 'faulted' | 'refused' | 'stopped' | 'accepted', reason, text, taken, stop?, before? };

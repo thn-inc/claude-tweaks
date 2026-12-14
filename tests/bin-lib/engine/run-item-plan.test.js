@@ -53,7 +53,8 @@ const reply = (plan = aPlan()) => ({ reply: JSON.stringify(plan) });
 // A plan that passes the check leaves the item at plan · check, whose next phase is One task a visit's (#7023): every run here
 // stops as the task phase is reached, after a test's own beforeStep
 const stopAtTask = (own) => (s, cp) => (own && own(s, cp)) || (checkpointMod.phaseOf(cp) === 'task' ? { end: 'at-task', reason: null } : null);
-const unknownStep = (r) => {
+// The run ended as the task phase was reached (stopAtTask's end)
+const endedAtTask = (r) => {
   assert.deepStrictEqual([r.end, r.reason], ['at-task', null]);
 };
 // A run stopped as the plan check is reached: the planner's own record, before the check gives the item back
@@ -64,7 +65,7 @@ test('AC3: a valid 4-task reply is written as plan.json, the checkpoint records 
   const w = await mediumAt(t);
   w.queue.push(reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   const written = JSON.parse(fs.readFileSync(planFile(w), 'utf8'));
   assert.deepStrictEqual(shapes.validatePlan(written, { doneWhenCount: 4, planLimit: proc.limits.medium.plan }), { ok: true, errors: [] });
   const cp = w.cp();
@@ -97,7 +98,7 @@ test('AC5: an invalid reply uses a try and the second try writes the plan; two i
   const w = await mediumAt(t);
   w.queue.push({ reply: 'not json' }, reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   assert.strictEqual(w.launches.length, 2);
   assert.ok(fs.existsSync(planFile(w)));
   assert.deepStrictEqual(w.cp().last, { station: 'plan', step: 'check', try: 1 });
@@ -228,7 +229,7 @@ test('a written planState with admit.json removed is a damaged checkpoint, and c
 test('AC11: planState written with a valid plan.json reaches the unknown-step fault', async (t) => {
   const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 1 }, planState: 'written' } });
   planMod.writePlan(w.itemDir, aPlan());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
 });
 
 test('a plan that passes the check leaves no plan end and no plan restart count for the task phase', async (t) => {
@@ -236,7 +237,7 @@ test('a plan that passes the check leaves no plan end and no plan restart count 
   const ends = [{ outcome: 'ended', reason: 'invalid', card: 'invalid' }];
   const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 2 }, planState: 'written', ends, restarts } });
   planMod.writePlan(w.itemDir, aPlan());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   const cp = w.cp();
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
   assert.deepStrictEqual(cp.ends, []);
@@ -271,7 +272,7 @@ test('a reply just under the plan limit whose scrub lengthens it is still read a
   const r = await go(w);
   assert.strictEqual(w.cp().planState, 'written');
   assert.ok(fs.readFileSync(planFile(w), 'utf8').length > proc.limits.medium.plan);
-  unknownStep(r);
+  endedAtTask(r);
 });
 
 test('AC14: an engine restart during the planner repeats the visit: one interrupted event at plan · write, no try used', async (t) => {
@@ -285,7 +286,7 @@ test('AC14: an engine restart during the planner repeats the visit: one interrup
   secondEngine(w);
   w.queue.push(reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   const interrupted = w.events().filter((e) => e.kind === 'interrupted');
   assert.strictEqual(interrupted.length, 1);
   assert.deepStrictEqual([interrupted[0].station, interrupted[0].step, interrupted[0].try, interrupted[0].reason], ['plan', 'write', 1, 'engine-restart']);
@@ -302,7 +303,7 @@ test('Review Focus 3: a plan.json on disk with planState unset (a kill before th
   const w = await mediumAt(t);
   planMod.writePlan(w.itemDir, aPlan(1));
   w.queue.push(reply({ v: 1, tasks: [aTask(1), aTask(2), aTask(3, { doneWhen: [3, 4] })] }));
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.strictEqual(w.launches.length, 1);
   assert.strictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.length, 3);
   assert.strictEqual(writeEvents(w).filter((e) => e.kind === 'finished').length, 1);
@@ -324,7 +325,7 @@ test('a change answer to the no-valid-card hold at plan · write starts the plan
   w.queue.push(reply());
   let restarted = null; // the checkpoint the restart move left, read before the next started move
   const r = await go(w, { deps: { beforeStep: (s, cp) => { if (!restarted && cp.last.step === 'write' && cp.last.try === 0) restarted = cp; return null; } } });
-  unknownStep(r);
+  endedAtTask(r);
   assert.ok(restarted, 'the loop passed the restart move');
   for (const k of ['planState', 'planInput', 'planSize']) assert.strictEqual(restarted[k], undefined, k);
   assert.deepStrictEqual(restarted.ends, []);
@@ -353,7 +354,7 @@ test('a change at a Plan hold whose decided event a kill took writes it before t
   const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 0 }, ends: [], held: null, question: NO_VALID_QUESTION, lastAnswer: 9000 } });
   w.queue.push(reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   const decided = w.events().filter((e) => e.kind === 'decided');
   assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'write', 'change']]);
   assert.strictEqual(w.cp().question, null);
@@ -460,7 +461,7 @@ test('AC3.1 run: a replan sends the planner what is missing and the second plan 
   const w = await mediumAt(t);
   w.queue.push(reply(gapPlan()), reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   assert.strictEqual(w.launches.length, 2);
   const second = w.launches[1].input;
   assert.ok(second.includes('## What the last plan missed'), second);
@@ -496,7 +497,7 @@ test('a replan after a split uses the plan visit\'s ends kept from before the sp
   planMod.writePlan(w.itemDir, gapPlan());
   w.queue.push(reply());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   assert.strictEqual(w.launches.length, 1);
   // the replan is the plan visit's second try: only the replan end counts
   assert.deepStrictEqual(planEvents(w).filter((e) => e.kind === 'started').map((e) => `${e.step}#${e.try}`), ['write#2']);
@@ -590,7 +591,7 @@ test('AC6.1 AC6.2 run: task 2 does not fit, one split of two smaller tasks, the 
   const w = await mediumAt(t);
   w.queue.push(reply(), twoOf2());
   const r = await go(w);
-  unknownStep(r);
+  endedAtTask(r);
   assert.deepStrictEqual(planEvents(w).map(stationLine), [
     'started:write#1', 'finished:write#1',
     'finished:check#1=split',
@@ -637,7 +638,7 @@ test('AC9.3: tasks 2 and 4 that do not fit split task 2 first', async (t) => {
   tooBigUntil(t, [2, 4]);
   const w = await mediumAt(t);
   w.queue.push(reply(), twoOf2());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.strictEqual(w.launches[1].name.split('-')[0], 'split');
   assert.ok(w.launches[1].input.includes('## The task to split\nTask 2'), w.launches[1].input);
 });
@@ -646,7 +647,7 @@ test('AC10.1: a split reply that is not JSON, then one that is: two plan.split l
   tooBigUntil(t, [2]);
   const w = await mediumAt(t);
   w.queue.push(reply(), { reply: 'not json' }, twoOf2());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
   assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=ended', 'started:split#2', 'finished:split#2=passed']);
   assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
@@ -708,7 +709,7 @@ test("AC6 at real sizes: a task whose file makes its build visit too large is sp
   const size = sizeOf(thePlan.tasks[1], thePlan);
   assert.ok(!size.fits && size.tokens > size.may, JSON.stringify(size));
   w.queue.push(reply(thePlan), twoOf2());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split']);
   assert.ok(w.launches[1].input.endsWith("## The task's files\n- src/big.js: 200000 characters"), w.launches[1].input.slice(-200));
   assert.ok(!w.launches[1].input.includes('x'.repeat(100)), "the file's text is not sent");
@@ -727,7 +728,7 @@ test('a kill during the split worker repeats plan · split', async (t) => {
   assert.strictEqual(w.cp().worker.step, 'plan.split');
   secondEngine(w);
   w.queue.push(twoOf2());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split']);
   const interrupted = w.events().filter((e) => e.kind === 'interrupted');
   assert.deepStrictEqual(interrupted.map((e) => [e.station, e.step, e.try, e.reason]), [['plan', 'split', 1, 'engine-restart']]);
@@ -751,7 +752,7 @@ test('a kill between the split\'s plan write and its closing move does not split
   assert.strictEqual(killed.splitting, 2);
   assert.match(killed.splitFrom, /^[0-9a-f]{64}$/);
   secondEngine(w);
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split'], 'no second split');
   assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=passed']);
   assert.strictEqual(splitEvents(w)[1].tasks, 5);
@@ -789,7 +790,7 @@ test('a change answer to the no-valid-card hold at plan · split runs the planne
   w.permissions.boss = 'admin';
   w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change make task 2 smaller' });
   w.queue.push(reply());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split', 'split', 'plan']);
   assert.ok(!w.events().some((e) => e.station === 'build'), 'no build step');
   const sent = w.events().filter((e) => e.kind === 'sent-back');
@@ -808,10 +809,37 @@ test('a change at a plan · split hold whose decided event a kill took writes it
   // the state planAgain leaves: plan · write at try 0, the hold cleared, the question kept until the decided move
   const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 0 }, ends: [], held: null, question, lastAnswer: 9000, splits: 1 } });
   w.queue.push(reply());
-  unknownStep(await go(w));
+  endedAtTask(await go(w));
   const decided = w.events().filter((e) => e.kind === 'decided');
   assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
   assert.deepStrictEqual(shapes.validateEvent(decided[0]), { ok: true, errors: [] });
   assert.strictEqual(w.cp().question, null);
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan']);
+});
+
+test('a checkpoint whose last step this engine does not know faults at the checkpoint, naming the step', async (t) => {
+  // build · task is a step of the medium route alone: on a checkpoint off that route no phase reads it
+  const w = await mediumAt(t, { patch: { route: 'small', last: { station: 'build', step: 'task', try: 0 }, ends: [] } });
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['faulted', 'checkpoint']);
+  assert.ok(r.text.endsWith("its checkpoint's last step build · task is not one this engine knows"), r.text);
+  assert.strictEqual(w.launches.length, 0);
+});
+
+test('a change answer to a plan hold during a Build-time split with a task built gives the item back as large at Build, naming it, and starts no planner (#7023)', async (t) => {
+  const question = { id: 1, kind: 'no-valid-card', offers: ['change', 'stop'], where: { station: 'plan', step: 'split' } };
+  // the state planAgain leaves for a change answer while task 2 of 4 is split at Build, task 1 built: plan · write at try 0,
+  // the hold cleared, the question kept until the decided move
+  const tasks = { current: 2, built: [1], trips: {}, itemTrips: 0, from: null, split: { n: 2, of: 4 } };
+  const w = await mediumAt(t, { wider: true, patch: { last: { station: 'plan', step: 'write', try: 0 }, ends: [], held: null, question, lastAnswer: 9000, splits: 1, planState: undefined, tasks } });
+  planMod.writePlan(w.itemDir, aPlan());
+  w.queue.push(reply());
+  const r = await go(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  assert.strictEqual(w.launches.length, 0, 'no planner is started: the plan the built task is numbered by is not rewritten');
+  const decided = w.events().filter((e) => e.kind === 'decided');
+  assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back').map((e) => [e.where, e.need]), [['build', 'large']]);
+  const body = givenComments(w)[0].body;
+  assert.ok(body.includes('task 1 ("task 1")') && !body.includes('Nothing was built.'), body);
 });

@@ -24,6 +24,9 @@ const TASK_STEP = `${STEPS.TASK.station}.${STEPS.TASK.step}`; // 'build.task'
 const ROUTE = 'medium';
 const MATERIAL_ORDER = Object.freeze(['failing-output', 'note', 'limit-note', 'earlier-try', 'finding', 'convention']);
 const NOT_THERE = '(not in the working copy)';
+// The code of taskInput's throw when the task's own plan entry is over build.task's `task` limit: a visit that cannot be
+// sent, which the engine (run-item.js taskPhase) and the replay harness split as one that does not fit (#7023).
+const TASK_OVER = 'TASK_OVER';
 
 function taskStep(proc) {
   const step = workerSteps(proc).get(TASK_STEP);
@@ -42,7 +45,8 @@ function sharedPart({ proc, brief, projectCard, needs, conventions, issue, planT
 }
 
 // -> { text, sizes: { shared, task, card, material: { kind: size }, total }, parts: [{ kind, chars }] } for sizeVisit, the
-// chars of the parts adding up to the text's length. The brief is in `shared`. Throws when a kind that is not cut is over build.task's limit.
+// chars of the parts adding up to the text's length. The brief is in `shared`. Throws when a kind that is not cut is over build.task's limit;
+// the task's own entry over its limit throws with code TASK_OVER.
 function taskInput({ proc, shared, task, material = {} }) {
   const step = taskStep(proc);
   const { card, 'key-file': keyFiles, ...rest } = material;
@@ -50,7 +54,9 @@ function taskInput({ proc, shared, task, material = {} }) {
   const verdict = checkLimits({ ...rest, task: entry }, step.material);
   if (!verdict.ok) {
     const o = verdict.over[0];
-    throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
+    const err = new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
+    if (o.kind === 'task') err.code = TASK_OVER;
+    throw err;
   }
   const slot = String(card === undefined || card === null ? '' : card);
   const pieces = [{ kind: 'task', text: `## Your task\n${entry}` }, { kind: 'card', text: `## Task so far\n${slot}` }];
@@ -85,4 +91,4 @@ async function runTask({ ctx, input, task, signal }) {
   return launchVisit({ ctx, step: taskStep(ctx.proc), tryNo: undefined, signal, inputOf: () => input.text, nameOf: (starts) => `task-${ctx.number}-${task}-${starts}` });
 }
 
-module.exports = { taskStep, sharedPart, taskInput, sizeTaskVisit, runTask };
+module.exports = { taskStep, sharedPart, taskInput, sizeTaskVisit, runTask, TASK_OVER };

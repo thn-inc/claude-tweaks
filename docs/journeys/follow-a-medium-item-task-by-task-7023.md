@@ -43,7 +43,7 @@ files:
   - The checked line reads `Checked by code: the engine's Test step, 3 runs for task 3`.
   - The rule reads `change with a note when you can see what the builder missed; stop when the item is wrong.` Where the trips came from failing tests, `/answer run-again` is offered first, as on any such hold.
   - `/answer change <note>` reads `task 3 is tried again with your note; tasks 1 and 2 are kept.` The built tasks are not built again, and the task's trips and the item's start again at 0, so one more failure is a trip, not a new hold.
-  - `/answer stop` reads `remove \`ready\`: the item returns to Shape. The engine removes its branch;` and then `the cards of tasks 1 and 2 stay on this issue.` (step 4).
+  - `/answer stop` reads `remove \`ready\`: the item returns to Shape. The engine removes its branch;` and then `the engine's one card comment, the last worker's card, stays on this issue.` (step 4).
   - Below the answers, three lines say how to hand the item to a session instead: `For a session instead: put the label \`set-aside\` on this issue.` The label is a stop that keeps `ready`; the engine closes the question, removes its branch and releases its claim, and the session lane takes the item from main at its next pull. Taking the label off makes the item the engine's again, from the start.
   - A hold at Build, after a task's second try ended at a turn limit or with no valid card, keeps its usual text and adds `task 4 of 5, from the plan: "{title}"` to its found lines and the same `set-aside` lines.
   - A whole-change Test that fails goes back to the highest-numbered task whose tests or files name the failing test's file, or the last task when none does; the hold names that task.
@@ -75,7 +75,7 @@ files:
 - **Should understand:**
   - The closing comment opens `The engine has stopped this item: it was answered with \`stop\`, so \`ready\` is removed and it returns to Shape. Nothing was merged.` Where the engine had pushed a commit, the next line reads `Its branch \`{branch}\` was removed.` (a small item's stop still reads `is kept, at {commit}`), then `Pull request #{n} is closed.` and `If it is admitted again, it starts on a fresh branch from main.`
   - The branch is removed after `ready` is, in the same end, and a branch that was never pushed or is already gone counts as removed. If the delete itself fails, the engine says so, keeps the claim and the folder, and the next run removes the branch again; the comment's line stands until then.
-  - The cards of the built tasks stay on the issue, so what was done is not lost with the branch.
+  - One card stays on the issue: the engine's card comment, which holds the last worker's card. The built tasks' own cards are not posted, so what each task did goes with the branch.
   - The `set-aside` label ends the same way except that `ready` is kept and the closing comment is the set-aside one.
 - **Red flags:**
   - The engine's branch still on GitHub after the end finished.

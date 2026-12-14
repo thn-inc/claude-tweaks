@@ -241,25 +241,26 @@ function taskLine({ n, of, title }) {
   const words = modelWords(title);
   return `task ${n} of ${of}, from the plan: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
 }
-// The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known.
+// The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known;
+// a task with no done-when line (`doneWhenLine` undefined or null) names none.
 function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failing, built, workers, points }) {
   const named = failing ? [failing.file, failing.name].map(modelWords).filter((w) => w !== null) : [];
   const ok = built.length === 0 ? 'no task is built yet'
     : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} built and ${built.length === 1 ? 'its' : 'their'} tests pass`;
   return [
-    `${taskLine({ n, of, title })} · done-when line ${doneWhenLine}`,
+    `${taskLine({ n, of, title })}${doneWhenLine === undefined || doneWhenLine === null ? '' : ` · done-when line ${doneWhenLine}`}`,
     `${trips} ${trips === 1 ? 'trip' : 'trips'} back for this ${scope === 'item' ? 'item' : 'task'}, of at most ${limit} · failing: ${named.length === 0 ? '(not named)' : named.join(' › ')}`,
     ok,
     `so far: ${workers} workers · ${points === null ? 'points not known' : `${points.toFixed(2)} points`}`,
   ];
 }
-// What change and stop do on the hold at Test, naming the task and the tasks kept.
+// What change and stop do on the hold at Test, naming the task and the tasks kept. A stop keeps one card on the issue: the
+// engine's card comment, the last worker's card (end.js postCard), never a card a task.
 function testHoldEffects({ n, built }) {
   const none = built.length === 0;
   return {
     change: `task ${n} is tried again with your note; ${none ? 'no task is built yet.' : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} kept.`}`,
-    stop: `remove \`ready\`: the item returns to Shape. The engine removes its branch${none ? '.'
-      : `;\n${ANSWER_INDENT}the card${built.length === 1 ? '' : 's'} of ${tasksWords(built)} ${built.length === 1 ? 'stays' : 'stay'} on this issue.`}`,
+    stop: `remove \`ready\`: the item returns to Shape. The engine removes its branch;\n${ANSWER_INDENT}the engine's one card comment, the last worker's card, stays on this issue.`,
   };
 }
 

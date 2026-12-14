@@ -13,7 +13,7 @@ const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
 const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
 const planMod = require(path.join(LIB, 'engine', 'plan'));
 const report = require(path.join(LIB, 'engine', 'report'));
-const { world, cardText, SLUG } = require('./engine-world');
+const { world, cardText, SLUG, SKILL_DOC } = require('./engine-world');
 const baseState = require(path.join(LIB, 'engine', 'base-state'));
 const { go, edit, secondEngine, trunkCommit } = require('./run-item-harness');
 const settings = require(path.join(LIB, 'engine', 'settings'));
@@ -791,7 +791,7 @@ test('a finding at Review goes back to the last task through taskTrip, never bui
   w.reviewQueue.push(passWith([INSIDE_NO]), passWith([], { f1: 'fixed' }));
   const r = await go(w);
   assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
-  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-4'], 'the reviewer was start 3');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-4'], 'task 2 goes back after Review: start 3 was the reviewer\'s, so its visit is start 4');
   assert.ok(w.launches[2].input.includes('### finding') && w.launches[2].input.includes(INSIDE_NO.text), w.launches[2].input);
   const sent = w.events().filter((e) => e.kind === 'sent-back');
   assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.to, e.reason, e.task.n, e.task.of]), [['review', 'read', 'build', 'finding', 2, 2]]);
@@ -983,4 +983,65 @@ test('a split after a ceiling starts the split task\'s first task from the last 
   assert.ok(file.includes('// v2'), "task 1's committed edit is in the start");
   assert.ok(!file.includes('// c\n'), "the ceiling try's uncommitted edit is not");
   validAll(w);
+});
+
+// ---- the second review's fix wave (#7023) ----
+
+test('a whole-change failure sent to a task other than the last starts it with no card, and its checks read only its own change', async (t) => {
+  // task 1 names the failing test; task 2, built last, changed a file under the card's plugin/skills/** convention and read
+  // the convention: the card on disk and that read are task 2's, never task 1's
+  const plan = { v: 1, tasks: [aTask(1, { tests: ['tests/one.test.js'] }), aTask(2)] };
+  const w = await mediumAtCheck(t, { plan });
+  const skillEdit = { act: ({ workDir }) => fs.appendFileSync(path.join(workDir, 'plugin', 'skills', 'x.md'), 'task two\n'), card: cardText('done', { tag: ' of task two' }), reads: [SKILL_DOC] };
+  w.queue.push(edit('v1'), skillEdit, edit('v3'));
+  w.testQueue.push(pass(), pass(), failed(specFail(path.join(w.workDir, 'tests/one.test.js'), 'one thing')));
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n]), [['test', 'affected', 'tests-failed', 1]], 'no convention-not-read trip for task 2\'s file');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-1-3']);
+  const trip = w.launches[2].input;
+  assert.ok(trip.includes('## Task so far\n\n'), trip);
+  assert.ok(!trip.includes('of task two'), "task 2's card is not task 1's");
+  const cp = w.cp();
+  assert.deepStrictEqual([...cp.tasks.built].sort(), [1, 2]);
+  validAll(w);
+});
+
+test('a task whose plan entry is over build.task\'s task limit is split as a visit that does not fit, never a setup wait', async (t) => {
+  const seen = watchGiveBack(t);
+  const limit = proc.stations.build.find((x) => x.step === 'task').material.task;
+  // read back whole: readPlan does not measure a task's tests
+  const plan = { v: 1, tasks: [aTask(1, { tests: ['t'.repeat(limit + 1)] }), ...[2, 3, 4, 5].map((n) => aTask(n))] };
+  const w = await mediumAtCheck(t, { plan, wider: true });
+  w.queue.push(...edits(5));
+  const calls = [];
+  const r = await runToTest(w, { deps: { splitTask: noSplitLeft(calls) } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  assert.strictEqual(w.launches.length, 0);
+  assert.deepStrictEqual(calls, [{ n: 1 }]);
+  assert.deepStrictEqual(seen.map((o) => [o.where, o.need]), [['build', 'large']]);
+  assert.ok(!w.events().some((e) => e.kind === 'waiting'), 'no setup wait');
+});
+
+test('a no-valid-card hold at build · task does not post the card its tries started from', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(1) });
+  w.queue.push(edit('v1', cardText('done', { tag: ' the first card' })), { card: null }, { card: null });
+  w.testQueue.push(failed(specFail('tests/a.test.js', 'one thing')));
+  const r = await runToTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'no-valid-card'], JSON.stringify(r));
+  assert.strictEqual(typeof w.cp().startCard, 'string', 'the trip carried the first visit\'s card as the start card');
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step, held.about.card], ['build', 'task', null]);
+  const lines = String(heldComment(w).body).split('\n');
+  assert.ok(lines.includes('The worker left no card.'), lines.join('\n'));
+  assert.ok(!lines.includes('What the worker left (its own words, not checked):'));
+});
+
+test('a task visit takes ctx.brief and ctx.needsBrief in place of the shipped briefs, as an implement visit does', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(1), wider: true });
+  w.queue.push(edit('v1'));
+  await runToTest(w, { ctx: { brief: 'A brief of this test.', needsBrief: 'A needs fragment of this test.' } });
+  const input = w.launches[0].input;
+  assert.ok(input.includes('A brief of this test.') && input.includes('A needs fragment of this test.'), input);
 });

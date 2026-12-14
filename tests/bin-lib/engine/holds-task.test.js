@@ -57,7 +57,7 @@ test('AC17.1: the hold for task 3 reads as walk 1 draws it', (t) => {
     '  /answer run-again        runs Test again on the branch brought up to date with main: no worker, no trip. If it fails again, this question comes back',
     '  /answer change <note>    task 3 is tried again with your note; tasks 1 and 2 are kept.',
     '  /answer stop             remove `ready`: the item returns to Shape. The engine removes its branch;',
-    '                           the cards of tasks 1 and 2 stay on this issue.',
+    "                           the engine's one card comment, the last worker's card, stays on this issue.",
     'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
     'For a session instead: put the label `set-aside` on this issue. The engine takes that as a stop that keeps',
     "`ready`: it closes this question, removes its branch and releases its claim. The session lane's queue takes",
@@ -68,7 +68,7 @@ test('AC17.1: the hold for task 3 reads as walk 1 draws it', (t) => {
   assert.deepStrictEqual(r.question.answers.map((row) => [row.word, row.effect]), [
     ['run-again', answers.WORDS['run-again'].test],
     ['change', 'task 3 is tried again with your note; tasks 1 and 2 are kept.'],
-    ['stop', 'remove `ready`: the item returns to Shape. The engine removes its branch; the cards of tasks 1 and 2 stay on this issue.'],
+    ['stop', "remove `ready`: the item returns to Shape. The engine removes its branch; the engine's one card comment, the last worker's card, stays on this issue."],
   ]);
   assert.strictEqual(r.question.rule, TEST_HOLD.rule);
 });
@@ -105,6 +105,10 @@ test('the found lines: item scope, no failing test, points not known, built list
   assert.strictEqual(found({ trips: 1 })[1], '1 trip back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items');
   assert.strictEqual(found({}).length, 4);
   assert.strictEqual(testHoldEffects({ n: 1, built: [] }).change, 'task 1 is tried again with your note; no task is built yet.');
+  // a task with no done-when line names none
+  assert.strictEqual(found({ doneWhenLine: undefined })[0], 'task 3 of 5, from the plan: "the summary line"');
+  // a stop keeps one card, built tasks or none
+  assert.strictEqual(testHoldEffects({ n: 1, built: [] }).stop, testHoldEffects({ n: 3, built: [1, 2] }).stop);
 });
 
 test('item scope reads of at most 6 for this item', (t) => {
@@ -120,9 +124,9 @@ test('points null reads points not known', (t) => {
 test('Review Focus 4: a title holding @someone #12 is quieted and its reference removed', (t) => {
   const text = holds.ask(state(t).s, { asked: 0 }, desc({ title: 'ask @someone about #12', failing: { file: 'tests/a.test.js', name: 'pings @other on #34' } })).text;
   const lines = text.split('\n');
-  assert.ok(lines[1].startsWith('  task 3 of 5, from the plan: "ask @​someone about'), lines[1]);
-  assert.ok(lines[2].includes('pings @​other on'), lines[2]);
-  for (const l of lines.slice(1, 3)) assert.ok(!/#\d/.test(l) && !/@(?!​)/.test(l), l);
+  assert.ok(lines[1].startsWith('  task 3 of 5, from the plan: "ask @\u200bsomeone about'), lines[1]);
+  assert.ok(lines[2].includes('pings @\u200bother on'), lines[2]);
+  for (const l of lines.slice(1, 3)) assert.ok(!/#\d/.test(l) && !/@(?!\u200b)/.test(l), l);
   assert.strictEqual(taskLine({ n: 1, of: 2, title: '#12' }), `task 1 of 2, from the plan: (${holds.NO_READING})`);
 });
 

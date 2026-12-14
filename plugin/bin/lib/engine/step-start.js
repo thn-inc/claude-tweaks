@@ -23,6 +23,7 @@ const checkpoint = require('./checkpoint');
 const { removeCardFile } = require('./build');
 const { STEPS } = require('./shapes');
 const pulls = require('./pulls');
+const planMod = require('./plan');
 const { SetupFault, at, put, messageOf, stepColumn } = require('./item-state');
 
 // The Build visit's package folders (`s.buildPackages`, run-item.js's install before the first worker, #6705): closed and
@@ -49,12 +50,10 @@ function buildAgain(s, extra = {}) {
   put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...step, try: 0 }, committing: null, worker: null, engine: null, ...extra });
 }
 
-// Whether no task is current and every task of plan.json is built. plan.js is required here, not at the top: it is loaded
-// after this file by the modules that load both.
+// Whether no task is current and every task of plan.json is built.
 function allBuilt(s, cp) {
   const t = checkpoint.tasksOf(cp);
   if (t.current !== null || t.built.length === 0) return false;
-  const planMod = require('./plan');
   const admitted = checkpoint.readAdmit(s.itemDir);
   if (admitted === null) throw checkpoint.named('CHECKPOINT_INVALID', 'admit.json is missing');
   const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length });
@@ -115,12 +114,15 @@ function establish(s, cp, where = STEPS.IMPLEMENT) {
 // neither the checkpoint's commit nor its recorded `updating` merge was moved by another hand, and nothing is merged or pushed.
 // A branch deleted on GitHub fails the head read (`pulls.branchHead` throws a GithubError), so the item is not re-pushed; that is
 // how both callers meet it.
-// -> { state: 'moved' } | { state: 'current', commit } | { state: 'merged', commit, base } | { state: 'conflict', files }
+// -> { state: 'moved' } | { state: 'current', commit } | { state: 'merged', commit, patch } | { state: 'conflict', files }
 //    | { state: 'push-refused', detail }. `beforeMerge` runs once the head is known to be ours, before any merge; `beforePush` runs
 //    just before a merge of main is pushed, so an update that conflicts, or finds the branch current, never reaches it.
 //    `fetched: true`: the caller has just fetched the default branch (workspace.fetchBase), and the update uses that fetch.
 //    A `current` or `merged` result that went through workspace.updateFromBase carries `fetched: true`: the default branch's
 //    tracking ref is this pass's (a merge settled from `updating` fetches nothing and carries none).
+//    A `merged` result's `patch` is what every caller's move records of the merge: `commit`, `base` and, on the medium route,
+//    the tasks re-anchored on it (reanchorPatch). `base` is in the patch alone, so a caller cannot record the merge without the
+//    re-anchor (#7023).
 function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {}) {
   const head = pulls.branchHead(s.github, s.slug, cp.branch);
   if (head !== cp.commit && !(typeof cp.updating === 'string' && head === cp.updating)) return { state: 'moved' };
@@ -133,7 +135,7 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
   const merged = (commit) => {
     const base = workspace.secondParent({ ...at(s), commit });
     workspace.setBaseRef({ ...at(s), base });
-    return { state: 'merged', commit, base };
+    return { state: 'merged', commit, patch: { commit, base, ...reanchorPatch(s, cp, commit) } };
   };
   if (typeof cp.updating === 'string' && head === cp.updating) {
     ensureCopy(s, { ...cp, commit: head, pushed: true });
@@ -153,7 +155,8 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
 // checkpoint's commit, is kept in `tasks.kept`: a task's change is `kept` and `from` to its tree. This holds whether or not a
 // task is current: once every task is built, `from` and `kept` are still the last task's, which a failing Test of the whole
 // change or a change at Review or Merge sends back (a task that becomes current starts both again). Every merge of main into
-// the branch (a visit's update, a red base's, a run-again's, a merge answer's) writes this patch in the move that records it.
+// the branch (a visit's update, a red base's, a run-again's, a merge answer's) writes this patch in the move that records it:
+// bringUpToDate's `merged` result carries it in its `patch`, beside the merge's `commit` and `base`.
 // -> a checkpoint patch, {} for an item off the medium route or with no task begun.
 function reanchorPatch(s, cp, commit) {
   if (!cp || cp.route !== 'medium') return {};
@@ -223,7 +226,7 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   if (r.state === 'merged') {
     // Outside the act's try, after the push: a failed checkpoint write is a fault that throws, not a failure of the act (the merge
     // went out). `cp.updating`, recorded before the push, lets the next pass settle it above.
-    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit }, ...reanchorPatch(s, cp, r.commit) });
+    put(s, { ...r.patch, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit } });
     s.say(`${column}${cp.branch} brought up to date with main at ${r.commit.slice(0, 7)}; no visit added`);
     return { branchState: 'brought-up-to-date' };
   }
@@ -235,4 +238,4 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   return failed('error');
 }
 
-module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages, reanchorPatch };
+module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages };
