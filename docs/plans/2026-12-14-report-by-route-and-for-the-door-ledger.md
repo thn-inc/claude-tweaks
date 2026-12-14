@@ -3,7 +3,7 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | ops | Pre-flight divergence: origin/main was 22 commits ahead of the main checkout HEAD at flow start; caught up by the post-creation merge of origin/main | fixed | Merged origin/main into the worktree at creation (2875457dea) |
-| 2 | ops | Stacked start on open blockers #7023 and #7002 per the orchestrating session; merge origin/main again when either lands | open | — |
+| 2 | ops | Stacked start on open blockers #7023 and #7002 per the orchestrating session; merge origin/main again when either lands | fixed | origin/main merged at df9781bb7 after #7002 and #7022 landed; #7023's commits are already on this branch (merged before Build), so PR #7153 landing first only shrinks this PR's diff: the orchestrator merges #7153 before #7161 |
 | 3 | build | SDD ruling (procedural) carried as audit, not staged: Task 1 also exports fileHistory({ github, slug, path, since? }) -> [{ sha, at }] (the commits list firstCommit | observation | — |
 | 4 | build | SDD ruling (procedural) carried as audit, not staged: Task 6's unit test uses one refused item waiting 31 h and one 2 h → "1 item · the longest 31 h"; the walk-5 fi | observation | — |
 | 5 | build | SDD ruling — per-commit file reads in firstCommitHolding conflict with the spec's "one paged call per repository per kind": ratify or reverse at the Review Console (staged/sdd-ruling-1.md) | open | — |
@@ -64,3 +64,5 @@
 | 60 | wrap-up | Near-misses: In #7029's review Step 5, the code-simplifier deleted a whole test case from tests/bin-lib/engine/report.test.js ("low-size committed baseline is refused as medium") as covered by the next test. /simp [skill: simplify] | deferred | Staged staged/reflect-2.md (Destination: edit) for the Review Console |
 | 61 | wrap-up | Surprises: #7029 removed the call name 'read a file at a commit' and pinned its absence from CALL_PERMISSIONS; #7030 merged to main in the meantime and added the same name back for its own reads, so the merge we [skill: engine-github-call-naming] | deferred | Staged staged/reflect-3.md (Destination: edit) for the Review Console |
 | 62 | wrap-up | Near-misses: a review lens agent wrote ledger row 20 itself despite the read-only review line; the untracked-file sweep cannot see tracked edits | accepted | Digested (tangential, rule=policy-reason): https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7707194566 |
+| 63 | wrap-up | pr — PR #7161 — this run's own pr-first PR; disposition is Phase 4's merge decision | observation | — |
+| 64 | wrap-up | suite — unknown: the residue probe skipped the test suite (--no-suite); the suite verdict is PR CI at the pushed head | observation | — |
