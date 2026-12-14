@@ -13,7 +13,8 @@ const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
 const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
 const planMod = require(path.join(LIB, 'engine', 'plan'));
 const report = require(path.join(LIB, 'engine', 'report'));
-const { world, cardText } = require('./engine-world');
+const { world, cardText, SLUG } = require('./engine-world');
+const baseState = require(path.join(LIB, 'engine', 'base-state'));
 const { go, edit, secondEngine } = require('./run-item-harness');
 
 const proc = shapes.loadProcess();
@@ -59,6 +60,8 @@ test('AC1.1: 5 tasks run 5 build.task visits in plan order, each a new worker na
   for (const l of w.launches) assert.deepStrictEqual(l.opts.step.tools, ['Read', 'Write', 'Edit', 'Bash']);
   const started = w.events().filter((e) => e.kind === 'started' && e.station === 'build');
   assert.deepStrictEqual(started.map((e) => [e.step, e.task.n, e.task.of]), [1, 2, 3, 4, 5].map((n) => ['task', n, 5]));
+  // a task visit after the branch is pushed reads it against main, as a Build visit does (#6957); the first, which makes it, does not
+  assert.deepStrictEqual(started.map((e) => typeof e.branchState === 'string'), [false, true, true, true, true]);
   const finished = w.events().filter((e) => e.kind === 'finished' && e.station === 'build' && e.step === 'task');
   assert.deepStrictEqual(finished.map((e) => e.task.n), [1, 2, 3, 4, 5]);
   // one per-task Test a task, then one of the whole change
@@ -268,5 +271,61 @@ test('every event the loop writes validates with shapes.validateEvent', async (t
   w.testQueue.push(pass(), failed(specFail('tests/a.test.js', 'one thing')));
   assert.strictEqual((await runToTest(w)).end, 'tested');
   assert.ok(w.events().some((e) => e.kind === 'sent-back'));
+  validAll(w);
+});
+
+test('a whole-change Test failure on a red base leaves tasks as they were; once the base passes the item reaches Review with every task built', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(2) });
+  w.queue.push(...edits(2));
+  const bad = failed(specFail('tests/a.test.js', 'one thing'));
+  w.testQueue.push(pass(), pass(), bad); // tasks 1 and 2, then the whole change
+  w.baseQueue.push(bad);
+  const r = await runToTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'setup']);
+  let cp = w.cp();
+  assert.ok(cp.baseRed);
+  assert.deepStrictEqual(cp.last, { station: 'test', step: 'affected', try: 0 });
+  assert.deepStrictEqual([cp.tasks.built, cp.tasks.current], [[1, 2], null], 'no trip was taken, so no task was taken out of built');
+  baseState.clearFailing(w.dir, SLUG); // the base passes again
+  const r2 = await runToTest(w);
+  assert.strictEqual(r2.end, 'tested');
+  cp = w.cp();
+  assert.deepStrictEqual([cp.tasks.built, cp.tasks.current], [[1, 2], null]);
+  assert.deepStrictEqual(cp.last, { station: 'test', step: 'affected', try: 1 });
+  assert.strictEqual(w.launches.length, 2);
+  assert.ok(!w.events().some((e) => e.kind === 'sent-back'));
+});
+
+test('the whole-change Test failing on the item sends the last task back, out of built until its own Test passes', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(2) });
+  w.queue.push(...edits(3));
+  w.testQueue.push(pass(), pass(), failed(specFail('tests/a.test.js', 'one thing')));
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-3']);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n]), [['test', 'affected', 'tests-failed', 2]]);
+  assert.deepStrictEqual(w.cp().tasks.built, [1, 2]);
+  validAll(w);
+});
+
+test('a medium item held at Review after every task is built, answered change, launches the last task with the note', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(2) });
+  w.queue.push(...edits(3));
+  w.reviewQueue.push({ reply: 'not json' }, { reply: 'not json' });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'held');
+  assert.deepStrictEqual([w.cp().held.reason, w.cp().tasks.current, w.cp().tasks.built], ['no-valid-card', null, [1, 2]]);
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change mind the empty week' });
+  const r2 = await go(w);
+  assert.strictEqual(r2.end, 'reviewed');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-5']);
+  assert.ok(w.launches[2].input.includes('mind the empty week'), w.launches[2].input);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n]), [['review', 'read', 'change', 2]]);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.tasks.built, [1, 2]);
+  assert.strictEqual(cp.tasks.itemTrips, 0);
   validAll(w);
 });

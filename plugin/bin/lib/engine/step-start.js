@@ -51,14 +51,15 @@ function newStart(s) {
   buildAgain(s, { startTree: workspace.headTree(at(s)), startCard: null });
 }
 
-function noCardFile(s) {
+// `where`: the Build step the fault is at (the medium route's build · task, #7023).
+function noCardFile(s, where = STEPS.IMPLEMENT) {
   const stuck = removeCardFile(s.workDir);
-  if (stuck) throw new SetupFault(stuck, STEPS.IMPLEMENT);
+  if (stuck) throw new SetupFault(stuck, where);
 }
 
 // The edits and the card an ended worker left, as the start of the next try. The card's file is never part of a tree.
-function takeStart(s) {
-  noCardFile(s);
+function takeStart(s, where = STEPS.IMPLEMENT) {
+  noCardFile(s, where);
   return { startTree: workspace.stageTree(at(s)), startCard: checkpoint.readCard(s.itemDir) };
 }
 
@@ -79,9 +80,9 @@ function ensureCopy(s, cp, { routine = false } = {}) {
 }
 
 // -> true when the item stands at its start; false when the start was gone and Build begins again (read the checkpoint).
-function establish(s, cp) {
+function establish(s, cp, where = STEPS.IMPLEMENT) {
   ensureCopy(s, cp);
-  noCardFile(s);
+  noCardFile(s, where);
   if (!workspace.hasTree({ ...at(s), tree: cp.startTree })) {
     newStart(s);
     s.say('the edits since the last commit are gone with the working copy: build starts again, no trip and no try counted');
