@@ -254,6 +254,6 @@ function planEnd(r) {
 }
 
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
-const splitEnd = (r) => planEnd(r);
+const splitEnd = planEnd;
 
 module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };

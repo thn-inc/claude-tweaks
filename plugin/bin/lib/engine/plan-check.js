@@ -130,7 +130,10 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
   if (at === -1) return { ok: false, why: `the plan has no task ${n} to split` };
   const k = reply.tasks.length;
   const replacement = Array.from({ length: k }, (_, i) => n + i);
-  const moved = (x) => (x < n ? [x] : x === n ? replacement : [x + k - 1]);
+  const moved = (x) => {
+    if (x < n) return [x];
+    return x === n ? replacement : [x + k - 1];
+  };
   const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
   const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
   const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits.medium.plan });

@@ -86,8 +86,10 @@ function givenBackComment({ where, need, words, built, points, route, repoName, 
   ].join('\n');
 }
 
-const lineOfResult = (where, need) => (need === 'large' ? (where === 'plan' ? 'given back at Plan: large' : 'given back at Build: proved large')
-  : `given back at ${where === 'plan' ? 'Plan' : 'Build'}: needs ${NEED_LABELS[need]}`);
+function lineOfResult(where, need) {
+  if (need !== 'large') return `given back at ${where === 'plan' ? 'Plan' : 'Build'}: needs ${NEED_LABELS[need]}`;
+  return where === 'plan' ? 'given back at Plan: large' : 'given back at Build: proved large';
+}
 
 // The comment is posted once: found by its marker among the engine's own comments before it is posted. -> { ok } | { ok: false, detail }
 function postOnce(s, ending) {

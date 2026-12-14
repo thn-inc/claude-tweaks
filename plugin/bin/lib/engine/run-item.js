@@ -723,7 +723,10 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   const split = where === PLAN_SPLIT;
   const plan = where === PLAN_WRITE || split;
   const word = stepColumn(where);
-  const allTries = review ? readStep(s.proc).tries : split ? planMod.splitStep(s.proc).tries : plan ? planMod.planStep(s.proc).tries : s.step.tries;
+  let allTries = s.step.tries;
+  if (review) allTries = readStep(s.proc).tries;
+  else if (split) allTries = planMod.splitStep(s.proc).tries;
+  else if (plan) allTries = planMod.planStep(s.proc).tries;
   const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
   const ended = r.outcome === 'ended' || r.outcome === 'ceiling';
