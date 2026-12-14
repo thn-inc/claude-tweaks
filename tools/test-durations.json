@@ -805,6 +805,7 @@
     "tests/docs-health-doc-path-prose.test.js": 7,
     "tests/efficiency-report.test.js": 115,
     "tests/empty-value-probe-check-prose.test.js": 10,
+    "tests/engine-replay-score/score-item.test.js": 53618,
     "tests/ephemeral-server-handoff-conformance.test.js": 90,
     "tests/ephemeral-server-handoff-fixture.test.js": 108,
     "tests/exit-echo-compound-conformance.test.js": 1066,

@@ -30,6 +30,9 @@ const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS } = require
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const planMod = require('../../plugin/bin/lib/engine/plan');
+const planCheck = require('../../plugin/bin/lib/engine/plan-check');
+const { pathReason } = require('../../plugin/bin/lib/engine/door');
+const { loadRelease } = require('../../plugin/bin/lib/engine/release');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
@@ -307,26 +310,35 @@ function silencesInARow(ends) {
 // `ctx` carries the write tier's model and effort; `keyFiles` are the paths the issue names, read from `workDir`.
 // -> { planState: 'written' | 'ceiling' | 'too-large' | null, held, reason?, tokens }: `held` with `planState` null is no valid
 // plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.
-async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub }) {
+// `missing` (the plan check's replan) is what the last plan left, handed in the visit; `priorEnds` are the plan ends already spent
+// on this item (a replan's counts as one), so the step's tries are shared as the engine's `ends` share them. `ends` is returned.
+async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing, priorEnds = [] }) {
   const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
-  let visit;
-  try {
-    visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions }); // the engine's own visit assembly, shared
-  } catch (err) {
-    // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
-    if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
-    throw err;
-  }
-  const { doneWhen, input, fits } = visit;
   const blocks = [];
-  const done = (extra) => ({ held: false, ...extra, tokens: sumTokens(...blocks) });
-  if (!fits) return done({ planState: 'too-large' });
-  const ends = [];
+  const ends = [...priorEnds];
+  const done = (extra) => ({ held: false, ...extra, ends, tokens: sumTokens(...blocks) });
   let why = null;
+  let visit = null;
   for (;;) {
+    // the hold before the visit, as the engine's planPhase decides it: tries used up are held whatever the visit's size
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
     if (verdict.kind === 'fault') stop('the Plan worker printed nothing in two tries in a row');
-    if (verdict.kind !== 'next') return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries (${why})` });
+    if (verdict.kind !== 'next') {
+      // a hold with no launch here (a replan's end used the last try) names the last end's reason
+      const last = why !== null ? why : (ends.length ? ends[ends.length - 1].reason : null);
+      return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries${last === null ? '' : ` (${last})`}` });
+    }
+    if (visit === null) {
+      try {
+        visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions, missing }); // the engine's own visit assembly, shared
+      } catch (err) {
+        // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
+        if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
+        throw err;
+      }
+      if (!visit.fits) return done({ planState: 'too-large' });
+    }
+    const { doneWhen, input } = visit;
     const r = await step('Plan', () => planMod.runPlan({ ctx, try: ends.length + 1, input: input.text, doneWhen, signal }));
     if (r.setupFault) stop(`the Plan step could not start: ${r.detail}`);
     const end = planMod.planEnd(r);
@@ -342,6 +354,98 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
     }
     why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
     ends.push(end.entry);
+  }
+}
+
+// The split of task `n` as the engine runs it (run-item's splitPhase, the visit built by plan.js's splitVisit, each end read by
+// splitEnd): up to plan.split's `tries`; a visit too large to start, or a plan over its material, gives the item back as large
+// with no launch; a ceiling gives it back at once; two tries with no valid split hold it (no-valid-card). A passed split is
+// scrubbed and written to plan.json. -> { passed: true, tokens } | { givenBack: words, tokens } | { held: reason, tokens }
+async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, signal, scrub }) {
+  const stepDef = planMod.splitStep(proc);
+  const blocks = [];
+  const out = (extra) => ({ ...extra, tokens: sumTokens(...blocks) });
+  const tooLarge = () => out({ givenBack: 'the split visit is too large to start' });
+  let visit;
+  try {
+    visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir });
+  } catch (err) {
+    if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge();
+    throw err;
+  }
+  if (!visit.fits) return tooLarge();
+  const ends = [];
+  let why = null;
+  for (;;) {
+    const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
+    if (verdict.kind === 'fault') stop('the split worker printed nothing in two tries in a row');
+    if (verdict.kind !== 'next') return out({ held: `no usable split in ${ends.length} tries (${why})` });
+    const r = await step('Plan', () => planMod.runSplit({ ctx, try: ends.length + 1, input: visit.input.text, plan, n, doneWhen, signal }));
+    if (r.setupFault) stop(`the split step could not start: ${r.detail}`);
+    const end = planMod.splitEnd(r);
+    if (end.early) {
+      if (end.early.fault !== undefined) stop(`the split step could not start: ${end.early.fault}`);
+      stop(`the split worker was stopped (${end.early.interrupted})`);
+    }
+    blocks.push(r.block);
+    if (end.ceiling) return out({ givenBack: 'the split visit ended at the ceiling' });
+    if (end.passed) {
+      await step('Plan', () => planMod.writePlan(itemDir, planMod.scrubPlan(end.plan, scrub)));
+      return out({ passed: true });
+    }
+    why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
+    ends.push(end.entry);
+  }
+}
+
+// The plan check as the engine runs it (run-item's planCheckPhase and splitPhase; the verdict is plan-check.js's checkPlan, the
+// size of a task's build visit its sizeOfTaskFor, the path reason door.js's pathReason, all shared): a passed plan goes on to
+// Build; a task that does not fit a build visit is split by the planner, up to limits.medium.splits splits, and the changed plan
+// is checked again; a replan re-runs the plan visit with what the plan missed, its try counted against plan.write's tries
+// (`planned` carries the plan visit's own ends); a give-back (large, a protected path, a need no engine worker may meet) ends the
+// item with its need. A replan's tokens are the returned `tokens`, which the caller adds to the plan's (the write model's); the
+// splits' are `splitTokens`, kept apart, as a split visit runs on the split model.
+// -> { verdict: 'passed' | 'given-back' | 'held', need?, words?, reason?, planState?, splits, tokens, splitTokens (null: no split ran) }
+async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles, conventions, proc, projectCard, signal, scrub, planned }) {
+  const doneWhen = planMod.doneWhenLines(issue);
+  const release = loadRelease({ process: proc });
+  const sizeOfTask = planCheck.sizeOfTaskFor({ proc, issue, card: projectCard, workDir });
+  const blocks = [];
+  const splitBlocks = [];
+  let planState = planned.planState;
+  let ends = planned.ends || [];
+  let splits = 0;
+  const finish = (extra) => ({ splits, ...extra, tokens: sumTokens(...blocks), splitTokens: splitBlocks.length ? sumTokens(...splitBlocks) : null });
+  const givenBack = ({ need, words }) => finish({ verdict: 'given-back', need, words, planState });
+  for (;;) {
+    const plan = planState === 'written' ? planMod.readPlan(itemDir, { doneWhenCount: doneWhen.length }) : null;
+    const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release });
+    switch (v.kind) {
+      case 'passed': return finish({ verdict: 'passed', planState });
+      case 'split': {
+        // no split left is decided here, as the engine's planCheckPhase decides it: checkPlan reads no splits count
+        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc));
+        const s = await splitTries({ ctx: splitCtx, itemDir, workDir, plan, n: v.tasks[0], doneWhen, proc, signal, scrub });
+        splitBlocks.push({ tokens: s.tokens });
+        if (s.givenBack) return givenBack({ need: 'large', words: s.givenBack });
+        if (s.held) return finish({ verdict: 'held', reason: s.held, planState });
+        splits += 1;
+        break;
+      }
+      case 'give-back-large':
+      case 'give-back-path':
+      case 'give-back-need': return givenBack(planCheck.givingBack(v, proc));
+      case 'replan': {
+        const { text, end } = planCheck.replanOf(v.missing, proc); // the engine's own missing text and plan end, shared
+        const again = await planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing: text, priorEnds: [...ends, end] });
+        blocks.push({ tokens: again.tokens });
+        ends = again.ends;
+        if (again.held) return finish({ verdict: 'held', reason: again.reason, planState: again.planState });
+        planState = again.planState;
+        break;
+      }
+      default: throw new Error(`the plan check gave a verdict this harness does not know: ${v.kind}`);
+    }
   }
 }
 
@@ -418,18 +522,38 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // effort from the write tier as Build's takes its from implement. Anything but a written plan ends the item here, with
   // nothing tested or reviewed: a plan that did not come is a measurement, and its line is the item's.
   let planned = null;
+  let splitTokens = null; // the split visits' tokens, under the split model (a split runs on models.split, never the write tier)
   const planBlocks = () => (planned ? [{ tokens: planned.tokens }] : []);
+  const splitBlocks = () => (splitTokens ? [{ tokens: splitTokens }] : []);
+  const planPairs = () => [...(planned ? [[planBlocks(), models.write.model]] : []), ...(splitTokens ? [[splitBlocks(), models.split.model]] : [])];
   if (route === 'medium') {
     if (!models.write) stop('the models hold no write tier for the medium route');
     planned = await planTries({
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
       keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention, proc, signal, scrub,
     });
-    if (planned.planState !== 'written') {
-      const line = { item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: planned.tokens, findings: null, ...(planned.held ? { held: planned.reason } : {}) };
+    // 4a'. the plan check (run-item's planCheckPhase and splitPhase), on any plan visit that was not held: a written plan's replans
+    // join the plan's tokens, its splits are kept apart (splitTokens); a visit that ended at the ceiling or was too large to send is given back as large there
+    let check = null;
+    if (!planned.held) {
+      if (planned.planState === 'written' && !models.split) stop('the models hold no split tier for the medium route');
+      check = await planCheckTries({
+        ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, splitCtx: models.split ? { ...ctx, model: models.split.model, effort: models.split.effort } : null,
+        itemDir, workDir, issue: material.issue, keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention,
+        proc, projectCard, signal, scrub, planned,
+      });
+      splitTokens = check.splitTokens;
+      planned = { ...planned, tokens: sumTokens({ tokens: planned.tokens }, { tokens: check.tokens }), planState: check.planState, ...(check.verdict === 'held' ? { held: true, reason: check.reason } : {}) };
+    }
+    if (planned.planState !== 'written' || (check && check.verdict !== 'passed')) {
+      const line = {
+        item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: sumTokens(...planBlocks(), ...splitBlocks()), findings: null,
+        ...(planned.held ? { held: planned.reason } : {}), ...(check && check.verdict === 'given-back' ? { givenBack: check.need } : {}),
+      };
       const judged = { ceilings: planned.planState === 'ceiling' ? 1 : 0, trips: 0, testsLastTime: false, planState: planned.planState };
       const { pass, failed } = passOf({ ...line, ...judged });
-      return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests: 'not laid over: the plan station ended the item', points: pointsOver([[planBlocks(), models.write.model]]) };
+      const ended = check && check.verdict === 'given-back' ? 'the item was given back at Plan' : 'the plan station ended the item';
+      return { ...line, route, pass, ...(failed ? { failed } : {}), ...judged, mergedTests: `not laid over: ${ended}`, points: pointsOver(planPairs()) };
     }
   }
   // 4-7. Build and its checks, a local commit of the tree it left, the affected tests on it, and Review of the diff, visit
@@ -567,12 +691,13 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // 8. the line, then the harness's verdict on it
   const line = {
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
-    tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks()), findings: doc, ...(held ? { held } : {}),
+    tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks(), ...splitBlocks()), findings: doc, ...(held ? { held } : {}),
     ...(givenBack ? { givenBack } : {}),
   };
   const judged = { ceilings, trips, testsLastTime, ...(planned ? { planState: planned.planState } : {}) };
   // points: Build's tokens under the implement model's family, Review's under the read model's, the plan's under the write model's
-  const points = pointsOver([[buildBlocks, models.implement.model], [reviewBlocks, models.read.model], ...(planned ? [[planBlocks(), models.write.model]] : [])]);
+  // and the splits' under the split model's
+  const points = pointsOver([[buildBlocks, models.implement.model], [reviewBlocks, models.read.model], ...planPairs()]);
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   let mergedTests;
   if (givenBack) mergedTests = 'not laid over: the item was given back at Build';

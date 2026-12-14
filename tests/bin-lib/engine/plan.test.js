@@ -127,6 +127,69 @@ test('planInput fills the brief with the limits a reply is refused for', () => {
   assert.ok(r.text.startsWith(`30 8 ${PLAN_TITLE_MAX} ${PLAN_WORDS_MAX} ${proc.limits.medium.plan}\n`), r.text);
 });
 
+test('planInput: a missing text adds a missing part under its heading; none adds nothing', () => {
+  const base = { proc, brief: 'B', issue: 'I', doneWhen: [{ n: 1, text: 'one' }], keyFiles: [{ path: 'a.js', text: 'A' }], conventions: [], note: 'N' };
+  const r = plan.planInput({ ...base, missing: 'done-when line 2' });
+  assert.ok(r.text.endsWith("\n\n## The maintainer's note\nN\n\n## What the last plan missed\ndone-when line 2"), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'missing', chars: '\n\n## What the last plan missed\ndone-when line 2'.length });
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  for (const none of [undefined, '', []]) assert.deepStrictEqual(plan.planInput({ ...base, missing: none }), plan.planInput(base));
+  assert.throws(() => plan.planInput({ ...base, missing: 'm'.repeat(2001) }), { message: 'missing is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
+});
+
+test("splitInput: parts are brief, done-when, plan, task, then the task's files as a list of paths and sizes, never their text", () => {
+  const thePlan = aPlan(3);
+  const r = plan.splitInput({ proc, brief: 'BRIEF {turns}', plan: thePlan, n: 2, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }] });
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'done-when', 'plan', 'task', 'task-files']);
+  assert.ok(r.text.startsWith('BRIEF 30\n\n## Done-when lines\n1. one'), r.text);
+  const listing = "\n\n## The task's files\n- a.js: 3 characters\n- gone.js: not in the working copy";
+  assert.ok(r.text.endsWith(`\n\n## The plan\n${JSON.stringify(thePlan)}\n\n## The task to split\nTask 2${listing}`), r.text);
+  assert.ok(!r.text.includes('AAA'), "a file's text is never sent");
+  assert.deepStrictEqual(r.parts[4], { kind: 'task-files', chars: listing.length });
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  assert.strictEqual(r.sha256, require('node:crypto').createHash('sha256').update(r.text).digest('hex'));
+  const huge = { v: 1, tasks: [{ ...aTask(1), title: 't'.repeat(17000) }] };
+  assert.throws(() => plan.splitInput({ proc, brief: 'B', plan: huge, n: 1, doneWhen: [], files: [] }), { code: plan.PLAN_MATERIAL_OVER });
+  // a large file is one line of the list: the visit stays small
+  const big = plan.splitInput({ proc, brief: 'B', plan: thePlan, n: 1, doneWhen: [], files: [{ path: 'big.js', text: 'x'.repeat(95000) }] });
+  assert.ok(big.text.endsWith("## The task's files\n- big.js: 95000 characters"), big.text);
+  // a list over plan.split's task-files material is refused as the plan is
+  const limit = plan.splitStep(proc).material['task-files'];
+  const many = Array.from({ length: Math.ceil(limit / 20) + 1 }, (_, i) => ({ path: `src/file-${String(i).padStart(4, '0')}.js`, text: 'x' }));
+  assert.throws(() => plan.splitInput({ proc, brief: 'B', plan: thePlan, n: 1, doneWhen: [], files: many }), { code: plan.PLAN_MATERIAL_OVER });
+});
+
+test("splitVisit: the task's files are listed with their sizes, so a large file fits; a visit over plan.split's share does not fit", (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x'.repeat(10));
+  fs.writeFileSync(path.join(dir, 'big.js'), 'x'.repeat(200000));
+  const small = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: dir });
+  assert.strictEqual(small.fits, true);
+  assert.strictEqual(small.input.parts[0].kind, 'brief');
+  assert.deepStrictEqual(Object.keys(small.size), ['tokens', 'may', 'parts']);
+  const bigPlan = { v: 1, tasks: [{ ...aTask(1), files: ['big.js'] }] };
+  const big = plan.splitVisit({ proc, plan: bigPlan, n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: dir });
+  assert.strictEqual(big.fits, true, 'a 200000-character file is one line of the list');
+  assert.ok(big.input.text.endsWith('- big.js: 200000 characters'), big.input.text);
+  const longLines = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'w'.repeat(200000) }], workDir: dir });
+  assert.strictEqual(longLines.fits, false);
+  assert.ok(longLines.size.tokens > longLines.size.may);
+  assert.throws(() => plan.splitVisit({ proc, plan: aPlan(2), n: 5, doneWhen: [], workDir: dir }), /no task 5/);
+});
+
+test('runSplit: launched read-only as split-7-1, a valid reply passes with the changed plan, splitEnd reads it as planEnd does', async (t) => {
+  const w = world(t);
+  const two = aPlan(2);
+  const reply = { v: 1, tasks: [aTask(1), { ...aTask(2), doneWhen: [1] }] };
+  const r = await plan.runSplit({ ctx: w.ctx({ launchWorker: w.launcher(result(JSON.stringify(reply))) }), try: 1, input: 'IN', plan: aPlan(1), n: 1, doneWhen: DONE_WHEN });
+  assert.strictEqual(w.launches[0].opts.name, 'split-7-1');
+  assert.deepStrictEqual(w.launches[0].opts.step.tools, ['Read', 'Grep', 'Glob']);
+  assert.deepStrictEqual(plan.splitEnd(r), { passed: true, plan: { v: 1, tasks: reply.tasks } });
+  const bad = await plan.runSplit({ ctx: w.ctx({ launchWorker: w.launcher(result('nope')) }), try: 2, input: 'IN', plan: two, n: 1, doneWhen: DONE_WHEN });
+  assert.strictEqual(plan.splitEnd(bad).entry.card, 'invalid');
+});
+
 test('planStep returns the plan.write worker step and names it when the process has none', () => {
   assert.strictEqual(plan.planStep(proc).brief, 'plan');
   const noPlan = { ...proc, stations: { ...proc.stations, plan: proc.stations.plan.filter((s) => s.step !== 'write') } };

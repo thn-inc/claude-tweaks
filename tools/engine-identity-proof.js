@@ -454,6 +454,11 @@ const GROUPS = [
       await c.step('list the files of a pull request', () => {
         if (!pulls.pullFiles(github, slug, red.number).some((f) => f.path === SCRATCH_FAIL_FILE)) throw new claim.GithubError('pull request', `${SCRATCH_FAIL_FILE} was not listed`);
       });
+      await c.step('list open pull requests', () => pulls.openPulls(github, slug)); // the scratch repository may hold none: the call is the proof
+      await c.step('read a file at a commit', () => {
+        if (pulls.fileAtCommit(github, slug, SCRATCH_FAIL_FILE, pulls.branchHead(github, slug, red.branch)) === null) throw new claim.GithubError('file at a commit', `${SCRATCH_FAIL_FILE} was not found at the head of ${red.branch}`);
+      });
+      await c.step('read a commit', () => pulls.commitParent(github, slug, pulls.branchHead(github, slug, base)));
       await c.step('read the diff of a pull request', () => {
         if (pulls.pullDiff(github, slug, red.number, 20000).text === '') throw new claim.GithubError('pull request', 'its diff is empty');
       });

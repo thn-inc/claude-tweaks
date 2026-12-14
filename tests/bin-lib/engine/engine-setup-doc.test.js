@@ -175,3 +175,12 @@ test('the report section names every block, the window and the unread wording, a
   }
   for (const call of own) assert.ok(source.includes("'" + call + "'"), 'report-route.js makes ' + call);
 });
+
+test('#7030: the setup steps say what the engine comments on a settings pull request', () => {
+  const body = section(readText(DOC), '## The comment on a settings pull request');
+  for (const w of ['engine-takes-wider', 'setting-prs.json']) assert.ok(body.includes(w), `missing ${w}`);
+  assert.deepStrictEqual(scanForPersonal(body), []);
+  // the reply reads the merge commit against its first parent: the rebase-merge gap is stated, and the patch rule
+  assert.match(body, /The reply compares the merge commit with its first parent\. A squash merge and a merge commit are read exactly; a rebase merge of a pull request with several commits, whose line change sits in an earlier commit than the last, gets no reply\./);
+  assert.match(body, /own change to `policy\.yml` \(GitHub's patch, against the merge base\) adds or removes a line naming `engine-takes-wider`/);
+});
