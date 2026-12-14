@@ -4,7 +4,11 @@
 // move; resuming after a stop is the same path as going on. The step is read from `last` ({station, step, try}) and `ends`
 // (the visit's tries that ended badly):
 //   last schedule·claim                       -> make the working copy
-//   last schedule·workspace                   -> Build, visit 1, try 1
+//   last schedule·workspace                   -> Build, visit 1, try 1; on the medium route the plan station's visit first
+//   last plan·write, no planState, try = ends.length -> another try of the planner (or the hold the ends add up to); a pass
+//                                                writes plan.json, scrubbed, before the move that sets planState written
+//   last plan·write, planState set            -> the plan check (a later part's): a written plan.json is read first, and
+//                                                today the step is not one this engine knows
 //   last build·implement, try = ends.length   -> another try (or the hold the ends add up to); try 0 is a visit's start
 //   last build·implement, a card whose Needs line gives back (wider) -> the give-back act (give-back.js), before the try is judged
 //   last build·implement, try > ends.length   -> the last try passed: the checks after Build, then commit and push. A pass is
@@ -25,8 +29,9 @@
 // between its writes replays the event by its key; a resume calls replayPending first. The moves that write no event write
 // the checkpoint alone and are named where they are: the intent to commit (`committing`), `engine` before Test and its
 // clearing after a fault of the setup there, the reset after a fault line, a Build that starts again (a changed process
-// version, a commit that cannot be finished, a start that is gone), and the previous release's `tested` cleared as Review
-// starts. A stop between any two writes of a step leaves a state this file reads again. What throws between the end of a
+// version, a commit that cannot be finished, a start that is gone), the previous release's `tested` cleared as Review
+// starts, and a plan visit too large to send (`planState: 'too-large'`; the Plan check's give-back is the item's first event
+// after it). A stop between any two writes of a step leaves a state this file reads again. What throws between the end of a
 // worker, or of Test, and its move is one guard's (afterWorker, tripBack): the step is closed, `engine` cleared, a wait of the setup written, and the next run repeats the step.
 //
 // Restarts. A checkpoint with `engine` set belongs to the process that was running a worker step or Test (isRestart in
@@ -89,9 +94,10 @@ const deputy = require('./deputy');
 const { collapse, faultText, engineVersion } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
+const planMod = require('./plan');
 const { redactOrWithhold } = require('../walkthrough/redact');
 
-const { CLAIM, WORKSPACE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
+const { CLAIM, WORKSPACE, PLAN_WRITE, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
 const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
@@ -130,6 +136,7 @@ function materialOf(s, cp, { forWorker = false } = {}) {
 // recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
 async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
+  if (keyOf(where) === keyOf(PLAN_WRITE)) return planAgain(s, { reason, where, tryNo, material, patch });
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
     let failingOutput = '';
@@ -156,6 +163,22 @@ async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: kep
   }
   mv(s, { roundTrips: trips, visit, ends: [], restarts: {}, last: { ...IMPLEMENT, try: 0 }, startTree, startCard, worker: null, engine: null, ...(cp.tested ? { tested: false } : {}), ...(cp.reviewed ? { reviewed: false } : {}), ...(cp.baseRed ? { baseRed: null } : {}), ...freshBranch, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: IMPLEMENT.station, reason, ...(note === undefined ? {} : { note }) });
   s.say(`${stepColumn(where)}${reason} → back to build${resetTrips ? ', the trip count starts again' : ` (trip ${trips} of ${s.proc.roundTrips})`}`);
+  return null;
+}
+
+// A change answer to a hold at plan · write (#7021): the plan visit starts again, never Build. Its material (the note with it)
+// is on disk before the move, and planPhase hands the note to the planner. The move clears the visit's ends and the plan
+// station's record (planState, planInput, planSize); no trip is counted, and the visit and the start stay as they are. Its
+// event is a sent-back from plan · write to plan.
+function planAgain(s, { reason, where, tryNo, material, patch }) {
+  try {
+    checkpoint.writeMaterial(s.itemDir, material());
+  } catch (err) {
+    put(s, { engine: null });
+    throw new SetupFault(`the plan visit could not be prepared again: ${messageOf(err)}`, where);
+  }
+  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
+  s.say(`${stepColumn(where)}${reason} → the plan visit starts again`);
   return null;
 }
 
@@ -263,6 +286,76 @@ async function workspacePhase(s, cp) {
   return null;
 }
 
+// ---- the plan station ----
+
+// The medium route's planner (#7021): one read-only worker handed the item, its done-when lines, its key files from the working
+// copy and its conventions. `ends` are the visit's plan ends: none while `last` is the workspace's. A visit too large to send
+// starts nothing: the checkpoint alone records it (planState too-large, with the input's hash and size), and the Plan check
+// gives it back. A changed process version is left to Build, which takes it up as it starts.
+async function planPhase(s, cp) {
+  const step = planMod.planStep(s.proc);
+  const atWrite = cp.last.station === PLAN_WRITE.station && cp.last.step === PLAN_WRITE.step;
+  const ends = atWrite ? cp.ends : [];
+  const verdict = tries.afterEnds({ ends, silences: cp.restarts.silences || 0, tries: step.tries });
+  if (verdict.kind === 'fault') return silenceFault(s, cp, PLAN_WRITE);
+  if (verdict.kind === 'hold') {
+    return hold(s, {
+      reason: 'no-valid-card', where: PLAN_WRITE, checked: 'both tries of plan · write ended',
+      found: [`plan · write used its ${step.tries} tries, each ending with no valid plan or a dead process`],
+    });
+  }
+  const admitted = admittedForPlan(s);
+  ensureCopy(s, cp); // the key files are read from the working copy
+  const conventions = (admitted.conventions || []).map((c) => ({ read: c.read, text: c.text }));
+  // a change answer at a Plan hold left its note in material.json (planAgain); none before that
+  const material = checkpoint.readMaterial(s.itemDir);
+  const note = material === null ? undefined : material.note;
+  let visit;
+  try {
+    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note });
+  } catch (err) {
+    // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
+    if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
+    throw err;
+  }
+  const { doneWhen, input, fits, size } = visit;
+  if (!fits) {
+    put(s, { last: { ...PLAN_WRITE, try: 0 }, planState: 'too-large', planInput: input.sha256, planSize: size });
+    s.say(`${stepColumn(PLAN_WRITE)}too large to send · ${size.tokens} tokens, the visit may be ${size.may}`);
+    return null;
+  }
+  const tryNo = ends.length + 1;
+  const { gate, pick } = await pickGate(s, PLAN_WRITE, splitModel(cp.models[PLAN_WRITE.step]).model);
+  if (gate) return gate;
+  s.picked = pick ? pick.account : null;
+  const held = await accountFor(s, cp, PLAN_WRITE);
+  if (held) return held;
+  if (await stopped(s.signal)) return interruptedEnd(s);
+
+  // planInput and planSize ride on the started move, so they are on the checkpoint at every end of the visit
+  const { name, startedAt, ctx } = startWorker(s, cp, PLAN_WRITE, { prefix: 'plan', tryNo, step, extra: { ends, planInput: input.sha256, planSize: size }, pick });
+  let r;
+  try {
+    r = await planMod.runPlan({ ctx, try: tryNo, input: input.text, doneWhen, signal: s.signal });
+  } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
+  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: PLAN_WRITE, ends, account: pick && pick.account });
+}
+
+// The item's admit.json for the plan station: one that is not there is a damaged checkpoint, as a bad one is (readObject).
+function admittedForPlan(s) {
+  const admitted = checkpoint.readAdmit(s.itemDir);
+  if (admitted === null) throw checkpoint.named('CHECKPOINT_INVALID', 'admit.json is missing');
+  return admitted;
+}
+
+// The plan a `written` checkpoint names, read before the step after it: one missing or not a valid plan is a damaged checkpoint.
+function writtenPlan(s) {
+  const admitted = admittedForPlan(s);
+  const plan = planMod.readPlan(s.itemDir, { doneWhenCount: planMod.doneWhenLines(admitted.issue.body).length });
+  if (plan === null) throw checkpoint.named('CHECKPOINT_INVALID', 'plan.json is missing');
+  return plan;
+}
+
 // ---- Build ----
 
 // A changed process version: the tiers are resolved again, with the policy on main now, and Build starts again (no trip
@@ -273,7 +366,7 @@ async function processChanged(s, cp, where) {
   try {
     const got = s.ctx.policy === undefined ? admitMod.readPolicy(s.github, s.slug) : { policy: s.ctx.policy };
     if (got.bad) return waitSetup(s, got.bad, where);
-    models = admitMod.modelsFor(s.proc, got.policy);
+    models = admitMod.modelsFor(s.proc, got.policy, cp.route || 'small');
   } catch (err) {
     if (err && err.name === 'NoCredentialError') throw err;
     return waitSetup(s, `the policy file could not be used to resolve the tiers again (${collapse(err.message, 200)})`, where);
@@ -455,6 +548,23 @@ function judgeReview(s, cp, r, ends) {
   return { entry, patch };
 }
 
+// The planner's end (plan.js planEnd): `ends` are the visit's plan ends. A passed plan is written to plan.json, scrubbed,
+// here, before the closing move: a stop between the two leaves planState unset, and the visit is repeated and overwrites it.
+// A ceiling is final (no other try); its finished event keeps the launcher's outcome.
+function judgePlan(s, cp, r, ends) {
+  const end = planMod.planEnd(r);
+  if (end.early) return end.early;
+  if (end.ceiling) return { final: true, patch: { planState: 'ceiling' } };
+  if (end.passed) {
+    planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
+    return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
+  }
+  const { entry } = end;
+  const keep = without(cp.restarts, [keyOf(PLAN_WRITE), 'silences']);
+  const next = [...ends, entry];
+  return { entry, patch: { ends: next, last: { ...PLAN_WRITE, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep } };
+}
+
 // What a worker's end was (judge-try.js buildEnd) -> { fault } | { interrupted: reason } | { passed: true, patch } | { entry, patch }.
 // It may throw: whatever fails between a worker's end and its closing move fails here, under afterWorker's one guard. It
 // reads nothing from GitHub: a failed read must not cost a worker that finished.
@@ -476,12 +586,14 @@ function judge(s, cp, r) {
 // whatever the judging of it came to: `finished` for ended and ceiling, else `interrupted` with the launcher's reason. A
 // launcher that gave no outcome, or an end whose tokens cannot be read (a `finished` event needs them), is `interrupted`
 // `launch-error`, or the stop's word when the engine was stopped.
-// `where` is Build's implement or Review's read (`ends` then the visit's review ends); a valid reply's readings ride on
-// its finished event. `account`, the picked one (#6556), rides on the closing event.
+// `where` is Build's implement, Review's read or the plan station's write (`ends` then the visit's review or plan ends); a
+// valid reply's readings ride on its finished event, a written plan's `passed` and task count on its. `account`, the picked
+// one (#6556), rides on the closing event.
 async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT, ends = cp.ends, account = null }) {
   const review = where === READ;
+  const plan = where === PLAN_WRITE;
   const word = stepColumn(where);
-  const allTries = review ? readStep(s.proc).tries : s.step.tries;
+  const allTries = review ? readStep(s.proc).tries : plan ? planMod.planStep(s.proc).tries : s.step.tries;
   const base = { ...where, try: tryNo };
   const ms = Math.max(0, s.now() - startedAt);
   const ended = r.outcome === 'ended' || r.outcome === 'ceiling';
@@ -490,17 +602,18 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   try {
     block = r.block ? workerBlock(r.block) : tallyBlock(s, `workers/${name}.tally.jsonl`, { outcome: 'died', reason: 'launch-error' });
     if (!block && ended) throw new Error('its tokens could not be read');
-    // a Build card's Needs line (#7018), asked on every Build try that ended with a block, before the try is judged
-    const admitted = !review && ended && block ? checkpoint.readAdmit(s.itemDir) || {} : null;
+    // a Build card's Needs line (#7018), asked on every Build try that ended with a block, before the try is judged (never a
+    // planner's try: its reply is a plan, not a card)
+    const admitted = !review && !plan && ended && block ? checkpoint.readAdmit(s.itemDir) || {} : null;
     const gives = admitted ? judgeTry.givesBackAtBuild(r, { wider: admitted.wider === true }) : null;
     // the item's route rides on the ending: a small item's comment closes on the price of another build, not of a plan too
     if (gives) end = { givesBack: { ...gives, route: typeof admitted.route === 'string' ? admitted.route : null } };
-    else end = review ? judgeReview(s, cp, r, ends) : judge(s, cp, r);
-  } catch (err) { end = { fault: `the checks after ${review ? 'review' : 'build'} could not be made: ${messageOf(err)}` }; }
+    else end = review ? judgeReview(s, cp, r, ends) : plan ? judgePlan(s, cp, r, ends) : judge(s, cp, r);
+  } catch (err) { end = { fault: `the checks after ${review ? 'review' : plan ? 'plan' : 'build'} could not be made: ${messageOf(err)}` }; }
   const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...(account ? { account } : {}), ...extra });
   const over = { worker: null, engine: null };
   let closer;
-  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}) });
+  if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}), ...(end.closing || {}) });
   else if (r.outcome && !ended) closer = closing('interrupted', { reason: r.reason });
   else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
   if (end.givesBack) {
@@ -526,9 +639,9 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
     s.say(`${word}stopped (${end.interrupted}); the tokens so far are counted`);
     return { end: 'interrupted', reason: end.interrupted };
   }
-  if (end.passed) {
+  if (end.passed || end.final) {
     mv(s, { ...over, ...end.patch, last: { ...where, try: tryNo }, restarts: without(cp.restarts, [keyOf(where), 'silences']) }, closer);
-    s.say(`${word}${review ? 'replied' : 'passed'} · ${block ? block.turns : 0} turns · ${minutes(ms)}`);
+    s.say(`${word}${end.final ? r.outcome : review ? 'replied' : 'passed'} · ${block ? block.turns : 0} turns · ${minutes(ms)}`);
     return null;
   }
   const { entry } = end;
@@ -562,6 +675,12 @@ function silenceFault(s, cp, where) {
   // Review has no try 0 of its own: its visit starts where Test's pass leaves `last` (test·affected, no ends), so the
   // rewind is to that state, and the next run starts Review at try 1 on the commit Test passed, running neither again.
   else if (where === READ) reset = { ends: [], last: { ...AFFECTED, try: 1 } };
+  // The plan station rewinds only its silence ends, as Build does: plan · write at the count of the ends left, with no
+  // planState, leads to the visit again (checkpoint.phaseOf).
+  else if (where === PLAN_WRITE) {
+    const ends = (cp.ends || []).filter((e) => e.reason !== 'silence');
+    reset = { ends, last: { ...PLAN_WRITE, try: ends.length } };
+  }
   put(s, { restarts: without(cp.restarts, ['silences']), ...reset });
   return { ...faulted(s, 'silences', `${s.where}: two silences in a row in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
 }
@@ -771,6 +890,7 @@ async function testPhase(s, cp) {
     if (c.verdict === 'interrupted') return interruptedMove(c.reason);
     let failure = 'tests';
     let tests = baseState.namedTests(c.all);
+    let installTail = [];
     if (c.verdict === 'setup') {
       // the moves the item run's own setup fault makes: a stop is the stop, a moved tree is the tree-moved fault
       if (await stopped(s.signal)) return interruptedMove(stopReason(s.signal));
@@ -780,6 +900,8 @@ async function testPhase(s, cp) {
       if (c.faultStep !== 'install') return waitSetup(s, c.detail, AFFECTED);
       failure = 'install';
       tests = [];
+      // redacted before the cut, as base-state's runBaseAt does: a cut through a secret leaves a prefix no redaction recognises
+      installTail = (c.installTail || []).map((l) => collapse(redactOrWithhold(s.scrub(l)).text, 300));
     }
     const ctx = { dir: s.dir, github: s.github, exec: s.exec, proc: s.proc, signal: s.signal, now: s.now, scrub: s.scrub, account: s.account, runTestCommand: s.deps.runTestCommand, runInstallCommand: s.deps.runInstallCommand, openPackages: s.deps.openPackages, machineFacts: machine };
     const waitsOnBase = () => waitSetup(s, `waits for the failing base of ${s.slug}: see engine status`, AFFECTED, { replace: true });
@@ -806,14 +928,14 @@ async function testPhase(s, cp) {
       }
       if (fresh.outcome === 'interrupted') return interruptedMove(await stopped(s.signal) ? stopReason(s.signal) : fresh.reason);
       if (fresh.outcome === 'unrunnable') unrunnable = fresh.detail;
-      else { failure = fresh.failure; tests = fresh.tests; }
+      else { failure = fresh.failure; tests = fresh.tests; installTail = fresh.installTail || []; }
     }
     // the Test ends here as a pass does: its restarts and silences start again, so retries days apart are never counted together
     put(s, { engine: null, baseRed: { base: cp.base, command }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']) });
     // no failing state exists for a base that cannot be run: the item's wait keeps the detail and points at nothing
     if (unrunnable !== null) return waitSetup(s, unrunnable, AFFECTED, { replace: true });
     // the repository's state holds the failing lines and the way out; the item's wait only says what it waits for
-    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, say: baseSay });
+    const entered = await baseState.enterFailing(ctx, { repo: s.slug, card, base: cp.base, failure, tests, installTail, say: baseSay });
     // bases.json may not be written: no failing state exists, so the wait says why rather than pointing at engine status
     if (entered.blocked) return waitSetup(s, `the base ${String(cp.base).slice(0, 7)} fails on this machine, but ${baseState.BASES_FILE} may not be written: no failing state is kept for ${s.slug}`, AFFECTED, { replace: true });
     return waitsOnBase();
@@ -962,7 +1084,7 @@ async function routePhase(s, cp) {
 // event, one more on the count, and repeat that step. -> null to go on, else a result.
 async function recoverRestart(s, cp) {
   const isTest = !cp.worker;
-  const where = isTest ? AFFECTED : cp.worker.step === keyOf(READ) ? READ : IMPLEMENT;
+  const where = isTest ? AFFECTED : ({ [keyOf(READ)]: READ, [keyOf(PLAN_WRITE)]: PLAN_WRITE })[cp.worker.step] || IMPLEMENT;
   const key = keyOf(where);
   const held = await accountFor(s, cp, where, { all: true });
   if (held) return held;
@@ -1046,8 +1168,9 @@ async function drive(s) {
       if (['stopped', 'merged'].includes(carried.end)) endWaits(s, 'setup');
       return { ...carried, taken: true };
     }
-    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start): written now
-    if (cp.question && cp.last.station === IMPLEMENT.station && cp.last.step === IMPLEMENT.step && cp.last.try === 0) { answers.finishDecided(s, cp); continue; }
+    // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start, Build's or,
+    // for a hold at the plan station, the plan visit's): written now
+    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
     // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
     // acceptance, where Accept reads the answers itself (#6810)
     if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
@@ -1064,12 +1187,17 @@ async function drive(s) {
     let out = null;
     if (mergePhase) out = await merge.runMerge(s, cp, { phase: mergePhase, tripBack, materialOf });
     else if (phase === 'workspace') out = await workspacePhase(s, cp);
+    else if (phase === 'plan') out = await planPhase(s, cp);
     else if (phase === 'implement') out = await implementPhase(s, cp);
     else if (phase === 'checks') out = await checksPhase(s, cp);
     else if (phase === 'test') out = await testPhase(s, cp);
     else if (phase === 'review') out = await reviewPhase(s, cp);
     else if (phase === 'route') out = await routePhase(s, cp);
-    else out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
+    else {
+      // the plan check is a later part's: a written plan is read first, so a missing or invalid plan.json is a damaged checkpoint
+      if (phase === 'plan-check' && cp.planState === 'written') writtenPlan(s);
+      out = { end: 'faulted', reason: 'checkpoint', text: `${s.where}: its checkpoint's last step ${collapse(`${cp.last.station} · ${cp.last.step}`)} is not one this engine knows` };
+    }
     if (!out || ['held', 'merged', 'stopped', 'accepted'].includes(out.end)) endWaits(s, 'setup'); // the item moved past the fault, or ended (accepted: the stand-in's or the maintainer's accept); a wait or a fault leaves the setup wait open
     if (out) return { ...out, taken: true };
   }

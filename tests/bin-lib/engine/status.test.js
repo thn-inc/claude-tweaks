@@ -2104,6 +2104,18 @@ test('AC9.2: a failing state where main changed prints exactly the walk 4b lines
   ]);
 });
 
+test('a failing state with an issue prints the issue line', (t) => {
+  const w = world(t);
+  failingBase(w, failingEntry({ issue: 6990 }));
+  assert.deepStrictEqual(quietFloor(w).floor, [
+    `setup · ${SLUG}: main at a0f99e6 fails 11 tests on this machine`,
+    '  the last base that passed here, f3c2d10, still passes: main changed',
+    '  issue #6990 is filed · add `ready` and the grant, and the session lane builds the fix at its next pull',
+    '  the engine starts no visit in this repository · 0 items keep their place, with no question',
+    '  it tests main again after every merge, and every hour',
+  ]);
+});
+
 test('AC10.6: a failing state where the machine changed prints the machine block', (t) => {
   const w = world(t);
   const then = { git: '2.47.1', system: '27.2', node: '22.1.0', at: '2026-12-14T09:00:00.000Z' };
@@ -2148,6 +2160,14 @@ test('status prints the block and writes nothing', (t) => {
   const before = snapshot(w.dir);
   ask(w);
   assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('#7021: a medium item at the workspace shows plan · write as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', last: { ...cp.last, station: 'schedule', step: 'workspace', try: 0 } }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
 });
 
 test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {

@@ -1471,6 +1471,18 @@ test('claimStoreApi: a call with no name, or a name the table does not hold, is 
   assert.throws(() => claim.claimStoreApi(gh(w))(['repos/acme/widgets'], 'toString'), claim.CallNameError);
 });
 
+test('the client\'s api answers a deleted issue\'s HTTP 410 as status 410, and claimStoreApi hands claim-store the network failure it always saw', () => {
+  const w = world();
+  w.hook = () => bad('gh: This issue was deleted (HTTP 410)');
+  const g = gh(w);
+  const r = g.api(['repos/acme/widgets/issues/7'], 'read an issue');
+  assert.deepStrictEqual([r.failure, r.status], [null, 410]);
+  const viaStore = claim.claimStoreApi(g)(['repos/acme/widgets/contents/claims/7?ref=claims-registry'], 'read the claim');
+  assert.deepStrictEqual([viaStore.failure, viaStore.status], ['network-failure', null]);
+  w.hook = () => bad('gh: Not Found (HTTP 404)');
+  assert.deepStrictEqual([claim.claimStoreApi(g)(['repos/acme/widgets/contents/claims/7?ref=claims-registry'], 'read the claim').failure, g.api(['repos/acme/widgets/issues/7'], 'read an issue').status], [null, 404]);
+});
+
 test('claimStoreApi names claim-store\'s calls', () => {
   const seen = [];
   const w = world();

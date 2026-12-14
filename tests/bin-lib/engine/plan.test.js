@@ -1,0 +1,328 @@
+'use strict';
+// plan.js (#7021): the done-when lines, the plan visit's input and size, the planner's reply, and plan.json.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
+const shapes = require(path.join(LIB, 'shapes'));
+const { loadProcess } = shapes;
+const plan = require(path.join(LIB, 'plan'));
+const { readText } = require('../../helpers/read-skill');
+
+const proc = loadProcess();
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'plan-test-'));
+const aTask = (n) => ({ n, title: `task ${n}`, files: ['a.js'], doneWhen: [1], tests: [], after: [], needs: [] });
+const aPlan = (count = 1) => ({ v: 1, tasks: Array.from({ length: count }, (_, i) => aTask(i + 1)) });
+
+test('AC1: doneWhenLines numbers the list items of Acceptance Criteria from 1 and drops a checkbox prefix', () => {
+  assert.deepStrictEqual(
+    plan.doneWhenLines('## Acceptance Criteria\n\n- [ ] a\n- [x] b\n- c\n'),
+    [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }],
+  );
+  assert.deepStrictEqual(plan.doneWhenLines('## Summary\n\n- a\n'), []);
+});
+
+test('doneWhenLines skips list-looking lines inside a fenced code block', () => {
+  const body = '## Acceptance Criteria\n\n- a\n```\n- foo\n  - bar\n```\n- b\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }]);
+});
+
+test('doneWhenLines takes items indented 0 to 3 spaces, not 4 or more, and a bare checkbox gives empty text', () => {
+  assert.deepStrictEqual(
+    plan.doneWhenLines('## Acceptance Criteria\n\n   - [x] b\n - a\n    - nested\n- [ ]\n- [x]\n1. [ ] c\n'),
+    [{ n: 1, text: 'b' }, { n: 2, text: 'a' }, { n: 3, text: '' }, { n: 4, text: '' }, { n: 5, text: 'c' }],
+  );
+});
+
+test('doneWhenLines: a list item indented 4 or more before any item is code, not a done-when line', () => {
+  assert.deepStrictEqual(plan.doneWhenLines('## Acceptance Criteria\n\n    - code\n- a\n'), [{ n: 1, text: 'a' }]);
+});
+
+test('doneWhenLines: a paragraph outside the list ends the item, so a later shallow list item is a done-when line again', () => {
+  assert.deepStrictEqual(plan.doneWhenLines('## Acceptance Criteria\n\n- a\n\nOutside the list.\n  - b\n'), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }]);
+});
+
+test('doneWhenLines: an indented or empty heading right after an item ends it, never joined as wrapped text', () => {
+  for (const heading of ['   ### Sub', ' ## Other', '##']) {
+    assert.deepStrictEqual(plan.doneWhenLines(`## Acceptance Criteria\n\n- a\n${heading}\nmore\n`), [{ n: 1, text: 'a' }], heading);
+  }
+});
+
+test('doneWhenLines: a thematic break or setext underline right after an item ends it, never joined as wrapped text', () => {
+  for (const rule of ['---', '***', '___', '===', ' - - -', '* * *']) {
+    assert.deepStrictEqual(plan.doneWhenLines(`## Acceptance Criteria\n\n- a\n${rule}\n  more\n`), [{ n: 1, text: 'a' }], rule);
+  }
+});
+
+test("doneWhenLines: a sub-bullet at or past its item's content column is no done-when line of its own", () => {
+  const body = '## Acceptance Criteria\n\n- a\n  - a detail\n  * another\n- b\n   1. b detail\n1. c\n   - c detail\n  2. d\n- [ ] e\n      - e detail\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }, { n: 4, text: 'd' }, { n: 5, text: 'e' }]);
+});
+
+test('doneWhenLines: a criterion that wraps keeps its whole text, its continuation lines joined with one space', () => {
+  const body = '## Acceptance Criteria\n\n- [ ] the first line\n  wraps here\nand lazily here\n- b\n  - a detail\n    that wraps\n- c\n\n  a later paragraph of c\n\nNot in the list.\nmore text\n- d\n';
+  assert.deepStrictEqual(plan.doneWhenLines(body), [
+    { n: 1, text: 'the first line wraps here and lazily here' }, { n: 2, text: 'b' }, { n: 3, text: 'c' }, { n: 4, text: 'd' },
+  ]);
+  const fenced = '## Acceptance Criteria\n\n- a\n  ```\n  code\n  ```\n  after\n';
+  assert.deepStrictEqual(plan.doneWhenLines(fenced), [{ n: 1, text: 'a' }]);
+});
+
+test('AC2: planInput orders the brief, the item, the done-when lines, the key files and the conventions', () => {
+  const r = plan.planInput({
+    proc, brief: 'BRIEF {turns} {tasks}', issue: 'BODY',
+    doneWhen: [{ n: 1, text: 'one' }, { n: 2, text: 'two' }],
+    keyFiles: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }],
+    conventions: [{ read: 'docs/c.md', text: 'CONV' }],
+  });
+  const at = (s) => r.text.indexOf(s);
+  assert.ok(at('BRIEF 30 8') === 0);
+  const order = ['BRIEF 30 8', 'BODY', '1. one', '#### a.js', '## Conventions', '#### docs/c.md'].map(at);
+  assert.deepStrictEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(order.every((i) => i >= 0));
+  assert.strictEqual(r.text.split('\n').filter((l) => l === 'Not in the working copy: gone.js').length, 1);
+  assert.ok(!r.text.includes('#### gone.js'));
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'key-file', 'convention']);
+  // each heading line belongs to the part it introduces; the missing-file line is a key-file part with no name
+  assert.deepStrictEqual(r.parts[3], { kind: 'key-file', name: 'a.js', chars: '\n\n## Key files\n#### a.js\nAAA'.length });
+  assert.deepStrictEqual(r.parts[4], { kind: 'key-file', chars: '\n\nNot in the working copy: gone.js'.length });
+  assert.strictEqual(r.parts[5].chars, '\n\n## Conventions\n#### docs/c.md\nCONV'.length);
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  assert.match(r.sha256, /^[0-9a-f]{64}$/);
+  assert.strictEqual(r.sha256, require('node:crypto').createHash('sha256').update(r.text).digest('hex'));
+});
+
+test('AC2: planInput leaves out the convention part and section when there is none, and refuses a convention over the limit', () => {
+  const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [], conventions: [] });
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when']);
+  assert.ok(!r.text.includes('## Conventions'));
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  const onlyMissing = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [{ path: 'gone.js', text: null }], conventions: [] });
+  assert.ok(onlyMissing.text.endsWith('\n\n## Key files\nNot in the working copy: gone.js'), onlyMissing.text);
+  assert.deepStrictEqual(onlyMissing.parts[3], { kind: 'key-file', chars: '\n\n## Key files\nNot in the working copy: gone.js'.length });
+  assert.strictEqual(onlyMissing.parts.reduce((n, p) => n + p.chars, 0), onlyMissing.text.length);
+  assert.throws(
+    () => plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles: [], conventions: [{ read: 'c.md', text: 'x'.repeat(16001) }] }),
+    { message: 'convention is 16001 characters; the limit is 16000', code: plan.PLAN_MATERIAL_OVER },
+  );
+});
+
+test("planInput hands the maintainer's note last, as a note part sized like the others, and refuses one over its limit", () => {
+  const base = { proc, brief: 'B', issue: 'I', doneWhen: [{ n: 1, text: 'one' }], keyFiles: [{ path: 'a.js', text: 'A' }], conventions: [{ read: 'c.md', text: 'C' }] };
+  const r = plan.planInput({ ...base, note: 'plan the parser first' });
+  assert.ok(r.text.endsWith("\n\n## The maintainer's note\nplan the parser first"), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'note', chars: "\n\n## The maintainer's note\nplan the parser first".length });
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  const deputy = plan.planInput({ ...base, note: [{ read: 'The deputy', text: 'split it' }] });
+  assert.ok(deputy.text.endsWith("## The maintainer's note\n#### The deputy\nsplit it"), deputy.text);
+  for (const none of [undefined, '', []]) assert.deepStrictEqual(plan.planInput({ ...base, note: none }), plan.planInput(base));
+  assert.throws(() => plan.planInput({ ...base, note: 'n'.repeat(2001) }), { message: 'note is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
+});
+
+test('planInput fills the brief with the limits a reply is refused for', () => {
+  const r = plan.planInput({ proc, brief: '{turns} {tasks} {titleMax} {wordsMax} {planChars}', issue: 'I', doneWhen: [], keyFiles: [], conventions: [] });
+  const { PLAN_TITLE_MAX, PLAN_WORDS_MAX } = require(path.join(LIB, 'shapes'));
+  assert.ok(r.text.startsWith(`30 8 ${PLAN_TITLE_MAX} ${PLAN_WORDS_MAX} ${proc.limits.medium.plan}\n`), r.text);
+});
+
+test('planStep returns the plan.write worker step and names it when the process has none', () => {
+  assert.strictEqual(plan.planStep(proc).brief, 'plan');
+  const noPlan = { ...proc, stations: { ...proc.stations, plan: proc.stations.plan.filter((s) => s.step !== 'write') } };
+  assert.throws(() => plan.planStep(noPlan), { message: 'the process has no plan.write worker step' });
+});
+
+test('keyFileTexts returns a held file and null for every path it does not hold', (t) => {
+  const work = tmp();
+  const outside = tmp();
+  fs.writeFileSync(path.join(work, 'held.js'), 'HELD');
+  fs.mkdirSync(path.join(work, 'dir'));
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'SECRET');
+  let linked = true;
+  try { fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'link.txt')); } catch { linked = false; }
+  const paths = ['held.js', '../x', path.join(outside, 'secret.txt'), 'missing.js', 'dir', 'a/../held.js'];
+  if (linked) paths.push('link.txt');
+  else t.diagnostic('no symlink on this host: the link-out-of-the-copy case is not run');
+  const got = plan.keyFileTexts(work, paths);
+  assert.deepStrictEqual(got.map((k) => k.path), paths);
+  assert.strictEqual(got[0].text, 'HELD');
+  for (const k of got.slice(1)) assert.strictEqual(k.text, null, k.path);
+  t.after(() => { fs.rmSync(work, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
+});
+
+test('planVisit builds the visit both callers send: the brief, the done-when lines, the key files read from the copy, and its size', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const issue = '## Acceptance Criteria\n\n- one\n- two\n';
+  const v = plan.planVisit({ proc, issue, workDir: work, keyFiles: ['a.js', 'gone.js'], conventions: [] });
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  const doneWhen = plan.doneWhenLines(issue);
+  assert.deepStrictEqual(v.doneWhen, doneWhen);
+  assert.deepStrictEqual(v.input, plan.planInput({ proc, brief, issue, doneWhen, keyFiles: plan.keyFileTexts(work, ['a.js', 'gone.js']), conventions: [] }));
+  assert.deepStrictEqual({ fits: v.fits, size: v.size }, plan.sizePlanVisit({ proc, parts: v.input.parts }));
+  assert.ok(v.input.text.includes('#### a.js\nAAA') && v.input.text.includes('Not in the working copy: gone.js'));
+});
+
+test('sizePlanVisit names the large part and says whether the visit fits', () => {
+  const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
+  assert.strictEqual(big.fits, false);
+  assert.deepStrictEqual(big.size.parts, [{ kind: 'brief', tokens: 1 }, { kind: 'key-file', name: 'big.js', tokens: 100000 }]);
+  assert.strictEqual(big.size.tokens, 100001);
+  assert.strictEqual(big.size.may, 60000);
+  const small = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 300 }] });
+  assert.strictEqual(small.fits, true);
+});
+
+test('parsePlan takes the reply as bare JSON and checks it against the done-when lines', () => {
+  const limits = proc.limits;
+  const doneWhen = [{ n: 1, text: 'x' }];
+  assert.strictEqual(plan.parsePlan('not json', { doneWhen, limits }).ok, false);
+  assert.strictEqual(plan.parsePlan(null, { doneWhen, limits }).ok, false);
+  const fenced = '```json\n' + JSON.stringify(aPlan()) + '\n```';
+  assert.strictEqual(plan.parsePlan(fenced, { doneWhen, limits }).ok, false);
+  const nine = plan.parsePlan(` ${JSON.stringify(aPlan(9))}\n`, { doneWhen, limits });
+  assert.strictEqual(nine.ok, true);
+  assert.strictEqual(nine.plan.tasks.length, 9);
+  const missing = plan.parsePlan(JSON.stringify({ v: 1, tasks: [{ ...aTask(1), doneWhen: [5] }] }), { doneWhen: [1, 2, 3, 4].map((n) => ({ n, text: 'x' })), limits });
+  assert.strictEqual(missing.ok, false);
+  assert.match(missing.why, /doneWhen/);
+});
+
+test('AC12: scrubPlan scrubs, redacts and cuts each title and need, and leaves files and tests alone', () => {
+  const scrub = (t) => t.split('/HOME').join('~');
+  const p = aPlan(1);
+  p.tasks[0].title = 'edit /HOME/x';
+  p.tasks[0].files = ['/HOME/kept.js'];
+  p.tasks[0].tests = ['node --test /HOME/t.js'];
+  p.tasks[0].needs = [{ word: 'other', words: 'password="two words', doneWhen: [1] }, { word: 'other', words: 'use sk-abc123 here', doneWhen: [1] }];
+  const out = plan.scrubPlan(p, scrub);
+  assert.strictEqual(out.tasks[0].title, 'edit ~/x');
+  assert.strictEqual(out.tasks[0].needs[0].words, plan.CANNOT_SHOW);
+  assert.strictEqual(out.tasks[0].needs[1].words, 'use [redacted] here');
+  assert.deepStrictEqual(out.tasks[0].files, ['/HOME/kept.js']);
+  assert.deepStrictEqual(out.tasks[0].tests, ['node --test /HOME/t.js']);
+  assert.strictEqual(p.tasks[0].title, 'edit /HOME/x', 'the plan handed in is not changed');
+  const withheld = aPlan(1);
+  withheld.tasks[0].title = 'password="two words';
+  assert.strictEqual(plan.scrubPlan(withheld, (t) => t).tasks[0].title, 'a text that cannot be shown');
+  const long = aPlan(1);
+  long.tasks[0].title = 'y'.repeat(130);
+  assert.strictEqual(plan.scrubPlan(long, (t) => t).tasks[0].title.length, 120);
+});
+
+test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const opts = { doneWhenCount: 1 };
+  assert.strictEqual(plan.readPlan(dir, opts), null);
+  plan.writePlan(dir, { v: 2 });
+  assert.throws(() => plan.readPlan(dir, opts), (err) => err.name === 'CheckpointError' && err.code === 'CHECKPOINT_INVALID');
+  plan.writePlan(dir, aPlan(2));
+  assert.deepStrictEqual(plan.readPlan(dir, opts), aPlan(2));
+});
+
+test('a reply just under the plan limit stays readable after its scrub lengthens it', (t) => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const limit = proc.limits.medium.plan;
+  const p = aPlan(1);
+  p.tasks[0].title = 'password="two words';
+  p.tasks[0].tests = ['x'.repeat(limit - JSON.stringify(p).length - 3)];
+  assert.strictEqual(JSON.stringify(p).length, limit - 1);
+  assert.strictEqual(plan.parsePlan(JSON.stringify(p), { doneWhen: [{ n: 1, text: 'a' }], limits: proc.limits }).ok, true);
+  const kept = plan.scrubPlan(p, (s) => s);
+  assert.strictEqual(kept.tasks[0].title, plan.CANNOT_SHOW);
+  assert.ok(JSON.stringify(kept).length > limit);
+  plan.writePlan(dir, kept);
+  assert.deepStrictEqual(plan.readPlan(dir, { doneWhenCount: 1 }), kept);
+});
+
+// --- runPlan and planEnd: the planner's read-only launch -----------------------------------------------------------
+const checkpointLib = require(path.join(LIB, 'checkpoint'));
+const tries = require(path.join(LIB, 'tries'));
+const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'checkpoint.json'), 'utf8'));
+
+function world(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-plan-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const itemDir = path.join(root, 'items', 'widgets-7');
+  fs.mkdirSync(path.join(itemDir, 'work'), { recursive: true });
+  checkpointLib.writeCheckpoint(itemDir, { ...EXAMPLE, item: 'acme/widgets#7', startCard: null, starts: 0 });
+  const launches = [];
+  const launcher = (stream, outcome = 'ended') => async (opts) => {
+    launches.push({ opts, startsOnDisk: checkpointLib.readCheckpoint(itemDir).starts });
+    const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
+    fs.writeFileSync(outputFile, stream.map((o) => `${JSON.stringify(o)}\n`).join(''));
+    return { outcome, reason: null, detail: null, block: null, tallyFile: null, outputFile };
+  };
+  const ctx = (extra = {}) => ({
+    proc, itemDir, workDir: path.join(itemDir, 'work'), settingsDir: path.join(root, 's'), number: 7, title: 'Do a thing',
+    account: 'primary', model: 'sonnet', exec: null, github: null, now: () => 1, ...extra,
+  });
+  return { itemDir, launches, launcher, ctx };
+}
+const result = (text) => [{ type: 'assistant', message: {} }, { type: 'result', subtype: 'success', is_error: false, result: text }];
+const DONE_WHEN = [{ n: 1, text: 'one' }];
+
+test('AC4: the planner is launched read-only, with no test command, starts on disk before the launch, named plan-7-1', async (t) => {
+  const w = world(t);
+  await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result('x')) }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  const { opts, startsOnDisk } = w.launches[0];
+  assert.deepStrictEqual(opts.step.tools, ['Read', 'Grep', 'Glob']);
+  assert.strictEqual(opts.testCommand, null);
+  assert.strictEqual(opts.input, 'IN');
+  assert.strictEqual(opts.name, 'plan-7-1');
+  assert.strictEqual(startsOnDisk, 1);
+  assert.strictEqual(checkpointLib.readCheckpoint(w.itemDir).starts, 1);
+});
+
+test('runPlan: no checkpoint is a setup fault; a launcher that throws is one too', async (t) => {
+  const w = world(t);
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-plan-bare-'));
+  t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
+  const none = await plan.runPlan({ ctx: w.ctx({ itemDir: bare, launchWorker: async () => { throw new Error('launched without a checkpoint'); } }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(none.setupFault, true);
+  assert.match(none.detail, /no checkpoint on disk/);
+  const w2 = world(t);
+  const threw = await plan.runPlan({ ctx: w2.ctx({ launchWorker: async () => { throw new Error('boom\nmore'); } }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.deepStrictEqual(threw, { setupFault: true, detail: 'boom' });
+});
+
+test('planEnd: a valid reply passes with the plan, a bad one is an invalid card, a ceiling is final', async (t) => {
+  const w = world(t);
+  const ok = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result(JSON.stringify(aPlan(1)))) }), try: 1, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(ok.reply.ok, true);
+  assert.deepStrictEqual(plan.planEnd(ok), { passed: true, plan: aPlan(1) });
+  const bad = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher(result('not json')) }), try: 2, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(bad.reply.ok, false);
+  const end = plan.planEnd(bad);
+  assert.strictEqual(end.entry.card, 'invalid');
+  assert.strictEqual(tries.familyOf(end.entry), 'no-valid-card');
+  const ceiling = await plan.runPlan({ ctx: w.ctx({ launchWorker: w.launcher([], 'ceiling') }), try: 3, input: 'IN', doneWhen: DONE_WHEN });
+  assert.strictEqual(ceiling.reply, null);
+  assert.deepStrictEqual(plan.planEnd(ceiling), { ceiling: true });
+});
+
+test('planEnd: a dead process is card none, silence is silence, a fault or a stop is early', () => {
+  const dead = plan.planEnd({ outcome: 'died', reason: 'exit', reply: null });
+  assert.deepStrictEqual(dead, { entry: { outcome: 'died', reason: 'exit', card: 'none' } });
+  assert.strictEqual(tries.familyOf(dead.entry), 'no-valid-card');
+  const silent = plan.planEnd({ outcome: 'interrupted', reason: 'silence', reply: null });
+  assert.strictEqual(tries.familyOf(silent.entry), 'silence');
+  assert.deepStrictEqual(plan.planEnd({ setupFault: true, detail: 'x' }), { early: { fault: 'x' } });
+  assert.deepStrictEqual(plan.planEnd({ outcome: 'interrupted', reason: 'stop', reply: null }), { early: { interrupted: 'stop' } });
+});
+
+test('the shipped brief fills with turns and tasks, holds only those tokens, and fits its pin', () => {
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  const { fillBrief } = require(path.join(LIB, 'worker-material'));
+  const filled = fillBrief(brief, { turns: 30, tasks: 8, titleMax: 120, wordsMax: 300, planChars: 16000 });
+  assert.ok(filled.includes('30 turns') && filled.includes('at most 8 tasks'));
+  assert.ok(filled.includes('at most 120 characters') && filled.includes('at most 300') && filled.includes('at most 16000 characters'), filled);
+  assert.ok(/repository-relative|relative to the repository root/.test(filled) && /never absolute/.test(filled), filled);
+  assert.ok(!/[{][A-Za-z]+[}]/.test(filled));
+  for (const word of shapes.NEEDS_WORDS) assert.ok(new RegExp(`\\b${word}\\b`).test(brief), word);
+  assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken);
+});

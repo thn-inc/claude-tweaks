@@ -466,6 +466,27 @@ test('closingPull: commit with no pull request whose merge sha matches -> null',
   assert.throws(() => pulls.closingPull(fake(http(502)), SLUG, 7), (e) => e instanceof GithubError);
 });
 
+test('lastCloseMerge: the latest close decides; a latest close with no commit is a hand close', () => {
+  const sha = 'a'.repeat(40);
+  const answer = (events, pullsList) => fake((args) => {
+    if (args[0] === `repos/${SLUG}/issues/7/events`) return good(ndjson(events));
+    if (args[0] === `repos/${SLUG}/commits/${sha}/pulls`) return good(pullsList);
+    throw new Error(`unexpected ${args.join(' ')}`);
+  });
+  const merged = [{ number: 11, merge_commit_sha: 'c'.repeat(40) }, { number: 12, merge_commit_sha: sha }];
+  assert.deepStrictEqual(pulls.lastCloseMerge(answer([{ id: 1, event: 'closed', commit_id: sha }], merged), SLUG, 7), { number: 12, commitId: sha });
+  // merge close, reopen, close by hand: null, with no commit read; closingPull still names the merge
+  const hand = [{ id: 1, event: 'closed', commit_id: sha }, { id: 2, event: 'reopened' }, { id: 3, event: 'closed' }];
+  const gh = answer(hand, merged);
+  assert.strictEqual(pulls.lastCloseMerge(gh, SLUG, 7), null);
+  assert.strictEqual(gh.calls.length, 1);
+  assert.strictEqual(pulls.closingPull(answer(hand, merged), SLUG, 7), 12);
+  // a commit no pull request merged as, or no close at all
+  assert.strictEqual(pulls.lastCloseMerge(answer([{ id: 1, event: 'closed', commit_id: sha }], [{ number: 11, merge_commit_sha: 'c'.repeat(40) }]), SLUG, 7), null);
+  assert.strictEqual(pulls.lastCloseMerge(answer([{ id: 1, event: 'labeled', label: { name: 'x' } }], merged), SLUG, 7), null);
+  assert.throws(() => pulls.lastCloseMerge(fake(http(502)), SLUG, 7), (e) => e instanceof GithubError);
+});
+
 test('pullDiff: cuts at max and says so', () => {
   const gh = fake(good('0123456789012345678901234'));
   const r = pulls.pullDiff(gh, SLUG, 9, 10);
@@ -658,6 +679,7 @@ test('every pulls call passes its call name', () => {
   // a pull request that closed an issue: the events read, then the commit's pull requests
   const closing = { api(args, call) { seen.push(call); return args[0].includes('/events') ? good(ndjson([{ id: 1, event: 'closed', commit_id: 'c' }])) : good([]); } };
   eq(() => pulls.closingPull(closing, SLUG, 3), ['read the history of an issue', 'find the pull request of a commit']);
+  eq(() => pulls.lastCloseMerge(closing, SLUG, 3), ['read the history of an issue', 'find the pull request of a commit']);
   const w = changeWorld();
   const change = { api(args, call) { seen.push(call); return w.api(args, call); } };
   eq(() => pulls.proposeFileChange(change, SLUG, { ...CHANGE, edit: (t) => `${t}b: 2\n` }), [

@@ -840,3 +840,13 @@ test('#7015: a size:high item behind the line is refused large, and the refused 
   assert.deepStrictEqual(refusedOf(plain), [false, 'not-small']);
   assert.ok(!('text' in plain.event), JSON.stringify(plain.event));
 });
+
+test('#7021 AC13: modelsFor names the medium route\'s worker steps, and the planned event validates', () => {
+  const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {}, 'medium')).sort(), ['read', 'split', 'task', 'write']);
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {})).sort(), ['implement', 'read']);
+  const { plan } = run(world());
+  const medium = { ...plan, route: 'medium', stations: [...proc.routes.medium], models: modelsFor(proc, {}, 'medium') };
+  const ev = events.completeEvent({ event: plannedEvent({ plan: medium, slug: SLUG, number: 7 }), now: NOW, account: 'primary' });
+  assert.deepStrictEqual(shapes.validateEvent(ev), { ok: true, errors: [] });
+});

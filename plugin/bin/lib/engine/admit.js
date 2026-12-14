@@ -98,9 +98,9 @@ function readPolicy(github, slug, already) {
   return { policy: read.file === null ? {} : parsePolicyModelConfig(read.file.text) };
 }
 
-function modelsFor(proc, policy) {
+function modelsFor(proc, policy, route = 'small') {
   const out = {};
-  for (const step of routeWorkerSteps(proc, ROUTE).values()) {
+  for (const step of routeWorkerSteps(proc, route).values()) {
     const r = resolve(step.tier, { policy: policy || {} });
     out[step.step] = r.effort ? `${r.model}/${r.effort}` : r.model;
   }
@@ -158,7 +158,7 @@ function admit({ github, slug, number, host, machine, dir, process: proc, accoun
   try {
     const got = policy === undefined ? readPolicy(github, slug, door.policyRead) : { policy };
     if (got.bad) return setup(got.bad);
-    models = modelsFor(proc, got.policy);
+    models = modelsFor(proc, got.policy, ROUTE);
   } catch (err) {
     if (err && err.name === 'NoCredentialError') throw err;
     if (err instanceof GithubError) return setup(`the policy file could not be read (${oneLine(err.message)})`);

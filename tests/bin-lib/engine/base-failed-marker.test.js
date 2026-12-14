@@ -6,7 +6,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 
 const modPath = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine', 'base-failed-marker');
-const { CHANGED_VALUES, markerLine, hasBaseFailedMarker } = require(modPath);
+const { CHANGED_VALUES, markerLine, hasBaseFailedMarker, parseBaseFailedMarker } = require(modPath);
 
 const SHA40 = 'a0f99e6c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f';
 
@@ -81,4 +81,14 @@ test('AC7.1: the reader refuses an inline marker, an unknown value, a non-string
     '<!-- engine-question claude-tweaks#5 q1 test -->',
   ];
   for (const body of cases) assert.equal(hasBaseFailedMarker(body), false, String(body));
+});
+
+test('parseBaseFailedMarker reads what markerLine writes, for all three values', () => {
+  for (const v of CHANGED_VALUES) {
+    const line = markerLine('claude-tweaks', 'a0f99e6123', v);
+    assert.deepEqual(parseBaseFailedMarker(line), { repoName: 'claude-tweaks', sha: 'a0f99e6', changed: v }, v);
+    assert.equal(hasBaseFailedMarker(line), true, v);
+  }
+  assert.equal(parseBaseFailedMarker('<!-- engine-base-failed x a0f99e6 later -->'), null);
+  assert.equal(parseBaseFailedMarker('text'), null);
 });
