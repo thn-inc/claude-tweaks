@@ -923,8 +923,8 @@ function sharedOf(s, admitted, step) {
 }
 
 async function taskPhase(s, cp) {
-  // a split's plan check has passed: the tasks after the split task are renumbered to the plan it wrote, in one write that
-  // clears `split`. This relies on the passed plan check leaving `last` at plan · check (planCheckPhase's move); before
+  // a split's plan check has passed: the tasks after the split task, and the review notes' task numbers, are renumbered to the
+  // plan it wrote, in one write that clears `split`. This relies on the passed plan check leaving `last` at plan · check (planCheckPhase's move); before
   // the split has begun (a kill after splitPath's split write), `last` is still build · task and the split is asked again.
   // A waiting split anywhere else is a state no move writes: it fails loudly rather than never renumbering.
   const pending = checkpoint.tasksOf(cp).split;
@@ -937,7 +937,10 @@ async function taskPhase(s, cp) {
     // the next task starts from the last committed tree: a split task's try that ended at the ceiling left edits no card
     // describes, recorded as its start, and they are no task's
     ensureCopy(s, cp);
-    put(s, { tasks: checkpoint.renumberAfterSplit(checkpoint.tasksOf(cp), { n: pending.n, of: pending.of, newOf }), startTree: workspace.headTree(at(s)), startCard: null });
+    // the review notes (#7024) follow the tasks' numbers in the same write, so a note split into k tasks covers n..n+k-1
+    const split = { n: pending.n, of: pending.of, newOf };
+    const notes = cp.reviewFix ? { reviewFix: checkpoint.renumberNotesAfterSplit(cp.reviewFix, split) } : {};
+    put(s, { tasks: checkpoint.renumberAfterSplit(checkpoint.tasksOf(cp), split), startTree: workspace.headTree(at(s)), startCard: null, ...notes });
     cp = checkpoint.readCheckpoint(s.itemDir);
   }
   const again = await processChanged(s, cp, TASK);
@@ -1072,7 +1075,10 @@ function taskPassed(s, cp, { plan, ms, fields, tree }) {
   let fixed = {};
   if (note && (note.last || note.n) === n) {
     try {
-      fixed = { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files: taskChanged(s, cp, tree), card: checkpoint.readCard(s.itemDir) || '' }) };
+      // a note a split made tasks n..last of: its files are every file changed since the commit its first task began at
+      const own = taskChanged(s, cp, tree);
+      const files = note.last !== undefined && note.last > note.n ? [...new Set([...own, ...workspace.changedFiles({ ...at(s), base: note.start, tree })])].sort() : own;
+      fixed = { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '' }) };
     } catch (err) {
       // as a trip's preparation: `engine` is cleared (no restart is counted) and the step is a fault of the setup, repeated next run
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }

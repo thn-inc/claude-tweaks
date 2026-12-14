@@ -607,6 +607,18 @@ test('#7023: renumberAfterSplit shifts later tasks, drops the split task, keeps 
   assert.deepStrictEqual(neg, { current: null, built: [1, 2], trips: { 2: 1 }, itemTrips: 0, from: null });
 });
 
+test('#7024: renumberNotesAfterSplit numbers the review notes as renumberAfterSplit numbers the tasks', () => {
+  const fix = { base: 'b', sent: 3, notes: [{ id: 'a', n: 4 }, { id: 'b', n: 6, start: 's' }, { id: 'c', n: 7, last: 8 }] };
+  // the split note keeps its n and covers the tasks the split made; a later note shifts; an earlier one stays
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 10 }), { ...fix, notes: [{ id: 'a', n: 4 }, { id: 'b', n: 6, last: 8, start: 's' }, { id: 'c', n: 9, last: 10 }] });
+  // a task that is no note's shifts the notes after it
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 2, of: 8, newOf: 9 }).notes.map((x) => [x.n, x.last]), [[5, undefined], [7, undefined], [8, 9]]);
+  // a split note's last task split again: its last grows
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 8, of: 8, newOf: 10 }).notes.map((x) => [x.n, x.last]), [[4, undefined], [6, undefined], [7, 10]]);
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 8 }), fix);
+  assert.strictEqual(cp.renumberNotesAfterSplit(undefined, { n: 1, of: 1, newOf: 2 }), undefined);
+});
+
 test('#7023: a tasks value of the wrong shape is refused with the key named', () => {
   const { i } = item();
   const good = { current: null, built: [1], trips: { 1: 1 }, itemTrips: 1, from: null };

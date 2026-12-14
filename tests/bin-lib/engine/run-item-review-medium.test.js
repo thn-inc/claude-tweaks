@@ -788,3 +788,89 @@ test('Merge\'s conflict re-cuts the branch and removes the read records: taskTri
   assert.notStrictEqual(w.cp().branch, old.branch);
   assert.deepStrictEqual(readKeys(w.cp()), {});
 });
+
+// ---- a note's task split (#7024 Task 6's split duty, due once #7023's splitPath splits) ----
+
+const ceilingAtContext = () => ({ ...edit('c', cardText('partial')), outcome: 'ceiling', reason: 'context' });
+const planOf = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8'));
+// Task n of `plan` split into two: tasks n and n + 1, every later task one higher, `after` following.
+const splitInTwo = (plan, n) => ({ ...plan, tasks: plan.tasks.flatMap((x) => {
+  if (x.n < n) return [x];
+  if (x.n > n) return [{ ...x, n: x.n + 1, after: x.after.map((a) => (a >= n ? a + 1 : a)) }];
+  return [{ ...x, title: `${x.title} (first half)` }, { ...x, n: n + 1, title: `${x.title} (second half)`, after: [...x.after, n] }];
+}) });
+// A fake of plan-check's splitTask, as run-item-task.test.js's fakeSplit: the split's visit and plan check done at once, the
+// item left at plan · check with the split plan written.
+const splitTaskInTwo = (w, calls) => (s, cp, n) => {
+  calls.push(n);
+  planMod.writePlan(w.itemDir, splitInTwo(planOf(w), n));
+  const now = checkpointMod.readCheckpoint(w.itemDir);
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(now, { last: AT_CHECK, ends: [], splits: (now.splits || 0) + 1 }), new Date(w.now));
+  return null;
+};
+const notesOf = (w) => w.cp().reviewFix.notes.map((x) => [x.id, x.n, x.last]);
+// stops once task m has passed its Test and no task is current
+const builtUpTo = (m) => (s, cp) => (cp.tasks && cp.tasks.built.includes(m) && cp.tasks.current === null ? { end: `built-${m}` } : null);
+
+// Two notes made tasks 6 and 7 of the five-task plan, at the first note task's visit.
+async function twoNotesAtTask(t) {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, undefined], ['f2', 7, undefined]]);
+  return w;
+}
+
+test('a note task split into two: its note covers both tasks, the next note shifts by one, its fix range is recorded after the second task\'s Test', async (t) => {
+  const w = await twoNotesAtTask(t);
+  const start = w.cp().reviewFix.notes[0].start;
+  const calls = [];
+  w.queue.push(ceilingAtContext(), fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/e.js': 400 }), fixWrites({ 'src/d.js': 400 }));
+  assert.strictEqual((await go(w, { deps: { splitTask: splitTaskInTwo(w, calls), beforeStep: builtUpTo(6) } })).end, 'built-6');
+  assert.deepStrictEqual(calls, [6]);
+  assert.strictEqual(planOf(w).tasks.length, 8);
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, 7], ['f2', 8, undefined]]);
+  const [one] = w.cp().reviewFix.notes;
+  assert.strictEqual(one.start, start, 'the note keeps the commit its first task began at');
+  assert.strictEqual(one.to, undefined, 'no fix range before the last split task\'s Test');
+  assert.strictEqual((await go(w, { deps: { beforeStep: builtUpTo(7) } })).end, 'built-7');
+  const seven = w.cp();
+  const [f1] = seven.reviewFix.notes;
+  assert.deepStrictEqual([f1.from, f1.to, f1.files], [start, seven.commit, ['src/c.js', 'src/e.js']], 'the range spans both split tasks');
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  const cp = w.cp();
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, 7], ['f2', 8, undefined]]);
+  assert.deepStrictEqual(cp.reviewFix.notes[0].to, seven.commit, 'the first note\'s range is not moved by the next note\'s task');
+  assert.deepStrictEqual([cp.reviewFix.notes[1].from, cp.reviewFix.notes[1].to, cp.reviewFix.notes[1].files], [seven.commit, cp.commit, ['src/d.js']]);
+  // each split task is handed the first note, the shifted task the second
+  const byTask = (n) => w.launches.filter((l) => new RegExp(`^task-7-${n}-\\d+$`).test(l.name)).map((l) => l.input);
+  assert.ok([...byTask(6), ...byTask(7)].every((x) => x.includes(NOTE_1.text) && !x.includes(NOTE_2.text)));
+  assert.ok(byTask(8).length === 1 && byTask(8)[0].includes(NOTE_2.text) && !byTask(8)[0].includes(NOTE_1.text));
+  validAll(w);
+});
+
+test('a kill between the split\'s writes replays without shifting the notes twice', async (t) => {
+  const taskMod = require(path.join(LIB, 'engine', 'task'));
+  const w = await twoNotesAtTask(t);
+  const calls = [];
+  w.queue.push(ceilingAtContext(), fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/e.js': 400 }), fixWrites({ 'src/d.js': 400 }));
+  // killed after the split plan and its plan check are written, before the write that renumbers
+  const beforeRenumber = (s, cp) => (cp.tasks && cp.tasks.split && cp.last.station === 'plan' && cp.last.step === 'check' ? { end: 'killed' } : null);
+  assert.strictEqual((await go(w, { deps: { splitTask: splitTaskInTwo(w, calls), beforeStep: beforeRenumber } })).end, 'killed');
+  assert.deepStrictEqual([planOf(w).tasks.length, w.cp().tasks.split], [8, { n: 6, of: 7 }]);
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, undefined], ['f2', 7, undefined]], 'nothing renumbered yet');
+  // killed again just after the renumbering write: the next thing the task phase asks throws once
+  secondEngine(w);
+  const real = taskMod.taskStep;
+  let thrown = 0;
+  t.mock.method(taskMod, 'taskStep', (...a) => { if (thrown === 0) { thrown += 1; throw new Error('killed'); } return real(...a); });
+  assert.strictEqual((await go(w, { deps: { splitTask: splitTaskInTwo(w, calls) } })).end, 'faulted');
+  assert.strictEqual(w.cp().tasks.split, undefined);
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, 7], ['f2', 8, undefined]], 'renumbered once');
+  secondEngine(w);
+  assert.strictEqual((await go(w, { deps: { splitTask: splitTaskInTwo(w, calls), beforeStep: afterTest } })).end, 'tested');
+  assert.deepStrictEqual(calls, [6], 'the task is split once');
+  assert.deepStrictEqual(notesOf(w), [['f1', 6, 7], ['f2', 8, undefined]], 'never shifted twice');
+  assert.deepStrictEqual(w.cp().tasks.built, [1, 2, 3, 4, 5, 6, 7, 8]);
+  validAll(w);
+});

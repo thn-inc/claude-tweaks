@@ -132,6 +132,7 @@ const ADDITIVE = Object.freeze({
   //   that tripBack hands it included), so a fix is read from the commit its task began at;
   // - kept by a hold (item-state.js hold, whose move writes none of them) and by a run-again answer to it, which repeats the step with them;
   // - kept by Accept's question (accept.js) and by the question askAgain asks once more (take-out.js): the item stays as merged, read as recorded;
+  // - reviewFix's note numbers renumbered by a task split's renumbering write (run-item.js taskPhase, renumberNotesAfterSplit), the tasks' own;
   // - removed by taskTrip with resetTrips (a change answer at a hold, at Accept or in its window), by taskTrip to a fresh branch (Accept's change
   //   re-cuts the branch at made.base, so no recorded fix range names a commit of it), and by taskTrip's trips from Review or Merge (a medium item's
   //   finding, ci-red, and Merge's conflict, which re-cuts the branch: #7023 sends each to a task);
@@ -388,6 +389,23 @@ function renumberAfterSplit(tasks, { n, of, newOf }) {
   return out;
 }
 
+// The review notes (reviewFix, #7024) after the same split, numbered as renumberAfterSplit numbers the tasks: the note whose
+// tasks hold task n keeps its n (the first task the split made) and its last becomes the last task the split made; a later
+// note's n and last shift by newOf - of; an earlier note stays. Written in the write that renumbers the tasks, which clears
+// tasks.split, so a repeat never shifts twice. A reviewFix that is absent stays absent.
+function renumberNotesAfterSplit(reviewFix, { n, of, newOf }) {
+  if (!reviewFix) return reviewFix;
+  const shift = newOf - of;
+  const notes = reviewFix.notes.map((x) => {
+    const end = x.last === undefined ? x.n : x.last;
+    if (end < n) return x;
+    if (x.n > n) return { ...x, n: x.n + shift, ...(x.last === undefined ? {} : { last: x.last + shift }) };
+    const { last: _last, ...rest } = x;
+    return end + shift === x.n ? rest : { ...rest, last: end + shift };
+  });
+  return { ...reviewFix, notes };
+}
+
 // The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
 const READ_PHASES = Object.freeze(['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
 
@@ -435,7 +453,7 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, tasksOf, renumberAfterSplit, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, tasksOf, renumberAfterSplit, renumberNotesAfterSplit, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE, named, readObject, writeObject,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };
