@@ -1257,11 +1257,14 @@ async function reviewPhase(s, cp) {
   ensureCopy(s, cp); // the diff is read from the working copy
   const doc = readDoc(s);
   const open = findings.openFindings(doc);
+  const openIds = open.map((f) => f.id);
+  const earlier = ends[ends.length - 1];
+  const earlierTry = verdict.continued && earlier && earlier.account ? earlier.account : undefined;
   // the medium route's change read (#7024): sized in tokens and cut at whole files, never held for its size
   if (cp.route === 'medium' && ((cp.reviewReads && cp.reviewReads.change) || 0) < s.proc.limits.medium.reviewReads) {
     if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
     const card = cp.startCard === undefined || cp.startCard === null ? null : cp.startCard;
-    const read = mediumRead(s, cp, { base: cp.base, commit: cp.commit, card, finding: open.length ? findings.findingMaterial(doc) : undefined });
+    const read = mediumRead(s, cp, { base: cp.base, commit: cp.commit, card, finding: open.length ? findings.findingMaterial(doc) : undefined, earlierTry });
     if (read.none) {
       // no worker: every file is left, the change read is spent, and nothing is merged into findings.json; `last` at the read
       // with one try more than its ends, so the next step is Merge's open (checkpoint.phaseOf)
@@ -1269,21 +1272,10 @@ async function reviewPhase(s, cp) {
       s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
       return null;
     }
-    if (read.left.length > 0) s.say(collapse(`${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400));
-    const material = read.material;
-    const earlier = ends[ends.length - 1];
-    if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
-    const held = await accountFor(s, cp, READ);
-    if (held) return held;
-    if (await stopped(s.signal)) return interruptedEnd(s);
+    const cutLine = read.left.length > 0 ? collapse(`${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400) : null;
     // the read's records ride on the started move: a whole read clears an earlier cut's `reviewLeft`
-    const extra = { ends, reviewFiles: read.files, reviewLeft: read.left.length > 0 ? read.left : undefined };
-    const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra, pick });
-    let r;
-    try {
-      r = await runReview({ ctx: { ...ctx, card }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal, route: 'medium' });
-    } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
-    return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends, account: pick && pick.account, left: read.left });
+    const extra = { reviewFiles: read.files, reviewLeft: read.left.length > 0 ? read.left : undefined };
+    return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds, card, route: 'medium', extra, left: read.left, line: cutLine });
   }
   let diff;
   // Two ways a diff is too large, one hold: git's output overflows the buffer it is read into, or the text it gave is over
@@ -1298,18 +1290,24 @@ async function reviewPhase(s, cp) {
   if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
   const material = { diff };
   if (open.length) material.finding = findings.findingMaterial(doc);
-  const earlier = ends[ends.length - 1];
-  if (verdict.continued && earlier && earlier.account) material['earlier-try'] = earlier.account;
+  if (earlierTry !== undefined) material['earlier-try'] = earlierTry;
+  return launchRead(s, cp, { tryNo, step, ends, pick, material, openIds, card: cp.startCard === undefined ? null : cp.startCard });
+}
+
+// The reviewer's launch, one path for every read: the earlier workers accounted for, a stop asked, then the started move (with
+// `ends` and `extra` in the same checkpoint write), the launch and its closing move. `line` is said once the launch is certain
+// (a hold or a stop before it says nothing, so the next pass does not repeat it); `left` rides on the finished event.
+async function launchRead(s, cp, { tryNo, step, ends, pick, material, openIds, card, route = 'small', extra = {}, left = [], line = null }) {
   const held = await accountFor(s, cp, READ);
   if (held) return held;
   if (await stopped(s.signal)) return interruptedEnd(s);
-
-  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends }, pick });
+  if (line !== null) s.say(line);
+  const { name, startedAt, ctx } = startWorker(s, cp, READ, { prefix: 'review', tryNo, step, extra: { ends, ...extra }, pick });
   let r;
   try {
-    r = await runReview({ ctx: { ...ctx, card: cp.startCard === undefined ? null : cp.startCard }, try: tryNo, material, openIds: open.map((f) => f.id), signal: s.signal });
+    r = await runReview({ ctx: { ...ctx, card }, try: tryNo, material, openIds, signal: s.signal, route });
   } catch (err) { r = { setupFault: true, detail: messageOf(err) }; }
-  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends, account: pick && pick.account });
+  return afterWorker(s, { ...cp, ends }, r, { tryNo, startedAt, name, where: READ, ends, account: pick && pick.account, left });
 }
 
 // The open findings over what a worker can be handed: one question (holds.js), at review · read.
@@ -1344,24 +1342,27 @@ function changePieces(s, { base, commit }) {
 // The medium route's read of a change (#7024): the diff sized in tokens beside what the read is sent besides it (the brief
 // filled, the card's slot, plan.json's text, the finding material), as reviewInput sizes them with an empty diff, so the
 // sizing counts what is sent. Whole when it fits; else whole files in order while they fit, the rest `left`. `card` null is
-// the `#{n} {title}` slot. A material kind reviewInput refuses (a plan over limits.medium.plan) is not sized: the read goes
-// on whole and runReview refuses it, as for any read that sends it.
+// the `#{n} {title}` slot; `earlierTry` (a continued try's earlier account) is sent, so it is sized too. A material kind
+// reviewInput refuses as over its limit (a plan over limits.medium.plan) is not sized: the read goes on whole and runReview
+// refuses it, as for any read that sends it. Any other failure of the sizing throws.
 // -> { material, left, files } | { none: true, left, files } (no room for the first file)
-function mediumRead(s, cp, { base, commit, card, finding }) {
+function mediumRead(s, cp, { base, commit, card, finding, earlierTry }) {
   const step = readStep(s.proc);
   writtenPlan(s); // a missing or invalid plan.json is a damaged checkpoint
   const plan = readText(path.join(s.itemDir, 'plan.json'));
-  const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }) };
+  const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }), ...(earlierTry === undefined ? {} : { 'earlier-try': earlierTry }) };
   const { pieces, over, files } = changePieces(s, { base, commit });
+  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
+  const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card;
   let sizes = null;
   try {
-    const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
-    const slot = card === null ? `#${s.number} ${admittedForPlan(s).issue.title}` : card;
     ({ sizes } = reviewInput({ proc: s.proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
-  } catch { /* runReview reads the same input again, and refuses or faults the read */ }
+  } catch (err) {
+    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw err; // only the refusal is runReview's to say
+  }
   const all = pieces.map((p) => p.text).join('');
   if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };
-  const fixed = [{ kind: 'brief', chars: sizes.brief }, { kind: 'card', chars: sizes.card }, ...['plan', 'finding'].map((kind) => ({ kind, chars: sizes.material[kind] || 0 }))];
+  const fixed = [{ kind: 'brief', chars: sizes.brief }, { kind: 'card', chars: sizes.card }, ...['plan', 'finding', 'earlier-try'].map((kind) => ({ kind, chars: sizes.material[kind] || 0 }))];
   const sized = sizeReviewRead({ proc: s.proc, diff: all.length, fixed });
   const cut = over.length === 0 && sized.verdict === 'whole' ? { kept: all, left: [] } : cutPieces(pieces, sized.room);
   const left = [...cut.left, ...over];

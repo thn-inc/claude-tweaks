@@ -115,6 +115,37 @@ test('a diff git cannot hand back in one piece is read file by file', async (t) 
   validAll(w);
 });
 
+test('a file whose own diff git cannot hand back is left, with every file after it', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 3000, 'src/b.js': 2000, 'src/c.js': 1000 });
+  // the whole diff and src/b.js's own diff overflow the buffer; src/a.js's and src/c.js's do not
+  const overflows = (args) => args.includes('diff') && args.includes('--no-textconv') && ['--', ':(literal)src/b.js'].includes(args[args.length - 1]);
+  const exec = (file, args, o) => (file === 'git' && overflows(args) ? { code: null, signal: null, stdout: '', stderr: '', error: 'ENOBUFS' } : w.exec(file, args, o));
+  const r = await go(w, { deps: { exec } });
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 1);
+  const diff = diffOf(w.reviewLaunches[0].input);
+  assert.ok(diff.startsWith('diff --git a/src/a.js b/src/a.js'), diff.slice(0, 200));
+  assert.ok(!diff.includes('src/b.js') && !diff.includes('src/c.js'), 'no file from the first that overflows on is sent');
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.reviewLeft, ['src/b.js', 'src/c.js']);
+  assert.strictEqual(cp.reviewFiles, 3);
+  assert.deepStrictEqual(reviewRead(w).filter((e) => e.kind === 'finished').map((e) => e.left), [['src/b.js', 'src/c.js']]);
+  validAll(w);
+});
+
+test('a plan over limits.medium.plan is not sized: the read is refused, and no reviewer launches', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 1000 });
+  const files = Array.from({ length: 600 }, (_, i) => `src/many/file-${String(i).padStart(4, '0')}.js`);
+  planMod.writePlan(w.itemDir, { v: 1, tasks: [{ ...ONE_TASK.tasks[0], files }] });
+  assert.ok(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8').length > proc.limits.medium.plan);
+  const r = await go(w);
+  assert.strictEqual(r.end, 'waiting');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const waiting = w.events().filter((e) => e.kind === 'waiting');
+  assert.ok(waiting.some((e) => /over its limit \(plan\)/.test(e.text)), JSON.stringify(waiting));
+  validAll(w);
+});
+
 test('AC11.1: a small item of 60,001 diff characters is still held diff-too-large', async (t) => {
   const w = world(t);
   // one line whose length is set so that the diff against the base is 60,001 characters

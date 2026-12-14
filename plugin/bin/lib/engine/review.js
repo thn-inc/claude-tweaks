@@ -33,14 +33,15 @@ function limitsFor(proc, step, route) {
   return { diff: Infinity, plan, ...rest };
 }
 
-// -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
+// -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit (code
+// REVIEW_MATERIAL_OVER, so a caller can tell it from any other failure).
 function reviewInput({ proc, brief, card, material = {}, route = 'small' }) {
   const step = readStep(proc);
   const limits = limitsFor(proc, step, route);
   const verdict = checkLimits(material, limits);
   if (!verdict.ok) {
     const o = verdict.over[0];
-    throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
+    throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: 'REVIEW_MATERIAL_OVER' });
   }
   const head = fillBrief(brief, { turns: step.turns }).trimEnd();
   const slot = String(card === undefined || card === null ? '' : card);
