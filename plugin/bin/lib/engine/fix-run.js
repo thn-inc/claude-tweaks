@@ -168,7 +168,7 @@ function copyState(at) {
 }
 
 // One pull request's head run in the repository's base copy and recorded -> 'not-started' (bases.json refused the running row:
-// nothing ran) | 'interrupted' | 'no-verdict' (the head could not be fetched: its row dropped, nothing posted) | 'unrecorded'
+// nothing ran) | 'interrupted' | 'no-verdict' (the head could not be fetched or cloned: its row dropped, nothing posted) | 'unrecorded'
 // (it refused the outcome) | the finished row.
 async function runHead(ctx, { repo, failing, pr, card, say }) {
   const at = { exec: ctx.exec, github: ctx.github, workDir: path.join(baseState.baseDirOf(ctx.dir, repo), 'work') };
@@ -202,7 +202,7 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
   if (r.outcome === 'unrunnable' && NO_VERDICT.has(r.code)) {
     baseState.dropFixRun(ctx.dir, repo, { issue: failing.issue, pr: pr.number, head: pr.headSha }, { say });
     // the detail goes raw: ctx.sayOnce is the loop's printer, which scrubs it for the terminal
-    ctx.sayOnce(`${ctx.dir}:${repo}:fix-run-no-verdict:${pr.number}:${pr.headSha}:${r.code}`, `${repo}: pull request #${pr.number} at ${sha7(pr.headSha)} could not be fetched (${r.detail || NO_DETAIL}); its tests are tried again next cycle`);
+    ctx.sayOnce(`${ctx.dir}:${repo}:fix-run-no-verdict:${pr.number}:${pr.headSha}:${r.code}`, `${repo}: pull request #${pr.number} at ${sha7(pr.headSha)} could not be ${r.code === 'clone-failed' ? 'cloned' : 'fetched'} (${r.detail || NO_DETAIL}); its tests are tried again next cycle`);
     return 'no-verdict';
   }
   const tail = r.installTail || [];
@@ -218,12 +218,13 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
 }
 
 // What a repository has pending: its failing state, whether that state holds an open issue, and the finished fix runs not yet commented.
-// With no open issue a row a crash left running is dropped here: a run that never finished is not a run, and is never commented.
+// A row a crash left running is dropped here once no issue is open or its issue is not the open one: a run that never finished
+// is not a run, and is never commented.
 function pendingOf(dir, repo, say) {
   const failing = baseState.failingOf(dir, repo, { say });
   const open = failing !== null && Number.isInteger(failing.issue);
   const rows = baseState.fixRunsOf(dir, repo, null, { say });
-  if (!open) for (const row of rows) if (row.outcome === 'running') baseState.dropFixRun(dir, repo, row, { say });
+  for (const row of rows) if (row.outcome === 'running' && (!open || row.issue !== failing.issue)) baseState.dropFixRun(dir, repo, row, { say });
   const unposted = rows.filter((row) => row.outcome !== 'running' && row.commented !== true);
   return { failing, open, unposted };
 }
