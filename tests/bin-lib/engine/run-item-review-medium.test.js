@@ -139,6 +139,46 @@ test('a change read with no room lists the findings already open, in the one fin
   validAll(w);
 });
 
+test('R3: a kill between the no-room read\'s findings write and its checkpoint finishes from the marker on restart, never sized again', async (t) => {
+  const reviewReadMod = require(path.join(LIB, 'engine', 'review-read'));
+  const w = await mediumAtReview(t, { 'src/a.js': 125000 });
+  const open = { id: 'f1', inside: true, ship: false, where: 'src/a.js:2', text: 'Guard the empty case.', state: 'open' };
+  findingsMod.writeFindings(w.itemDir, { v: 1, readings: READINGS, findings: [open] });
+  const real = findingsMod.writeFindings;
+  t.mock.method(findingsMod, 'writeFindings', (dir, doc) => { real(dir, doc); throw new Error('killed'); });
+  assert.notStrictEqual((await go(w)).end, 'reviewed');
+  const killed = w.cp();
+  assert.deepStrictEqual([killed.reviewLeft, killed.reviewFiles, killed.reviewed === true], [['src/a.js'], 1, false], 'the marker is written first; reviewed is not');
+  assert.strictEqual(findingsMod.noOpenFinding(w.itemDir), true, 'the findings write ran');
+  t.mock.restoreAll();
+  secondEngine(w);
+  let sized = 0;
+  const size = reviewReadMod.sizeRead;
+  t.mock.method(reviewReadMod, 'sizeRead', (...a) => { sized += 1; return size(...a); });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(sized, 0, 'the restart finishes the no-room read from its marker');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.reviewLeft, cp.reviewFiles, cp.reviewReads, cp.reviewed], [['src/a.js'], 1, { change: 1, fix: 0 }, true]);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8')).findings.map((f) => f.state), ['listed']);
+});
+
+test('R3: a kill after the no-room marker and before the findings write writes the findings on restart, with the open one listed', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 125000 });
+  const open = { id: 'f1', inside: true, ship: false, where: 'src/a.js:2', text: 'Guard the empty case.', state: 'open' };
+  findingsMod.writeFindings(w.itemDir, { v: 1, readings: READINGS, findings: [open] });
+  t.mock.method(findingsMod, 'writeFindings', () => { throw new Error('killed'); });
+  assert.notStrictEqual((await go(w)).end, 'reviewed');
+  assert.deepStrictEqual(w.cp().reviewLeft, ['src/a.js']);
+  assert.strictEqual(findingsMod.noOpenFinding(w.itemDir), false, 'nothing written yet');
+  t.mock.restoreAll();
+  secondEngine(w);
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  assert.strictEqual(findingsMod.noOpenFinding(w.itemDir), true);
+  assert.deepStrictEqual(w.cp().reviewReads, { change: 1, fix: 0 });
+});
+
 test('a diff git cannot hand back in one piece is read file by file', async (t) => {
   const w = await mediumAtReview(t, { 'src/a.js': 3000, 'src/b.js': 2000 });
   // the whole diff (no pathspec after its `--`) overflows the buffer; each file's own diff does not
@@ -943,6 +983,47 @@ test('a merge from main between a split note\'s tasks leaves main\'s files out o
   assert.deepStrictEqual(seven.map((e) => e.branchState), ['brought-up-to-date'], 'main was merged in before the second split task');
   const [f1] = w.cp().reviewFix.notes;
   assert.deepStrictEqual([f1.files, f1.partFiles], [['src/c.js', 'src/e.js'], undefined], 'never main\'s m.txt');
+  validAll(w);
+});
+
+test('R1: a note task built again after the whole change\'s Test failed sends its fix read the card the rebuild left', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  w.queue.push(fixWrites({ 'src/b.js': 900 }), { ...writes({ 'src/b.js': 1200 }), card: cardText('done', { open: 'the rebuilt card.' }) });
+  // the note task's Test passes; the whole change's fails in src/b.js, which the note's task alone names
+  w.testQueue.push({}, { result: { outcome: 'failed', output: 'test at src/b.js:3:1\n✖ the empty case (1.2ms)\n  AssertionError: expected 1\n' } });
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  assert.deepStrictEqual(sentBack(w).map((e) => [e.reason, e.task.n]), [['finding', 6], ['tests-failed', 6]]);
+  assert.match(w.cp().reviewFix.notes[0].card, /Open: the rebuilt card\./);
+  w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  const fix = w.reviewLaunches[1].input;
+  assert.ok(fix.includes('Open: the rebuilt card.') && !fix.includes('the fix card.'), 'the card the rebuild left');
+  validAll(w);
+});
+
+test('R2: a split note\'s part built again keeps the files only its recorded fix names', async (t) => {
+  const w = await twoNotesAtTask(t);
+  const apart = (s, cp, n) => {
+    const plan = splitInTwo(planOf(w), n);
+    plan.tasks[n - 1] = { ...plan.tasks[n - 1], files: ['src/c.js'] };
+    plan.tasks[n] = { ...plan.tasks[n], files: ['src/e.js'] };
+    planMod.writePlan(w.itemDir, plan);
+    const now = checkpointMod.readCheckpoint(w.itemDir);
+    checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(now, { last: AT_CHECK, ends: [], splits: (now.splits || 0) + 1 }), new Date(w.now));
+    return null;
+  };
+  // the first note split into parts on src/c.js and src/e.js, the second note's task on src/d.js; the whole change's Test fails in
+  // src/c.js, so the first part is built again after the second note's task, changing src/c.js alone
+  w.queue.push(ceilingAtContext(), fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/e.js': 400 }), fixWrites({ 'src/d.js': 400 }), fixWrites({ 'src/c.js': 600 }));
+  w.testQueue.push({}, {}, {}, { result: { outcome: 'failed', output: 'test at src/c.js:3:1\n✖ the empty case (1.2ms)\n  AssertionError: expected 1\n' } });
+  assert.strictEqual((await go(w, { deps: { splitTask: apart, beforeStep: afterTest } })).end, 'tested');
+  assert.deepStrictEqual(sentBack(w).map((e) => e.reason).slice(-1), ['tests-failed']);
+  const tested = w.cp();
+  const [f1] = tested.reviewFix.notes;
+  assert.strictEqual(f1.to, tested.commit);
+  assert.ok(f1.files.includes('src/c.js') && f1.files.includes('src/e.js'), JSON.stringify(f1.files));
   validAll(w);
 });
 

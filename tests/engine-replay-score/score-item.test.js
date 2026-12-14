@@ -1508,10 +1508,10 @@ function taskLauncher({ plan = THREE, taskEnd = () => ({}), ...rest } = {}) {
     const n = Number(m[1]);
     per[n] = (per[n] || 0) + 1;
     fn.calls.push(opts);
-    const { edit = true, card = 'done', ...end } = taskEnd(n, per[n]);
+    const { edit = true, card = 'done', open = 'none', ...end } = taskEnd(n, per[n]);
     const file = JSON.parse(fs.readFileSync(path.join(opts.outDir, 'plan.json'), 'utf8')).tasks[n - 1].files[0];
     if (edit) fs.appendFileSync(path.join(opts.workingCopy, file), `task ${n} try ${per[n]}\n`);
-    if (card) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(card));
+    if (card) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(card, open));
     const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
     fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: 'done' })}\n`);
     return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...end };
@@ -1782,6 +1782,23 @@ test("a split note's first part built again after the whole change's Test failed
   const fix = diffOf(l.reviews[1].input);
   assert.ok(/^\+task 4 try 3$/m.test(fix), "the rebuilt part's line is in the fix read");
   assert.ok(/^\+task 4 try 2$/m.test(fix) && /^\+task 5 try 1$/m.test(fix), "both parts' lines are still in it");
+});
+
+test("a split note's last part built again after the whole change's Test failed sends its fix read the card the rebuild left", async () => {
+  const two = { v: 1, tasks: [task(4, ['src/a.js']), task(5, ['src/b.js'])] };
+  const tasks = taskLauncher({ splitReply: () => JSON.stringify(two), taskEnd: (n, k) => {
+    if (n === 4 && k === 1) return { outcome: 'ceiling', reason: 'context', card: 'partial' };
+    return n === 5 && k === 2 ? { open: 'the rebuilt part.' } : {};
+  } });
+  const l = reviewing(tasks, (k) => (k === 1 ? openReply() : FIXED_REPLY));
+  // the whole change's Test after both parts fails in src/b.js: taskOfFailure names the last part (task 5)
+  const failing = { outcome: 'failed', output: 'test at src/b.js:3:1\n✖ the empty case (1.2ms)\n  AssertionError: expected 1\n' };
+  const runner = fakeRunner((k) => (k === 7 ? failing : { outcome: 'passed', output: '' }));
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(tasks).map((c) => c.name.replace(/-\d+$/, '')).slice(-2), ['task-42-5', 'task-42-5']);
+  assert.strictEqual(l.reviews.length, 2);
+  assert.ok(l.reviews[1].input.includes('Open: the rebuilt part.'), "the fix read is sent the rebuild's card");
 });
 
 test('limits.medium.reviewReads above 1 is not scored half: the run stops before any worker', async () => {

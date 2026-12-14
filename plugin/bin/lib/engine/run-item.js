@@ -1079,7 +1079,8 @@ function taskPassed(s, cp, { plan, ms, fields, tree }) {
       let patch;
       // a note whose range is recorded and one of whose tasks passes again (a whole change's Test failure sent back to an earlier
       // part, taskOfFailure): the range ends at this commit and holds this task's files too
-      if (note.to !== undefined) patch = { to: cp.commit, files };
+      // the note's last task built again also leaves the card its fix read is sent
+      if (note.to !== undefined) patch = { to: cp.commit, files, ...((note.last || note.n) === n ? { card: checkpoint.readCard(s.itemDir) || '' } : {}) };
       else if ((note.last || note.n) === n) patch = { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '', partFiles: undefined };
       else patch = { partFiles: files };
       fixed = { reviewFix: withNote(cp.reviewFix, note.id, patch) };
@@ -1544,20 +1545,18 @@ async function reviewPhase(s, cp) {
   const earlierTry = verdict.continued && earlier && earlier.account ? earlier.account : undefined;
   // the medium route's change read (#7024): sized in tokens and cut at whole files, never held for its size
   if (cp.route === 'medium' && ((cp.reviewReads && cp.reviewReads.change) || 0) < s.proc.limits.medium.reviewReads) {
+    // a no-room read's marker (every file left, written before its findings write): a restart finishes that read, never sizes
+    // it again (its open findings, listed since, would leave room a read that was not killed never had)
+    if (Array.isArray(cp.reviewLeft) && cp.reviewLeft.length > 0 && cp.reviewLeft.length === cp.reviewFiles) {
+      return noRoomRead(s, { doc, left: cp.reviewLeft, files: cp.reviewFiles, tryNo, ends });
+    }
     if (findings.openSize(doc) > step.material.finding) return findingsOver(s, findings.openSize(doc), step.material.finding);
     const card = cp.startCard === undefined || cp.startCard === null ? null : cp.startCard;
     const read = mediumRead(s, cp, { base: cp.base, commit: cp.commit, card, finding: open.length ? findings.findingMaterial(doc) : undefined, earlierTry });
     if (read.none) {
-      // no worker: every file is left and the change read is spent. No reply is merged, but findings.json is written with nothing
-      // open, so Merge's "no serious finding open" reads it: the doc as it is (a finding still open from an earlier read, as after
-      // a change answer, listed in the same write), else an empty one. Written before the checkpoint, so a kill between the two
-      // writes it again. `last` at the read with one try more than its ends, so the next step is Merge's open (checkpoint.phaseOf)
-      const unread = doc === null ? { v: 1, readings: NO_READINGS, findings: [] } : doc;
-      for (const f of findings.openFindings(unread)) f.state = 'listed';
-      try { findings.writeFindings(s.itemDir, unread); } catch (err) { throw new SetupFault(messageOf(err), READ); }
-      put(s, { reviewLeft: read.left, reviewFiles: read.files, reviewReads: { change: 1, fix: 0 }, reviewed: true, last: { ...READ, try: tryNo }, ends });
-      s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
-      return null;
+      // the intent first: the marker (every file left) before the findings write, so a kill after it finishes this read
+      put(s, { reviewLeft: read.left, reviewFiles: read.files });
+      return noRoomRead(s, { doc, left: read.left, files: read.files, tryNo, ends });
     }
     const cutLine = read.left.length > 0 ? collapse(`${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400) : null;
     // the read's records ride on the started move: a whole read clears an earlier cut's `reviewLeft`
@@ -1648,6 +1647,20 @@ function fixRouted(s, cp, doc, note, { unread = {}, unreadFiles = {} } = {}) {
   const done = fixDue(s, { reviewFix }) === null;
   put(s, { reviewFix, reviewReads: { ...reads, fix: reads.fix + 1 }, ...(done ? { reviewed: true, ...unread } : { last: { ...READ, try: 0 }, ends: [] }) });
   s.say(`${stepColumn(READ)}the fix of task ${note.n} read${left.length > 0 ? ` · ${left.length} note${left.length === 1 ? '' : 's'} left as is` : ''}${done ? ' · passed' : ''}`);
+  return null;
+}
+
+// A change read with no room for its first file (#7024), finished from its marker (reviewLeft = every file): no worker, and the
+// change read is spent. No reply is merged, but findings.json is written with nothing open, so Merge's "no serious finding open"
+// reads it: the doc as it is (a finding still open from an earlier read, as after a change answer, listed in the same write), else
+// an empty one. Then one put: `last` at the read with one try more than its ends, so the next step is Merge's open
+// (checkpoint.phaseOf). A kill between the writes finishes again from the marker, writing the same doc.
+function noRoomRead(s, { doc, left, files, tryNo, ends }) {
+  const unread = doc === null ? { v: 1, readings: NO_READINGS, findings: [] } : doc;
+  for (const f of findings.openFindings(unread)) f.state = 'listed';
+  try { findings.writeFindings(s.itemDir, unread); } catch (err) { throw new SetupFault(messageOf(err), READ); }
+  put(s, { reviewReads: { change: 1, fix: 0 }, reviewed: true, last: { ...READ, try: tryNo }, ends });
+  s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${files} files read; not read: ${left.join(', ')}`, 400));
   return null;
 }
 

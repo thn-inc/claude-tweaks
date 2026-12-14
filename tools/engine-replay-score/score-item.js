@@ -531,7 +531,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         // change's Test sent it back) moves the fix's `to` to its commit and adds its files
         if (note) {
           const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
-          if (note.to !== undefined) withNote(note.id, { to: commit, files });
+          if (note.to !== undefined) withNote(note.id, { to: commit, files, ...((note.last || note.n) === n ? { card: checkpoint.readCard(itemDir) || '' } : {}) });
           else if ((note.last || note.n) === n) withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '', partFiles: undefined });
           else withNote(note.id, { partFiles: files });
         }
