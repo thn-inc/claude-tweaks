@@ -329,8 +329,9 @@ function readMain(github, slug, p) {
   }
 }
 
-// The size of a file at the head of main, in bytes (the contents API's size; a non-ASCII file over-counts, which errs toward large): 0 for a file that is not there and for a path GitHub refuses as a path or as a
-// file (readSizeAtMain's two refusals, marked `refusal`), null when GitHub gives no size. Any other failed read throws, a garbled answer included.
+// The size of a file at the head of main, in bytes (the contents API's size; a non-ASCII file over-counts, which errs toward large):
+// 0 for a file that is not there and for a path GitHub refuses as a path or as a file (readSizeAtMain's two refusals, marked
+// `refusal`), null when GitHub gives no size. Any other failed read throws, a garbled answer included.
 function sizeAtMain(github, slug, p) {
   const { GithubError } = lib();
   try {
