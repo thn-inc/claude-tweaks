@@ -115,7 +115,12 @@ function planLines(titles) {
   if (!Array.isArray(titles) || titles.length === 0) return [];
   const words = ['The', 'plan:'];
   titles.forEach((title, i) => {
-    const w = String(title).split(/\s+/).filter((x) => x !== '');
+    const w = [];
+    // a standalone `·` in a title is glued to the word after it, so it can never end a line (a trailing one stays as is)
+    for (const x of String(title).split(/\s+/).filter((x) => x !== '')) {
+      if (w.length > 0 && w[w.length - 1] === '·') w[w.length - 1] = `· ${x}`;
+      else w.push(x);
+    }
     w[0] = `${i > 0 ? '· ' : ''}${i + 1} ${w[0] ?? ''}`;
     words.push(...w);
   });
@@ -283,7 +288,8 @@ function gather(s, cp, ask) {
   const events = readOr(() => itemEvents(s.dir, s.slug, s.number), [], 'events');
   // the medium route's points and plan lines (#7025): display only, so a failed read never touches the mark
   const lastPlanned = events.filter((e) => e.kind === 'planned').pop();
-  const medium = Boolean(lastPlanned) && lastPlanned.route === 'medium';
+  const route = lastPlanned ? lastPlanned.route : undefined; // derived once; routeLine takes it as its own default would
+  const medium = route === 'medium';
   let points = null;
   let plan = [];
   if (medium) {
@@ -353,7 +359,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events, undefined, { points }), plan, findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events, route, { points }), plan, findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 

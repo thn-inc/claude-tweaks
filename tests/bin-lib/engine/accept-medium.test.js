@@ -70,6 +70,16 @@ test('plan lines: 12 titles print every title, no line over 110, no line ending 
   assert.ok(lines.slice(1).every((l) => l.startsWith('  ')));
 });
 
+test('plan lines: a title\'s own "·" word never ends a line', () => {
+  // "The plan: 1 " is 12 characters; 96 more plus " ·" fills the line to exactly 110, so the greedy fill would end it on "·"
+  const lines = planLines(['x'.repeat(96) + ' · then render', 'next one']);
+  assert.ok(lines.length > 1);
+  assert.ok(lines.every((l) => l.length <= 110));
+  assert.ok(lines.every((l) => !l.endsWith('·')));
+  assert.strictEqual(lines[1], '  · then render · 2 next one');
+  assert.deepStrictEqual(planLines(['parse ·']), ['The plan: 1 parse ·']);
+});
+
 test('plan lines: none for null or no tasks', () => {
   assert.deepStrictEqual(planLines(null), []);
   assert.deepStrictEqual(planLines([]), []);
