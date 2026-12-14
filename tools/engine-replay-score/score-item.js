@@ -26,7 +26,7 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
 const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
-const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS, BRIEFS_DIR, REVIEW_READS_MAX } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const planMod = require('../../plugin/bin/lib/engine/plan');
@@ -874,7 +874,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     if (!models.write) stop('the models hold no write tier for the medium route');
     // reviewPhase reads the change again while reviewReads.change < limits.medium.reviewReads, and routePhase sends the open findings
     // after a note wave through tripBack('finding'); neither is mirrored, so a figure above 1 is not scored half
-    if (proc.limits.medium.reviewReads > 1) stop('limits.medium.reviewReads above 1 is not mirrored');
+    if (proc.limits.medium.reviewReads > REVIEW_READS_MAX) stop('limits.medium.reviewReads above 1 is not mirrored');
     if (!models.task) stop('the models hold no task tier for the medium route');
     planned = await planTries({
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,

@@ -46,6 +46,8 @@ const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', '
 // The keys of a route's limits block (#7014): each is pinned by validateProcess; sendShare is a share, the rest are counts.
 const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
 const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
+// The most reads of the whole change a route's limits may name (#7024); validateProcess refuses more.
+const REVIEW_READS_MAX = 1;
 
 function loadProcess(file = PROCESS_PATH) {
   const text = fs.readFileSync(file, 'utf8');
@@ -177,6 +179,10 @@ function limitErrors(limits, routes) {
     }
     for (const key of LIMIT_KEYS) {
       if (key !== 'sendShare' && key in block && !isPosInt(block[key])) errors.push(`limits.${route}.${key} must be a positive integer`);
+    }
+    // the change is read once (#7024): a later read is routed as a fix read, so a second read of the change would be read as one
+    if (isPosInt(block.reviewReads) && block.reviewReads > REVIEW_READS_MAX) {
+      errors.push(`limits.${route}.reviewReads must be ${REVIEW_READS_MAX}: the engine reads the change once and routes each later read as a fix read`);
     }
   }
   return errors;
@@ -1522,7 +1528,7 @@ function validateProjectCard(card) {
 module.exports = {
   result, checkVersion, isIsoTime, isSlug, timeErrors,
   PROCESS_PATH, BRIEFS_DIR, BRIEF_FRAGMENTS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
-  loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, STEPS,
+  loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, REVIEW_READS_MAX, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, isTripBack, isRepoRelative, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,

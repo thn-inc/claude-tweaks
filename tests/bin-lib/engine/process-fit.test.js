@@ -238,6 +238,7 @@ for (const bad of ['small', [], [3], [''], {}]) {
 }
 rejects('limits not an object', (p) => { p.limits = []; }, 'limits must be an object');
 rejects('a limits block not an object', (p) => { p.limits.medium = 3; }, 'limits.medium must be an object');
+rejects('#7024 reviewReads above 1: the change is read once', (p) => { p.limits.medium.reviewReads = 2; }, 'limits.medium.reviewReads must be 1: the engine reads the change once and routes each later read as a fix read');
 test('route tags and limits: sendShare 1 and a small share pass', () => {
   for (const ok of [1, 0.01]) {
     const p = copy(loadProcess());
