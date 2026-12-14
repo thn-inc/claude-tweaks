@@ -476,7 +476,19 @@ const tally = (texts) => {
   for (const t of texts) by.set(t, (by.get(t) || 0) + 1);
   return [...by].sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : 1));
 };
-const latestRefusal = (f) => f.events.filter((e) => e.kind === 'refused').reduce((a, e) => (a === null || Date.parse(e.at) >= Date.parse(a.at) ? e : a), null);
+const latestRefusal = (f, keep = () => true) => f.events.filter((e) => e.kind === 'refused' && keep(e)).reduce((a, e) => (a === null || Date.parse(e.at) >= Date.parse(a.at) ? e : a), null);
+
+// [[words, n]] of refusals by the door's words, largest first, ties by whose first refusal came first
+const byReason = (refusals) => {
+  const by = new Map();
+  for (const r of [...refusals].sort((x, y) => Date.parse(x.at) - Date.parse(y.at))) {
+    const words = REASON_WORDS[r.reason] || r.reason;
+    const row = by.get(words) || [words, 0, by.size];
+    row[1] += 1;
+    by.set(words, row);
+  }
+  return [...by.values()].sort((x, y) => (y[1] - x[1]) || (x[2] - y[2])).map(([w, n]) => [w, n]);
+};
 
 // The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeft's list (or a count / { notRead }), `small`/`medium`
 // the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
@@ -494,10 +506,8 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
   const cost = (n, b) => (b === null ? null : round1(n * b));
   const mediumCount = routed('medium');
   const smallCount = routed('small');
-  const laneRead = Boolean(lane) && lane.notRead === undefined;
-  const byKey = new Map(items.map((f) => [f.key, f]));
-  const laneEntries = laneRead ? [...(lane.bySize.small || []), ...(lane.bySize.medium || [])] : [];
-  const refused = laneEntries.map((x) => [x, byKey.has(x.key) ? latestRefusal(byKey.get(x.key)) : null]).filter(([, r]) => r !== null);
+  // the items the door left for the session lane: each item's latest refusal in the window, when its reason is one that leaves it there
+  const left = items.map((f) => latestRefusal(f, inWindow)).filter((r) => r !== null && SESSION_REASONS.has(r.reason));
   const claimsRead = Array.isArray(claims);
   const waited = () => {
     const mine = (key) => claims.filter((c) => c.key === key).map((c) => Date.parse(c.claimedAt)).sort((a, b) => a - b);
@@ -518,7 +528,7 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
     .map((e) => e.text.split('\n').map((l) => l.trim()).find((l) => l.startsWith(NEED_LINE)))
     .filter((l) => l !== undefined).map((l) => files.collapse(l.slice(NEED_LINE.length), 200));
   return {
-    laneByReason: laneRead ? tally(refused.map(([, r]) => REASON_WORDS[r.reason] || r.reason)) : { notRead: lane && lane.notRead },
+    laneByReason: byReason(left),
     givenBack: { ...counts, mediumCount, smallCount, mediumCost: cost(mediumCount, base(medium)), smallCost: cost(smallCount, base(small)) },
     setAside: setAsideCount({ items, githubFor, inWindow }),
     unnamedNeeds: { count: needWords.length, words: tally(needWords) },
@@ -635,7 +645,7 @@ function failingBaseIssues({ github, slug }) {
 // fixRuns rows (points: the sum of the numeric ones, null when no row has one). Items kept: items of the repository taken before the episode ended, not landed
 // or stopped before it began and with no question open at its start; kept time is the episode's span; questions are the `held` events in it.
 // -> { mainChanged, machineChanged, issues: [{ repo, number, readyAfterMs, rounds, points, itemsKept, keptMs, questions }] } | { notRead }
-function failingDays({ facts, window, bases, readyAt, now, githubFor }) {
+function failingDays({ facts, window, bases, readyAt, now, githubFor, markerIssues = null }) {
   const read = readBasesFor(bases);
   if (read.notRead !== undefined) return { notRead: read.notRead };
   if (!window || window.state !== 'on') return { mainChanged: 0, machineChanged: 0, issues: [] };
@@ -659,7 +669,9 @@ function failingDays({ facts, window, bases, readyAt, now, githubFor }) {
     if (inWindow.length === 0) continue;
     let bySha;
     try {
-      bySha = failingBaseIssues({ github: githubFor(repo), slug: repo });
+      // `markerIssues` (repository -> failingBaseIssues' map, or { notRead }) is what the caller searched already, to read the issues' ready times
+      bySha = markerIssues && markerIssues.has(repo) ? markerIssues.get(repo) : failingBaseIssues({ github: githubFor(repo), slug: repo });
+      if (bySha.notRead !== undefined) return { notRead: bySha.notRead };
     } catch (err) {
       if (isReadFault(err)) return notReadOf(err);
       throw err;
@@ -745,7 +757,7 @@ function routeAll({ facts, window, totalOf, workerEvents, blockTokens, small, me
     door: doorFigures({ facts, window, lane: reads.lane, small, medium, editLeftOpen: reads.editLeftOpen, claims: reads.claims, engineRelease: reads.engineRelease, githubFor: reads.githubFor, now }),
     acts: reads.acts,
     yours: yoursFigures({ editLeftOpen: reads.editLeftOpen, bases: reads.bases, readyAt: reads.readyAt, now }),
-    failing: failingDays({ facts, window, bases: reads.bases, readyAt: reads.readyAt, now, githubFor: reads.githubFor }),
+    failing: failingDays({ facts, window, bases: reads.bases, readyAt: reads.readyAt, now, githubFor: reads.githubFor, markerIssues: reads.markerIssues }),
     sandbox: reads.sandbox,
   };
 }
@@ -785,7 +797,7 @@ function tableLine(label, cells) {
 
 // -> lines: the report's blocks for the route window, the door and the rest, or the one line the window's state gives. Text read from the
 // events or GitHub that was not collapsed on the way (a reason, a repository) goes through safe.
-function routeLines(fig, { safe }) {
+function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.toFixed(3) }) {
   const w = fig.window;
   if (w.state === 'off') return ['the wider route is not on in any repository'];
   if (w.state === 'unread') return [`the setting's merge could not be read: ${safe(w.reason, 160)}`];
@@ -794,7 +806,9 @@ function routeLines(fig, { safe }) {
   const day = (iso) => String(iso).slice(0, 10);
   const isNr = (v) => v !== null && typeof v === 'object' && v.notRead !== undefined;
   const nr = (v) => `not read (${safe(v.notRead, 160)})`;
-  const n = (v, d) => (v === null || v === undefined ? DASH : v.toFixed(d));
+  // the report's own formatters: `value` for what a loop item cost (points, or tokens with no weights), `points` for the baselines, the bar and the guards
+  const n = (v) => (v === null || v === undefined ? DASH : value(v));
+  const pt = (v) => (v === null || v === undefined ? DASH : points(v));
   const count = (v, d = 1) => (v === null || v === undefined ? DASH : String(Number(v.toFixed(d))));
   const { small: s, medium: m, parts } = fig.route;
   const where = w.repos.length === 1 ? safe(w.repos[0], 60) : `${w.repos.length === 2 ? 'both' : `all ${w.repos.length}`} repositories`;
@@ -808,18 +822,18 @@ function routeLines(fig, { safe }) {
   row('', ['small', 'medium', 'of which parts of an order']);
   row('  merged by the engine', [String(s.engineMerged), String(m.engineMerged), String(parts.engineMerged)]);
   row('  merged by the session lane', laneNr || [String(s.laneMerged), String(m.laneMerged), String(parts.laneMerged), `an older release ${s.laneOlder + m.laneOlder} · given back ${s.laneGivenBack + m.laneGivenBack}`]);
-  row('  median points per merged item', [n(s.medianPoints, 3), n(m.medianPoints, 2), n(parts.medianPoints, 2)]);
+  row('  median points per merged item', [n(s.medianPoints), n(m.medianPoints), n(parts.medianPoints)]);
   out.push('  spend ÷ merged, stopped and given-back items included');
-  row('', [n(s.spendPerMerged, 3), n(m.spendPerMerged, 2), n(parts.spendPerMerged, 2)]);
+  row('', [n(s.spendPerMerged), n(m.spendPerMerged), n(parts.spendPerMerged)]);
   const mb = fig.mediumBase;
-  if (mb && typeof mb.median === 'number') row('  baseline: the session lane, median', [n(s.baseline, 3), n(m.baseline, 2), `measured ${safe(mb.date, 40)}, ${mb.count} records, guarded data`]);
+  if (mb && typeof mb.median === 'number') row('  baseline: the session lane, median', [pt(s.baseline), pt(m.baseline), `measured ${safe(mb.date, 40)}, ${mb.count} records, guarded data`]);
   else if (mb && mb.refused !== undefined) {
     const said = String(mb.refused).startsWith('baseline-medium.json is not valid') ? String(mb.refused) : `baseline-medium.json is not valid (${mb.refused})`;
-    row('  baseline: the session lane, median', [n(s.baseline, 3), `${safe(said, 240)}; the bar is not readable`]);
-  } else row('  baseline: the session lane, median', [n(s.baseline, 3), 'no baseline for a medium item yet; the bar is not readable']);
-  const bar = (c, d) => (c.bar === null ? DASH : `${c.bar.toFixed(d)}${c.barVerdict ? ` ${c.barVerdict}` : ''}`);
-  row('  the bar: at most one fifth', [bar(s, 3), bar(m, 2)]);
-  row("  both lanes' spend ÷ merged by either", laneNr || [n(s.bothLanes, 3), n(m.bothLanes, 2)]);
+    row('  baseline: the session lane, median', [pt(s.baseline), `${safe(said, 240)}; the bar is not readable`]);
+  } else row('  baseline: the session lane, median', [pt(s.baseline), 'no baseline for a medium item yet; the bar is not readable']);
+  const bar = (c) => (c.bar === null ? DASH : `${points(c.bar)}${c.barVerdict ? ` ${c.barVerdict}` : ''}`);
+  row('  the bar: at most one fifth', [bar(s), bar(m)]);
+  row("  both lanes' spend ÷ merged by either", laneNr || [n(s.bothLanes), n(m.bothLanes)]);
   row('  taken by the engine, then given back', [`${s.givenBack} of ${s.taken}`, `${m.givenBack} of ${m.taken}`, verdictOf(`guard, small items: at most ${limit(s.guard)}`, s.guard.verdict, 48)]);
   row('  then given back or stopped', ['', `${m.guard.count} of ${m.guard.of}`, verdictOf(`guard, medium items: at most ${limit(m.guard)}`, m.guard.verdict, 48)]);
   row('  questions of you per merged item', [count(s.questions.all), count(m.questions.all)]);
@@ -835,7 +849,7 @@ function routeLines(fig, { safe }) {
   const stationRank = (x) => { const i = ['build', 'review', 'plan', 'test'].indexOf(x); return i < 0 ? 9 : i; };
   const stations = Object.entries(m.ceilings).sort((a, b) => stationRank(a[0]) - stationRank(b[0]) || (a[0] < b[0] ? -1 : 1)).map(([k, c]) => `${safe(k, 40)} ${c.ceiling} of ${c.of}`);
   row('  visits that ended at a ceiling', [String(Object.values(s.ceilings).reduce((x, c) => x + c.ceiling, 0)), [...stations, `a review read cut to fit ${m.readsCut}`].join(' · ')]);
-  row('  dearest item', [n(s.dearest && s.dearest.points, 3), n(m.dearest && m.dearest.points, 2)]);
+  row('  dearest item', [n(s.dearest && s.dearest.points), n(m.dearest && m.dearest.points)]);
   row("  read from another visit's cache", ['-', m.cacheShare === null ? DASH : `${Math.round(m.cacheShare * 100)}% of what visits were sent`]);
   out.push('');
   out.push('scoring, all of it, before the switch-on and since');
@@ -851,15 +865,15 @@ function routeLines(fig, { safe }) {
   const given = `the ${a.givenBackCount} given back, on the session lane, ${a.givenBackCost === null ? 'no baseline' : a.givenBackCost}`;
   const buildLine = `  building ${round1(a.building)} · ${isNr(fig.scoring) ? 'scoring not read' : `scoring ${a.scoring}`} · ${given}`;
   out.push(a.total === null ? buildLine : `${buildLine.padEnd(Math.max(100, buildLine.length + 2))}${a.total} points`);
-  const half = mb && typeof mb.median === 'number' ? round1(mb.median) : DASH;
-  row(`  ÷ the ${a.mergedByEither === null ? DASH : a.mergedByEither} of them merged by either lane`, [a.perItem === null ? DASH : a.perItem.toFixed(2), a.guard === null ? '' : verdictOf(`guard: at most half of ${half}, ${a.guard.toFixed(2)}`, a.verdict, 37)]);
+  const half = mb && typeof mb.median === 'number' ? points(mb.median) : DASH;
+  row(`  ÷ the ${a.mergedByEither === null ? DASH : a.mergedByEither} of them merged by either lane`, [pt(a.perItem), a.guard === null ? '' : verdictOf(`guard: at most half of ${half}, ${points(a.guard)}`, a.verdict, 37)]);
   out.push('');
 
   const d = fig.door;
   const door = (label, text, wrap = true) => out.push(...wrapText(text, label.length >= LABEL_COL ? `${label} ` : label.padEnd(LABEL_COL), ' '.repeat(LABEL_COL), wrap ? 114 : Infinity));
   const tallyText = (t) => (t.length ? t.map(([k, c]) => `${k} ${c}`).join(' · ') : 'none');
   out.push('the door · same period');
-  door("  the session lane's, by reason", isNr(d.laneByReason) ? nr(d.laneByReason) : tallyText(d.laneByReason));
+  door("  the session lane's, by reason", tallyText(d.laneByReason));
   door('  given back, by need', Object.entries(d.givenBack.byNeed).map(([k, c]) => `${k} ${c}`).join(' · '), false);
   const g = d.givenBack;
   const cost = (c) => (c === null ? 'no baseline' : c);
@@ -902,4 +916,4 @@ function routeLines(fig, { safe }) {
   return out;
 }
 
-module.exports = { routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { failingBaseIssues, closedIssues, workflowRuns, routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

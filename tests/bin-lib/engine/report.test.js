@@ -1489,7 +1489,7 @@ const walkIso = (t) => new Date(t).toISOString();
 test('the walk-5 folder prints walk 5\'s blocks', async () => {
   const r = await walkRun();
   assert.strictEqual(r.code, 0);
-  assert.ok(r.text.includes('events read 491 · malformed 0 · of an unknown kind 0'), 'the fixture\'s events are all read');
+  assert.ok(r.text.includes('events read 508 · malformed 0 · of an unknown kind 0'), 'the fixture\'s events are all read');
   assert.strictEqual(routeBlock(r.text), readText(WALK5_EXPECTED));
   // placed after "credential waits", before the footer
   const lines = r.text.split('\n');
@@ -1571,8 +1571,16 @@ test('each guard flips', async () => {
   assert.match(rowOf2(together.text, '    Build-side and edits left, together'), /0\.95 +guard: at most 0\.9 +not met$/);
   // one more score of 6.2 points: 2.34 becomes 2.61 against 2.60
   const all = await walkRun({ extraScore: 6.2 });
-  assert.match(rowOf2(all.text, '  ÷ the 23 of them'), /2\.61 +guard: at most half of 5\.2, 2\.60 +not met$/);
-  assert.match(rowOf2((await walkRun()).text, '  ÷ the 23 of them'), /2\.34 +guard: at most half of 5\.2, 2\.60 +met$/);
+  assert.match(rowOf2(all.text, '  ÷ the 23 of them'), /2\.613 +guard: at most half of 5\.200, 2\.600 +not met$/);
+  assert.match(rowOf2((await walkRun()).text, '  ÷ the 23 of them'), /2\.343 +guard: at most half of 5\.200, 2\.600 +met$/);
+});
+
+test('the failing-base issue the marker names gets its ready time though bases.json names no issue', async () => {
+  const r = await walkRun({ noFixRuns: true });
+  const row = rowFull(r.text, 'main failed in the engine');
+  assert.match(row, /issue #6990 · ready after 40 min · not fixed by the session lane yet/);
+  assert.strictEqual(r.walk.calls.filter((c) => c.call === 'search issues').length, 1, 'one search for the markers');
+  assert.match(rowOf2(r.text, '  other acts asked of you'), /a failing-base issue made ready 1 /);
 });
 
 test('two fix runs under the issue print 2 rounds; points are the rows\' sum, or not recorded', async () => {
@@ -1612,7 +1620,7 @@ test('after the window\'s end the scoring block is still printed and the all-in 
   const r = await walkRun({ now: walk5.END + 86400000 });
   assert.ok(r.text.includes('scoring, all of it, before the switch-on and since'));
   assert.ok(rowOf2(r.text, 'by route ·').endsWith('· the window ended 2027-01-30'));
-  assert.match(rowOf2(r.text, '  ÷ the 23 of them'), /2\.34 +guard: at most half of 5\.2, 2\.60$/);
+  assert.match(rowOf2(r.text, '  ÷ the 23 of them'), /2\.343 +guard: at most half of 5\.200, 2\.600$/);
 });
 
 test('a GitHub that cannot be reached for the lane: its rows say not read and the others print', async () => {
@@ -1629,7 +1637,7 @@ test('a GitHub that cannot be reached for the lane: its rows say not read and th
   });
   const text = out.join('');
   assert.strictEqual(rowOf2(text, '  merged by the session lane'), '  merged by the session lane            not read (HTTP 502)');
-  assert.match(rowOf2(text, "  the session lane's, by reason"), /not read \(HTTP 502\)$/);
+  assert.match(rowFull(text, "  the session lane's, by reason"), /^  the session lane's, by reason +a screen path 14 · /, 'the door row comes from the events, not the lane');
   assert.match(rowOf2(text, '  merged by the engine'), /31 +20 +6$/);
   assert.ok(rowOf2(text, 'the "engine sandbox" check').includes('required since it landed, 2026-12-16'));
 });

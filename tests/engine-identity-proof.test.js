@@ -370,7 +370,7 @@ test('an own act GitHub gave nothing to read back is a failure, not a skipped ch
   const sources = {
     comment: [(a) => a.some((x) => /issues\/\d+\/comments$/.test(x)) && !a.includes('POST'), () => ''],
     'labeled event': [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"labeled"')],
-    grant: [(a) => a.some((x) => /timelineItems/.test(x)), () => JSON.stringify({ data: { repository: {} } })],
+    grant: [(a) => a.some((x) => /timelineItems/.test(x) && !/search\(query/.test(x)), () => JSON.stringify({ data: { repository: {} } })],
     close: [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"closed"')],
   };
   for (const [act, [matches, edit]] of Object.entries(sources)) {

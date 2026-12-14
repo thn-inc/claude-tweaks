@@ -15,6 +15,7 @@ const measureLib = require('./measure');
 const deputyDay = require('./deputy-day');
 const stamps = require('./stamps');
 const routeLib = require('./report-route');
+const { GithubError, NoCredentialError } = require('./claim');
 const baseState = require('./base-state');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -835,7 +836,7 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   // the route window's blocks (#7029), or the one line the window's state gives
   if (fig.route) {
     if (fig.route.window.state === 'on') out.push('');
-    out.push(...routeLib.routeLines(fig.route, { safe }));
+    out.push(...routeLib.routeLines(fig.route, { safe, points, value }));
   }
   out.push('');
 
@@ -1039,6 +1040,20 @@ function readRoute({ facts, inputs, dir, githubFor, now }) {
     if (e && e.failing && Number.isInteger(e.failing.issue)) numbers.push({ slug, number: e.failing.issue });
     for (const key of Object.keys((e && e.fixRuns) || {})) if (Number.isInteger(Number(key))) numbers.push({ slug, number: Number(key) });
   }
+  // and the ones the failing-base issues' markers name: one search per repository that has an episode in the window, kept for the failing-base rows
+  const markerIssues = new Map();
+  const startMs = Date.parse(window.start);
+  const episodeRepos = new Set(facts.events.filter((e) => e.kind === 'waiting' && e.cause === 'base-failed' && typeof e.repo === 'string' && ms(e) >= startMs && ms(e) <= endMs).map((e) => e.repo));
+  for (const slug of [...episodeRepos].sort()) {
+    try {
+      const bySha = routeLib.failingBaseIssues({ github: githubFor(slug), slug });
+      markerIssues.set(slug, bySha);
+      for (const number of bySha.values()) numbers.push({ slug, number });
+    } catch (err) {
+      if (!(err instanceof GithubError || err instanceof NoCredentialError)) throw err;
+      markerIssues.set(slug, { notRead: err.status ? `HTTP ${err.status}` : err.message });
+    }
+  }
   const readyAt = routeLib.readyAtOf({ githubFor, issues: numbers.filter((x, i) => numbers.findIndex((y) => y.slug === x.slug && y.number === x.number) === i) });
   const acts = routeLib.readOtherActs({ githubFor, repos: window.repos, window, stamps: inputs.stamps, readyAt });
   const passedBases = [
@@ -1046,7 +1061,7 @@ function readRoute({ facts, inputs, dir, githubFor, now }) {
     ...facts.events.filter((e) => e.kind === 'cleared' && e.cause === 'base-failed' && typeof e.base === 'string').map((e) => e.base),
   ];
   const sandbox = routeLib.readSandboxCheck({ githubFor, repos: window.repos, window, passedBases });
-  return { window, lane, claims, editLeftOpen, readyAt, acts, bases: { dir }, sandbox, engineRelease, githubFor };
+  return { window, lane, claims, editLeftOpen, readyAt, acts, bases: { dir }, sandbox, engineRelease, githubFor, markerIssues };
 }
 
 async function runReport(args, deps) {

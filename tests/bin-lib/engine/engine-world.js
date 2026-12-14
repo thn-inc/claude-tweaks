@@ -448,6 +448,9 @@ function world(t, opts = {}) {
       if (p === 'graphql') {
         const slug = `${fields.owner}/${fields.name}`;
         const query = fields.query || '';
+        // the report's reads of the route window (#7029): a file's history on main and the closed issues with their closing pull requests, both empty
+        if (/history\(path:\$path/.test(query)) return ok(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'trunk', target: { history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } } }));
+        if (/search\(query:\$q, type:ISSUE/.test(query)) return ok(JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
         // admit's read of a `Blocked by owner/name#N` blocker (#6457 final review): its state from `w.foreign`
         // ('owner/name#N' -> 'OPEN' | 'CLOSED'), each read recorded in `w.foreignReads` with the token it carried
         if (/issue\(number:\$number\)\{ state \}/.test(query)) {

@@ -619,11 +619,17 @@ test('door: sent back groups the engine\'s own note; edits left and set aside ar
   assert.strictEqual(d.editIssuesOpen, 4);
 });
 
-test('door: the session lane by the engine\'s latest refusal reason, largest first', () => {
-  const mk = (reasons) => item({ route: 'small', merged: false, extra: reasons.map((r) => ({ kind: 'refused', reason: r })) });
-  const l = [mk(['large']), mk(['not-small', 'large']), mk(['large']), mk(['blocked'])];
-  const lane = { bySize: { small: l.map((f) => entryOf(f)), medium: [] }, givenBack: [] };
-  assert.deepStrictEqual(door(l, { lane }).laneByReason, [['large', 3], ['blocked', 1]]);
+test('door: the items the door left for the session lane, by the engine\'s latest refusal reason in the window, largest first', () => {
+  const mk = (...refusals) => item({ route: 'small', merged: false, extra: refusals.map(([r, at]) => ({ kind: 'refused', reason: r, ...(at ? { at } : {}) })) });
+  const l = [
+    mk(['large']), mk(['large'], ['not-small']), mk(['large']), mk(['large']), mk(['body-too-long']), mk(['conventions-too-long']),
+    mk(['edit-left']), // an item that waits, not one for the session lane
+    mk(['large', '2027-01-05T00:00:00Z']), // refused before the window
+    mk(['large'], ['blocked', '2027-01-14T00:00:00Z']), // its latest refusal in the window is one that waits
+  ];
+  // no lane entry is needed: the lane is read from GitHub, the items the door left are in the events
+  assert.deepStrictEqual(door(l).laneByReason, [['large', 3], ['too long', 2], ['not small', 1]]);
+  assert.deepStrictEqual(door(l, { lane: { notRead: 'HTTP 403' } }).laneByReason, [['large', 3], ['too long', 2], ['not small', 1]]);
 });
 
 test('door: waited for a session pull over a day', () => {
@@ -658,9 +664,6 @@ test('door: claims not read give not read for the wait row only', () => {
   assert.deepStrictEqual(d.laneByReason, []);
 });
 
-test('door: an unread lane gives no lane-by-reason rows', () => {
-  assert.deepStrictEqual(door([], { lane: { notRead: 'HTTP 403' }, claims: [] }).laneByReason, { notRead: 'HTTP 403' });
-});
 
 test('readSessionClaims: key, claimedAt and release per claim; a failed read is notRead; no claimedAt is skipped', () => {
   const none = { api: () => ({ stdout: null, failure: 'x', status: 403, error: 'HTTP 403' }) };
@@ -777,6 +780,17 @@ const failDays = (events, repos, over = {}) => {
   return rr.failingDays({ facts: failFacts(events, over.list), window: WIN, bases: { dir: basesDir(repos) }, readyAt: READY, now: NOW, githubFor: () => g, ...over });
 };
 const fix = (issue, extra = {}) => ({ issue, pr: 900 + issue, head: 'abc' + issue, ...extra });
+
+test('failingDays: the issues found by the marker, handed in, are used and the repository is not searched again', () => {
+  const g = searchGithub([]);
+  const markerIssues = new Map([['a/b', new Map([['abc1234', 50]])]]);
+  const d = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null } }, { github: g, markerIssues });
+  assert.strictEqual(d.issues[0].number, 50);
+  assert.strictEqual(d.issues[0].readyAfterMs, Date.parse(READY.get('a/b#50')) - Date.parse(day(13)));
+  assert.strictEqual(g.calls.length, 0);
+  const bad = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null } }, { github: g, markerIssues: new Map([['a/b', { notRead: 'HTTP 403' }]]) });
+  assert.deepStrictEqual(bad, { notRead: 'HTTP 403' });
+});
 
 test('two fixRuns rows after the base passed print 2 rounds', () => {
   const g = searchGithub([marked(50, 'abc1234')]);
@@ -1001,7 +1015,7 @@ test('routeLines: a source that is not read prints not read in its own rows, and
   const lines = linesOf({
     lane: { notRead: 'HTTP 502' }, route: { ...FIG.route, small: colOf({ laneMerged: null, bothLanes: null }), medium: colOf({ laneMerged: null, bothLanes: null }) },
     scoring: { notRead: 'scored.json is missing' }, acts: { madeReady: { notRead: 'HTTP 1' }, scoresStarted: 2, stampsCommitted: { notRead: 'HTTP 3' } },
-    door: { ...FIG.door, laneByReason: { notRead: 'HTTP 4' }, setAside: { notRead: 'HTTP 5' }, editIssuesOpen: { notRead: 'HTTP 6' }, waitedOverDay: { notRead: 'HTTP 7' } },
+    door: { ...FIG.door, setAside: { notRead: 'HTTP 5' }, editIssuesOpen: { notRead: 'HTTP 6' }, waitedOverDay: { notRead: 'HTTP 7' } },
     yours: { editLeft: { notRead: 'HTTP 8' }, failingOpenCount: { notRead: 'bases.json cannot be read' } }, failing: { notRead: 'HTTP 9' }, sandbox: { notRead: 'HTTP 10' },
   });
   const has = (prefix, text) => assert.ok(lineOf(lines, prefix).includes(text), prefix + ' -> ' + lineOf(lines, prefix));
@@ -1009,7 +1023,6 @@ test('routeLines: a source that is not read prints not read in its own rows, and
   has("  both lanes' spend", 'not read (<HTTP 502>)');
   has('  other acts asked of you', 'a failing-base issue made ready not read (<HTTP 1>) · scores started 2 · stamps committed not read (<HTTP 3>)');
   assert.ok(lines.includes('  not read (<scored.json is missing>)'));
-  has("  the session lane's, by reason", 'not read (<HTTP 4>)');
   has('  set aside by you on a hold', 'not read (<HTTP 5>)');
   has('  left for you at Accept', 'an edit on GitHub 1 · issues still open not read (<HTTP 6>)');
   has('  waited for a session pull', 'not read (<HTTP 7>)');
@@ -1019,7 +1032,7 @@ test('routeLines: a source that is not read prints not read in its own rows, and
   // the rows that read still print
   has('  merged by the engine', '1');
   assert.ok(/guard, small items: at most 1 in 10 +not met$/.test(lineOf(lines, '  taken by the engine, then given back')));
-  assert.ok(lineOf(lines, '  ÷ the 3 of them').includes('guard: at most half of 2, 1.00'));
+  assert.ok(lineOf(lines, '  ÷ the 3 of them').includes('guard: at most half of 2.000, 1.000'));
 });
 
 test('routeLines: a failing-base episode with no issue, no ready time and no fix run prints what it has', () => {

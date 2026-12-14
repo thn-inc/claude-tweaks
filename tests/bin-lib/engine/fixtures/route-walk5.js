@@ -155,11 +155,14 @@ function build(opts = {}) {
     { n: 401, repo: A, size: 'size:low', r: T('2027-01-14T08:00:00Z'), reason: 'screen-path', wait: 3 * H, release: '99.0.0' },
     { n: 402, repo: B, size: 'size:low', r: T('2027-01-16T08:00:00Z'), reason: 'screen-path', wait: 3 * H, release: '99.0.0' },
     { n: 403, repo: A, size: 'size:low', r: T('2027-01-18T08:00:00Z'), reason: 'no-write-path', wait: 26 * H, release: '99.0.0' },
-    { n: 131, repo: B, size: 'size:low', r: START + H + 31 * 12 * H + H + 60000, reason: 'given-back', wait: 3 * H, release: '6.100.0' },
-    { n: 220, repo: A, size: 'size:medium', r: unmerged[0].t + 60000, reason: 'given-back', wait: 31 * H, release: '99.0.0' },
-    { n: 221, repo: B, size: 'size:medium', r: unmerged[1].t + 60000, reason: 'given-back', wait: 3 * H, release: '99.0.0' },
-    { n: 222, repo: A, size: 'size:medium', r: unmerged[2].t + 60000, reason: 'given-back', wait: 3 * H, release: '6.100.0' },
+    { n: 131, repo: B, size: 'size:low', r: START + H + 31 * 12 * H + H + 60000, reason: 'screen-path', wait: 3 * H, release: '6.100.0' },
+    { n: 220, repo: A, size: 'size:medium', r: unmerged[0].t + 60000, reason: 'large', wait: 31 * H, release: '99.0.0' },
+    { n: 221, repo: B, size: 'size:medium', r: unmerged[1].t + 60000, reason: 'large', wait: 3 * H, release: '99.0.0' },
+    { n: 222, repo: A, size: 'size:medium', r: unmerged[2].t + 60000, reason: 'large', wait: 3 * H, release: '6.100.0' },
   ];
+  // the other items the door left for the session lane, refused a little before now so none has waited a day: 24 in all, by reason
+  const leftOver = [...Array(11).fill('screen-path'), ...Array(4).fill('no-write-path'), 'set-aside', 'body-too-long'];
+  leftOver.forEach((reason, i) => refuse(repoOf(i), 600 + i, END - (1 + i * 0.1) * H, reason));
   for (const e of lane) { refuse(e.repo, e.n, e.r, e.reason); e.closedAt = iso(e.r + e.wait + 2 * H); e.claimedAt = iso(e.r + e.wait); }
 
   // ---- the failing base: found on main in o/a, cleared three hours later, a time with no question asked and seven items kept in place ----
@@ -210,7 +213,7 @@ function build(opts = {}) {
     records: small.map((p, i) => ({ record: i + 1, pr: i + 1, mergedAt: '2026-11-29T00:00:00Z', runId: 'r' + i, sessionId: 's' + i, points: p, tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unattributedTokens: {}, sessionRuns: 1, attributedPoints: p, unattributedPoints: 0, unweighted: [] })),
   }));
   const fixRun = (extra) => ({ issue: 6990, pr: 7001, head: 'abc', ...extra });
-  fs.writeFileSync(path.join(dir, 'bases.json'), JSON.stringify({ v: 1, repos: { [A]: { lastPass: null, failing: null, fixRuns: { 6990: (opts.fixRows || [{}]).map((r, i) => fixRun({ pr: 7001 + i, ...r })) } }, [B]: { lastPass: null, failing: null } } }));
+  fs.writeFileSync(path.join(dir, 'bases.json'), JSON.stringify({ v: 1, repos: { [A]: { lastPass: null, failing: null, ...(opts.noFixRuns ? {} : { fixRuns: { 6990: (opts.fixRows || [{}]).map((r, i) => fixRun({ pr: 7001 + i, ...r })) } }) }, [B]: { lastPass: null, failing: null } } }));
   if (!opts.noMediumBaseline) {
     const records = Array.from({ length: 30 }, (_, i) => ({ record: 6000 + i, pr: 6100 + i, mergedAt: '2026-12-10T00:00:00Z', points: 5.2 }));
     fs.writeFileSync(path.join(engineDir, 'baseline-medium.json'), JSON.stringify({

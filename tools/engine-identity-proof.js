@@ -41,6 +41,7 @@ const identity = require('../plugin/bin/lib/engine/identity');
 const paths = require('../plugin/bin/lib/engine/paths');
 const shapes = require('../plugin/bin/lib/engine/shapes');
 const pulls = require('../plugin/bin/lib/engine/pulls');
+const routeReads = require('../plugin/bin/lib/engine/report-route');
 const issues = require('../plugin/bin/lib/engine/issues');
 const order = require('../plugin/bin/lib/engine/order');
 const { grantStates } = require('../plugin/bin/lib/engine/admin-labels');
@@ -457,6 +458,10 @@ const GROUPS = [
         if (pulls.pullDiff(github, slug, red.number, 20000).text === '') throw new claim.GithubError('pull request', 'its diff is empty');
       });
       await c.step('list issues', () => pulls.must(github, 'issues', [`repos/${slug}/issues?state=all&sort=created&direction=desc&per_page=100`], 'list issues'));
+      // the report's own reads of the route window (#7029): a file's history on main, the closed issues with their closing pull requests, the sandbox workflow's runs
+      await c.step('read the history of a file on main', () => routeReads.fileHistory({ github, slug, path: routeReads.POLICY_PATH }));
+      await c.step('search closed issues and their closing pull requests', () => routeReads.closedIssues({ github, slug, since: '2000-01-01' }));
+      await c.step('list the runs of a workflow', () => routeReads.workflowRuns({ github, slug, date: '2000-01-01' }));
       await c.step('search issues', () => pulls.must(github, 'issues', [`search/issues?q=${enc(`repo:${slug} in:body "engine-identity-proof ${c.stamp}"`)}`], 'search issues'));
       c.v.issueB = await c.step('file an issue', () => fileProofIssue(c, `Engine identity proof ${c.stamp} (second)`));
       await c.step('close an issue', () => closeProofIssue(github, slug, c.v.issueB));

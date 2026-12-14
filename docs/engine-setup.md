@@ -404,9 +404,9 @@ github: example-app[bot] · token from the hub · good for 60 min
   read the rules on the default branch        2/3 ok, 1 answered 404 (no ruleset on the default branch)
   close a pull request                        2/2 ok
   squash merge one and close its issue        4/4 ok
-  the remaining calls of the client           23/23 ok
+  the remaining calls of the client           26/26 ok
   the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
-  every call of the client                    54/54 made
+  every call of the client                    57/57 made
 identity proof: green
 ```
 
