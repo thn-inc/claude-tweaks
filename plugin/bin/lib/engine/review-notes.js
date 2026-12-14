@@ -21,7 +21,9 @@ const bare = (s) => s.trim().replace(/:\d+(?:[-:]\d+)*$/, '');
 // A note made a plan task. `files`: the note's `where`, then each backticked path of its text, each with a :N or :N-M suffix
 // dropped, kept when repository-relative, existing, and not refused by the door's `pathReason` (door.js's, handed in with the
 // project card and the release, as the plan check asks it of a planner's task), so a note never points a build at a path the
-// planner may not name. A note that names no file left gets the last task's files.
+// planner may not name. `doneWhen` and `tests` are empty: a note is no done-when line of the item, and names no test to run;
+// the task's own Test and the whole change's Test still run. A note that names no file left gets the last task's files: the
+// change it is about is most likely there, and a task with no file is one the plan check sends back to the planner.
 function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, card, release } = {}) {
   if (typeof pathReason !== 'function') throw new TypeError('noteTask needs the door\'s pathReason, with the card and release');
   const exists = fileExists || ((rel) => {
@@ -91,7 +93,10 @@ function passedPatch(note, n, { changed, commit, readCard }) {
   // the range ends at this commit and holds this task's files too; the note's last task built again also leaves the card its fix
   // read is sent
   if (note.to !== undefined) return { to: commit, files, ...(lastOf(note) === n ? { card: readCard() || '' } : {}) };
+  // the last task of the note (its only one, or the last a split made of it): the fix is recorded, from the commit its first task
+  // began at; partFiles is folded into files and dropped, so a later pass of a part starts from the recorded files alone
   if (lastOf(note) === n) return { from: note.start, to: commit, files, card: readCard() || '', partFiles: undefined };
+  // an earlier task a split made of the note: its files wait in partFiles for the last task's record
   return { partFiles: files };
 }
 

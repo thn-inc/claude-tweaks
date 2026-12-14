@@ -38,21 +38,26 @@ function splitDiff(text) {
   });
 }
 
+// The path a piece names, read from its header lines before the first hunk.
 function pathOfPiece(piece) {
   const lines = piece.split(/\r?\n/);
   let minus = null;
   for (const line of lines.slice(1)) {
     if (line.startsWith('@@')) break;
+    // the new side's path, the file as the change leaves it (a quoted path unquoted by newSidePath)
     const plus = /^\+\+\+ (.+)$/.exec(line);
     if (plus) {
       const p = newSidePath(plus[1]);
       if (p !== null) return p;
       continue;
     }
+    // a deleted file's new side is /dev/null: its old side names it, read as a b/ path (an opening quote kept)
     const old = /^--- (.+)$/.exec(line);
     if (old) minus = newSidePath(old[1].replace(/^("?)a\//, '$1b/'));
   }
   if (minus !== null) return minus;
+  // no ---/+++ lines (a binary file, a mode-only change, an empty new file): the b/ path of the "diff --git" line, found from the
+  // end when that path is quoted, so a quoted path with " b/" in it is not split there
   const rest = lines[0].slice('diff --git '.length);
   const at = rest.endsWith('"') ? rest.lastIndexOf(' "b/') : rest.indexOf(' b/');
   return at < 0 ? null : newSidePath(rest.slice(at + 1));
