@@ -1,0 +1,95 @@
+'use strict';
+// The plan check (#7022): after the planner visit writes plan.json and before any build visit, one verdict on the plan.
+//  - checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) is pure: it reads only its arguments
+//    and calls only the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below).
+//  - Closed set: the verdict is exactly one of
+//      { kind: 'passed' }
+//      { kind: 'split', tasks }                                  tasks that do not fit a build visit, in number order
+//      { kind: 'give-back-large', cause }                        cause: over-tasks | plan-ceiling | plan-too-large | no-split-left
+//      { kind: 'give-back-path', task, file, reason, words }     reason: the door's code, words: door.REASON_WORDS[reason]
+//      { kind: 'give-back-need', task, word, words }             a need no engine worker may meet
+//      { kind: 'replan', missing: { doneWhen, noFiles } }        done-when lines no task holds, tasks that name no file
+//    A plan state, a large cause or a need word outside it is refused with a thrown Error, never given a verdict.
+//  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
+//    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
+//    other than a `github` need no done-when line depends on; the size of every task; else passed.
+const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER } = require('./shapes');
+const { sizeVisit } = require('./visit-size');
+const { keyFileTexts } = require('./plan');
+const { conventionsFor } = require('./paths');
+const { REASON_WORDS } = require('./door');
+
+const PLAN_STATES = Object.freeze(['written', 'ceiling', 'too-large']);
+const LARGE_FOR_STATE = Object.freeze({ ceiling: 'plan-ceiling', 'too-large': 'plan-too-large' });
+
+const LARGE_CAUSES = Object.freeze(['over-tasks', 'plan-ceiling', 'plan-too-large', 'no-split-left']);
+
+const refuse = (state) => new Error(`checkPlan: ${state} is not a state the plan check knows; add it to the closed set`);
+
+// The words a large give-back carries (LARGE_WORDS of the plan, rendered: the task limit is the process data's, never a frozen string). `where` names the station asking: no-split-left has a Plan sentence (the plan check's split
+// with none left) and a Build sentence (One task a visit's splitTask after a build visit ended at the ceiling); the others are Plan's.
+function largeWords(cause, proc, where = 'plan') {
+  switch (cause) {
+    case 'over-tasks': return `the plan needs more than ${proc.limits.medium.tasks} tasks`;
+    case 'plan-ceiling': return 'the plan visit ended at the ceiling';
+    case 'plan-too-large': return 'the plan visit is too large to start';
+    case 'no-split-left':
+      if (where === 'plan') return 'a task does not fit a visit and the planner has no split left';
+      if (where === 'build') return 'a build visit ended at the ceiling and the planner has no split left';
+      throw refuse(where);
+    default: throw refuse(cause);
+  }
+}
+
+const lineNo = (line) => (typeof line === 'number' ? line : line.n);
+const byNumber = (plan) => [...plan.tasks].sort((a, b) => a.n - b.n);
+
+function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) {
+  if (!PLAN_STATES.includes(planState)) throw refuse(planState);
+  if (planState !== 'written') return { kind: 'give-back-large', cause: LARGE_FOR_STATE[planState] };
+  if (plan.tasks.length > proc.limits.medium.tasks) return { kind: 'give-back-large', cause: 'over-tasks' };
+
+  const tasks = byNumber(plan);
+  const held = new Set(tasks.flatMap((t) => t.doneWhen));
+  const missingLines = doneWhen.map(lineNo).filter((n) => !held.has(n)).sort((a, b) => a - b);
+  const noFiles = tasks.filter((t) => t.files.length === 0).map((t) => t.n);
+  if (missingLines.length || noFiles.length) return { kind: 'replan', missing: { doneWhen: missingLines, noFiles } };
+
+  for (const task of tasks) {
+    const hit = pathReason(task.files, { card, release });
+    if (hit !== null) return { kind: 'give-back-path', task: task.n, file: hit.path, reason: hit.reason, words: REASON_WORDS[hit.reason] };
+  }
+
+  for (const task of tasks) {
+    for (const need of task.needs) {
+      if (!NEEDS_WORDS.includes(need.word)) throw refuse(need.word);
+      if (need.word === NEED_OTHER) continue;
+      if (need.word === NEED_GITHUB && need.doneWhen.length === 0) continue;
+      return { kind: 'give-back-need', task: task.n, word: need.word, words: need.words };
+    }
+  }
+
+  const split = tasks.filter((t) => !sizeOfTask(t, plan).fits).map((t) => t.n);
+  return split.length ? { kind: 'split', tasks: split } : { kind: 'passed' };
+}
+
+// The parts of one task's build visit (build.task, medium route). The shared part first: the conventions its files fall under,
+// the item's body, then the plan (last, storyboard walk 1); then the task's own part: the task and each file it names
+// (0 characters for a file the working copy does not hold).
+function taskVisitParts({ plan, task, issue, card, workDir }) {
+  const textLength = (t) => (t === null ? 0 : t.length);
+  const conventions = keyFileTexts(workDir, conventionsFor(task.files, card.conventions).map((c) => c.read));
+  return [
+    ...conventions.map((c) => ({ kind: 'convention', chars: textLength(c.text) })),
+    { kind: 'issue', chars: issue.length },
+    { kind: 'plan', chars: JSON.stringify(plan).length },
+    { kind: 'task', chars: JSON.stringify(task).length },
+    ...keyFileTexts(workDir, task.files).map((f) => ({ kind: 'key-file', chars: textLength(f.text) })),
+  ];
+}
+
+// -> (task, plan) => sizeVisit's { tokens, byPart, holds, may, fits } for that task's build visit: checkPlan's sizeOfTask.
+const sizeOfTaskFor = ({ proc, issue, card, workDir }) => (task, plan) =>
+  sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ proc, plan, task, issue, card, workDir }) });
+
+module.exports = { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES };

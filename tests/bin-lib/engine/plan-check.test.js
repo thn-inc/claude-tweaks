@@ -1,0 +1,153 @@
+'use strict';
+// The plan check (#7022): checkPlan's closed verdict over a written plan, and the task visit's parts it sizes a task by.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
+const shapes = require(path.join(LIB, 'engine', 'shapes'));
+const door = require(path.join(LIB, 'engine', 'door'));
+const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor } = require('../../../plugin/bin/lib/engine/plan-check');
+
+const proc = shapes.loadProcess();
+const aTask = (n, over = {}) => ({ n, title: `task ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: [], needs: [], ...over });
+const aPlan = (count = 4, over = {}) => ({ v: 1, tasks: Array.from({ length: count }, (_, i) => aTask(i + 1, over[i + 1])) });
+const lines = (count) => Array.from({ length: count }, (_, i) => ({ n: i + 1, text: `line ${i + 1}` }));
+const fits = () => ({ fits: true });
+const noPath = () => null;
+const card = { screens: ['src/ui/**'], conventions: [] };
+const release = { protectedNames: ['.github/workflows'], stamps: { ok: false } };
+const check = (over = {}) => checkPlan({ proc, plan: aPlan(4), doneWhen: lines(4), card, planState: 'written', pathReason: noPath, sizeOfTask: fits, release, ...over });
+
+test('AC1.1: 9 tasks give back large, over-tasks', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(9), doneWhen: lines(9) }), { kind: 'give-back-large', cause: 'over-tasks' });
+});
+
+test('AC1.2: 8 tasks do not', () => {
+  assert.notStrictEqual(check({ plan: aPlan(8), doneWhen: lines(8) }).kind, 'give-back-large');
+});
+
+test('AC2.1: planState ceiling gives back large, plan-ceiling', () => {
+  assert.deepStrictEqual(check({ plan: null, planState: 'ceiling' }), { kind: 'give-back-large', cause: 'plan-ceiling' });
+  assert.deepStrictEqual(check({ plan: null, planState: 'too-large' }), { kind: 'give-back-large', cause: 'plan-too-large' });
+});
+
+test('a planState outside the closed set is refused in one line', () => {
+  assert.throws(() => check({ planState: 'half-written' }), { message: 'checkPlan: half-written is not a state the plan check knows; add it to the closed set' });
+});
+
+test('AC3.1: done-when line 3 held by no task is a replan naming it', () => {
+  const plan = { v: 1, tasks: [aTask(1, { doneWhen: [1] }), aTask(2, { doneWhen: [2] }), aTask(3, { doneWhen: [4] })] };
+  assert.deepStrictEqual(check({ plan }), { kind: 'replan', missing: { doneWhen: [3], noFiles: [] } });
+});
+
+test('AC3.2: a task with files [] is a replan naming the task', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(4, { 2: { files: [] } }) }), { kind: 'replan', missing: { doneWhen: [], noFiles: [2] } });
+});
+
+test('AC4.1: a screen path gives back with the reason a screen path', () => {
+  const v = check({ plan: aPlan(4, { 3: { files: ['src/a.js', 'src/ui/page.tsx'] } }), pathReason: door.pathReason });
+  assert.deepStrictEqual(v, { kind: 'give-back-path', task: 3, file: 'src/ui/page.tsx', reason: 'screen-path', words: 'a screen path' });
+});
+
+test("AC4.2: a protected name or a scored file gives back with the door's reason", () => {
+  const ci = check({ plan: aPlan(4, { 1: { files: ['.github/workflows/ci.yml'] } }), pathReason: door.pathReason });
+  assert.deepStrictEqual(ci, { kind: 'give-back-path', task: 1, file: '.github/workflows/ci.yml', reason: 'no-write-path', words: 'a path no worker may write' });
+  const scoredRelease = { protectedNames: ['.github/workflows'], stamps: { ok: true, routes: { small: { scored: ['plugin/engine/briefs/plan.md'] } } } };
+  const scored = check({ plan: aPlan(4, { 2: { files: ['plugin/engine/briefs/plan.md'] } }), pathReason: door.pathReason, release: scoredRelease });
+  assert.deepStrictEqual(scored, { kind: 'give-back-path', task: 2, file: 'plugin/engine/briefs/plan.md', reason: 'scored-file', words: 'a scored file' });
+});
+
+test('largeWords: no-split-left names the Plan sentence at plan and the Build sentence at build; over-tasks renders limits.medium.tasks', () => {
+  assert.strictEqual(largeWords('no-split-left', proc), 'a task does not fit a visit and the planner has no split left');
+  assert.strictEqual(largeWords('no-split-left', proc, 'plan'), 'a task does not fit a visit and the planner has no split left');
+  assert.strictEqual(largeWords('no-split-left', proc, 'build'), 'a build visit ended at the ceiling and the planner has no split left');
+  assert.strictEqual(largeWords('over-tasks', proc), `the plan needs more than ${proc.limits.medium.tasks} tasks`);
+  const three = { ...proc, limits: { ...proc.limits, medium: { ...proc.limits.medium, tasks: 3 } } };
+  assert.strictEqual(largeWords('over-tasks', three, 'build'), 'the plan needs more than 3 tasks');
+  assert.strictEqual(largeWords('plan-ceiling', proc, 'build'), 'the plan visit ended at the ceiling');
+  assert.strictEqual(largeWords('plan-too-large', proc), 'the plan visit is too large to start');
+  assert.deepStrictEqual(Object.fromEntries(LARGE_CAUSES.map((c) => [c, largeWords(c, proc)])), {
+    'over-tasks': 'the plan needs more than 8 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling',
+    'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a task does not fit a visit and the planner has no split left',
+  });
+  assert.throws(() => largeWords('huge', proc), /checkPlan: huge is not a state the plan check knows/);
+});
+
+test('AC5.1: needs network gives back', () => {
+  const v = check({ plan: aPlan(4, { 1: { needs: [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }] } }) });
+  assert.deepStrictEqual(v, { kind: 'give-back-need', task: 1, word: 'network', words: 'to add the package yaml' });
+});
+
+test('AC5.2: needs github with empty doneWhen passes', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(4, { 1: { needs: [{ word: 'github', words: 'mark the digest entry as done', doneWhen: [] }] } }) }), { kind: 'passed' });
+});
+
+test('AC5.3: github with doneWhen [2] gives back', () => {
+  const v = check({ plan: aPlan(4, { 1: { needs: [{ word: 'github', words: 'mark the digest entry as done', doneWhen: [2] }] } }) });
+  assert.deepStrictEqual(v, { kind: 'give-back-need', task: 1, word: 'github', words: 'mark the digest entry as done' });
+});
+
+test('AC5.4: needs other passes', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(4, { 3: { needs: [{ word: 'other', words: 'a judgment call', doneWhen: [3] }] } }) }), { kind: 'passed' });
+});
+
+test('AC6.1: task 2 at 71000 tokens against may 60000 is a split naming 2', () => {
+  const sizeOfTask = (t) => (t.n === 2 ? { tokens: 71000, may: 60000, fits: false } : { tokens: 1, may: 60000, fits: true });
+  assert.deepStrictEqual(check({ sizeOfTask }), { kind: 'split', tasks: [2] });
+});
+
+test('AC9.1: tasks 2 and 4 on screen paths give back for task 2 and its first refused file', () => {
+  const plan = aPlan(4, { 2: { files: ['src/ok.js', 'src/ui/a.tsx', 'src/ui/b.tsx'] }, 4: { files: ['src/ui/c.tsx'] } });
+  const v = check({ plan, pathReason: door.pathReason });
+  assert.deepStrictEqual(v, { kind: 'give-back-path', task: 2, file: 'src/ui/a.tsx', reason: 'screen-path', words: 'a screen path' });
+});
+
+test('AC9.2: tasks 2 and 4 that do not fit split naming 2 and 4', () => {
+  const sizeOfTask = (t) => ({ fits: t.n !== 2 && t.n !== 4 });
+  assert.deepStrictEqual(check({ sizeOfTask }), { kind: 'split', tasks: [2, 4] });
+});
+
+test('the order: large before replan before path before need before split', () => {
+  const sizeOfTask = (t) => ({ fits: t.n !== 1 });
+  const broken = (count, { doneWhen = true, files = true, screen = true, need = true } = {}) => {
+    const plan = aPlan(count, { 1: { files: screen ? ['src/ui/x.tsx'] : ['src/a.js'], needs: need ? [{ word: 'tool', words: 'a new tool', doneWhen: [] }] : [] }, 2: files ? { files: [] } : {}, 3: doneWhen ? { doneWhen: [2] } : {} });
+    return check({ plan, doneWhen: lines(count), pathReason: door.pathReason, sizeOfTask });
+  };
+  assert.deepStrictEqual(broken(9), { kind: 'give-back-large', cause: 'over-tasks' });
+  assert.deepStrictEqual(broken(4), { kind: 'replan', missing: { doneWhen: [3], noFiles: [2] } });
+  assert.deepStrictEqual(broken(4, { doneWhen: false, files: false }), { kind: 'give-back-path', task: 1, file: 'src/ui/x.tsx', reason: 'screen-path', words: 'a screen path' });
+  assert.deepStrictEqual(broken(4, { doneWhen: false, files: false, screen: false }), { kind: 'give-back-need', task: 1, word: 'tool', words: 'a new tool' });
+  assert.deepStrictEqual(broken(4, { doneWhen: false, files: false, screen: false, need: false }), { kind: 'split', tasks: [1] });
+});
+
+test("taskVisitParts: the shared part is convention, issue, plan; the task's own is task then its files", (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-check-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(workDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(workDir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(workDir, 'src', 'a.js'), 'const a = 1;\n');
+  fs.writeFileSync(path.join(workDir, 'docs', 'style.md'), 'Write it plainly.\n');
+  const plan = aPlan(2, { 1: { files: ['src/a.js', 'src/gone.js'] } });
+  const task = plan.tasks[0];
+  const withConv = { screens: [], conventions: [{ paths: ['src/**'], read: 'docs/style.md' }] };
+  const issue = 'A medium thing.';
+  const parts = taskVisitParts({ proc, plan, task, issue, card: withConv, workDir });
+  assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file']);
+  assert.deepStrictEqual(parts.map((p) => p.chars), ['Write it plainly.\n'.length, issue.length, JSON.stringify(plan).length, JSON.stringify(task).length, 'const a = 1;\n'.length, 0]);
+  const size = sizeOfTaskFor({ proc, issue, card: withConv, workDir })(task, plan);
+  assert.strictEqual(size.fits, true);
+  assert.deepStrictEqual(size.byPart.map((p) => p.kind), parts.map((p) => p.kind));
+});
+
+test('AC12.1 (pure): checkPlan reads no file and calls only its injected functions', (t) => {
+  const reads = ['readFileSync', 'statSync', 'existsSync', 'openSync'].map((m) => t.mock.method(fs, m));
+  let sized = 0;
+  let pathed = 0;
+  const v = check({ sizeOfTask: () => { sized += 1; return { fits: true }; }, pathReason: () => { pathed += 1; return null; } });
+  assert.deepStrictEqual(v, { kind: 'passed' });
+  assert.strictEqual(sized, 4);
+  assert.strictEqual(pathed, 4);
+  for (const r of reads) assert.strictEqual(r.mock.callCount(), 0);
+});
