@@ -1608,7 +1608,7 @@ test('a task trip past tripsPerTask, or past tripsPerItem, holds the item naming
   assert.deepStrictEqual(tasksOfName(item).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2']);
 });
 
-test('a held split with no try launched since the last split is scored and reviewed on the tree it left, with no card handed', async () => {
+test('a held split with no try launched since the last split leaves the base tree: no file changed and no Review launched', async () => {
   // task 1's first try ends at the context ceiling with edits (continued, so they are the recorded start); the split passes; the
   // split task's first try does not fit (a second split, before any launch), and that split has no valid card in its tries
   let splitN = 0;

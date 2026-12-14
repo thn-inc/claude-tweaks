@@ -694,7 +694,7 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
       case 'passed': return finish({ verdict: 'passed', planState });
       case 'split': {
         // no split left is decided here, as the engine's planCheckPhase decides it: checkPlan reads no splits count
-        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc));
+        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc, buildSplit ? 'build' : 'plan'));
         if (buildSplit && !(v.tasks[0] >= buildSplit.n && v.tasks[0] <= buildSplit.n + plan.tasks.length - buildSplit.of)) return noRenumber();
         const s = await splitTries({ ctx: splitCtx, itemDir, workDir, plan, n: v.tasks[0], doneWhen, proc, signal, scrub });
         splitBlocks.push({ tokens: s.tokens });
@@ -705,7 +705,7 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
       }
       case 'give-back-large':
       case 'give-back-path':
-      case 'give-back-need': return givenBack(planCheck.givingBack(v, proc));
+      case 'give-back-need': return givenBack(planCheck.givingBack(v, proc, buildSplit ? 'build' : 'plan'));
       case 'replan': {
         if (buildSplit) return noRenumber();
         const { text, end } = planCheck.replanOf(v.missing, proc); // the engine's own missing text and plan end, shared

@@ -400,7 +400,8 @@ function planCheckPhase(s, cp) {
   const atBuild = tasks.split !== undefined && tasks.built.length > 0;
   const built = atBuild ? builtWords(tasks, plan || writtenPlan(s)) : null;
   // a give-back needs admit.json's wider: true (giveBack throws without it), which holds here: only a wider item takes the medium route
-  const givenBack = ({ need, words }, where = 'plan') => {
+  const at = atBuild ? 'build' : 'plan';
+  const givenBack = ({ need, words }, where = at) => {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where, need, words, spent: giveBack.spentOf(s), built, route: cp.route });
   };
@@ -414,13 +415,13 @@ function planCheckPhase(s, cp) {
       return null; // the next phase is `task` (One task a visit)
     case 'split':
       // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan
-      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc));
+      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc, at));
       if (atBuild && !madeBySplit(verdict.tasks[0])) return noRenumber();
       planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
       return null;
     case 'give-back-large':
     case 'give-back-path':
-    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc));
+    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc, at));
     case 'replan': {
       if (atBuild) return noRenumber();
       const { text, end } = planCheck.replanOf(verdict.missing, s.proc);
@@ -458,7 +459,7 @@ async function splitPhase(s, cp) {
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
   const tooLarge = (line) => {
     s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${line}`);
-    return giveBack.giveBack(s, cp, { where: 'plan', need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), built: null, route: cp.route });
+    return giveBack.giveBack(s, cp, { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), route: cp.route });
   };
   let visit;
   try {
@@ -705,7 +706,7 @@ function judgePlan(s, cp, r, ends) {
 function judgeSplit(s, cp, r, ends) {
   const end = planMod.splitEnd(r);
   if (end.early) return end.early;
-  if (end.ceiling) return { givesBack: { where: 'plan', need: 'large', words: 'the split visit ended at the ceiling', built: null, route: cp.route } };
+  if (end.ceiling) return { givesBack: { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit ended at the ceiling', route: cp.route } };
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
@@ -1017,6 +1018,14 @@ async function splitPath(s, cp, n) {
     where: 'build', need: 'large', words: planCheck.largeWords(verdict.cause, s.proc, 'build'), spent: giveBack.spentOf(s),
     built: builtWords(tasks, plan), route: 'medium',
   });
+}
+
+// Where a give-back during a split goes, and what it names: a Build-time split (`tasks.split`) with any task built gives back at
+// Build naming the built tasks, so the comment does not say "Nothing was built."; any other split gives back at Plan, naming none.
+function atBuildSplit(s, cp) {
+  const tasks = checkpoint.tasksOf(cp);
+  if (tasks.split === undefined || tasks.built.length === 0) return { where: 'plan', built: null };
+  return { where: 'build', built: builtWords(tasks, writtenPlan(s)) };
 }
 
 // The tasks built, as a give-back names them: `task m ("title")` in number order, joined by "; ", null when none. While a

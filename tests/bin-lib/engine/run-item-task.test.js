@@ -915,7 +915,7 @@ for (const [name, verdict] of [['a replan', { kind: 'replan', missing: { doneWhe
   });
 }
 
-test('a split of a task the Build-time split made goes on with the split, and a give-back at Plan names the tasks built', async (t) => {
+test('a split of a task the Build-time split made goes on with the split, and a give-back after it goes at Build, naming the tasks built', async (t) => {
   const w = await splitAtCheck(t);
   t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'split', tasks: [3] }));
   const atSplit = (s, cp) => (checkpointMod.phaseOf(cp) === 'split' ? { end: 'at-split', reason: null } : null);
@@ -926,7 +926,19 @@ test('a split of a task the Build-time split made goes on with the split, and a 
   t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'give-back-need', task: 2, word: 'network', words: 'fetches a page' }));
   const r = await runToTest(w2);
   assert.deepStrictEqual([r.end, r.need], ['given-back', 'network'], JSON.stringify(r));
-  assert.deepStrictEqual(seen.map(({ where, built }) => [where, built]), [['plan', BUILT_WORDS]]);
+  assert.deepStrictEqual(seen.map(({ where, built }) => [where, built]), [['build', BUILT_WORDS]]);
+});
+
+test('a give-back-need during a Build-time split with tasks built posts a comment that names them, not "Nothing was built."', async (t) => {
+  const w = await splitAtCheck(t);
+  t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'give-back-need', task: 2, word: 'network', words: 'fetches a page' }));
+  const r = await runToTest(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'network'], JSON.stringify(r));
+  const posted = w.comments.filter((c) => /engine-given-back|gives this item back/.test(String(c.body)));
+  assert.strictEqual(posted.length, 1, JSON.stringify(w.comments));
+  assert.match(posted[0].body, /gives this item back at Build/);
+  assert.ok(posted[0].body.includes(BUILT_WORDS), posted[0].body);
+  assert.ok(!/Nothing was built/.test(posted[0].body), posted[0].body);
 });
 
 test('a task whose done-when is already met ends done with no edit: nothing is committed and its own Test decides', async (t) => {
