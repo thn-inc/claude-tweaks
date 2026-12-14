@@ -146,14 +146,15 @@ function materialOf(s, cp, { forWorker = false } = {}) {
 // pull request and `allowed`, a conflict names the new branch); `resetTrips` (a `change` answer only) skips the third-trip
 // check and starts the count again from zero. A trip back always leaves the item not tested. `startCard` is the card that
 // belongs to `startTree` when the caller keeps a recorded start (a `change` answer to a hold raised at Build keeps both as
-// recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested.
-async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
+// recorded); absent, the card the last worker left, which belongs to a tree that was judged or tested. `task` (the medium
+// route's whole-change Test only) is the task the trip goes back to, in place of the current one.
+async function tripBack(s, cp, { reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note, task }) {
   if (!shapes.SENT_BACK_REASONS.includes(reason)) throw new Error(`${reason} is not a sent-back reason`);
   // a hold at the plan station (plan · write, or plan · split's no-valid-card) runs the planner again, never Build
   if ([PLAN_WRITE, PLAN_SPLIT].some((w) => keyOf(where) === keyOf(w))) return planAgain(s, { reason, where, tryNo, material, patch });
   // the medium route's trips are a task's and the item's (#7023): the task being built goes back, never the whole item
   if (cp.route === 'medium' && TASK_TRIP_REASONS.includes(reason)) {
-    return taskTrip(s, cp, { n: checkpoint.tasksOf(cp).current, reason, where, tryNo, startTree, startCard: keptCard, material, added, patch, resetTrips, note });
+    return taskTrip(s, cp, { n: task === undefined ? checkpoint.tasksOf(cp).current : task, reason, where, tryNo, startTree, startCard: keptCard, material, added, patch, resetTrips, note });
   }
   if (!resetTrips && cp.roundTrips >= s.proc.roundTrips) {
     // the failing output the trip would have handed over, for the deputy (#6815); one that cannot be had is none
@@ -892,7 +893,7 @@ function sharedOf(s, admitted, step) {
 
 async function taskPhase(s, cp) {
   // a split's plan check has passed: the tasks after the split task are renumbered to the plan it wrote, in one write that
-  // clears `split`. This relies on the passed plan check leaving `last` at plan · check (plan-check.js's split phase); before
+  // clears `split`. This relies on the passed plan check leaving `last` at plan · check (planCheckPhase's move); before
   // the split has begun (a kill after splitPath's split write), `last` is still build · task and the split is asked again.
   // A waiting split anywhere else is a state no move writes: it fails loudly rather than never renumbering.
   const pending = checkpoint.tasksOf(cp).split;
@@ -1021,8 +1022,9 @@ function taskPassed(s, cp, { plan, ms, fields }) {
 
 // A trip back to task n: tripBack's for the medium route. Past the task's limit or the item's (limits.medium), the hold
 // instead; a `change` answer (`resetTrips`) sets both counts to 0 and keeps the tasks built. With no task current (every
-// task built: the whole change's Test, or a change at Review or Merge) the last task goes back; the trip's own move takes it
-// out of `built`, so nothing changes before the trip is taken, and its Test marks it built again.
+// task built: a change at Review or Merge) the last task goes back; the trip's own move takes it out of `built`, so nothing
+// changes before the trip is taken, and its Test marks it built again. The whole change's Test names its task (`n`, testPhase):
+// a hold for a task that is not current makes it current first, so a `change` answer goes back to it, and `built` stays.
 async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   let plan;
   try { plan = writtenPlan(s); } catch (err) {
@@ -1034,7 +1036,10 @@ async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, st
   const { tripsPerTask, tripsPerItem } = s.proc.limits.medium;
   const tasks = checkpoint.tasksOf(cp);
   const used = tasks.trips[n] || 0;
-  if (!resetTrips && (used >= tripsPerTask || tasks.itemTrips >= tripsPerItem)) return taskHold(s, { n, plan, tasks, reason, where, material });
+  if (!resetTrips && (used >= tripsPerTask || tasks.itemTrips >= tripsPerItem)) {
+    if (tasks.current !== n) put(s, { tasks: { ...tasks, current: n } });
+    return taskHold(s, { n, plan, tasks, reason, where, material });
+  }
   const visit = (cp.visit || 1) + 1;
   let startCard;
   try {
@@ -1063,6 +1068,19 @@ function eventsSincePlanned(s) {
   const mine = deputyDay.readEvents(s.dir).filter((e) => e && typeof e === 'object' && e.repo === s.slug && e.item === s.number);
   const from = mine.map((e) => e.kind).lastIndexOf('planned');
   return from < 0 ? [] : mine.slice(from);
+}
+
+// The task a failure of the whole change's Test goes back to (#7023): the highest-numbered task whose tests or files name a
+// failing block's file, read in the working copy as limits.namesFile reads it; else the last task.
+function taskOfFailure(plan, output, workDir) {
+  const files = [];
+  if (typeof output === 'string' && output !== '') {
+    const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) }); // twice the output holds every block whole
+    collector.feed(output);
+    for (const block of collector.result().blocks) if (block.file !== '(file not named)') files.push(block.file);
+  }
+  const named = plan.tasks.filter((t) => [...t.tests, ...t.files].some((c) => files.some((f) => limitsMod.namesFile(f, c, workDir))));
+  return named.length === 0 ? plan.tasks.length : Math.max(...named.map((t) => t.n));
 }
 
 // The first failure block of a failing output (failing-output.js): its file ('' when not named) and the test's name. null: none.
@@ -1235,8 +1253,9 @@ async function updateFromMain(s, cp) {
 
 // On the medium route (#7023) a task's own Test follows its commit (`build · commit`), and one of the whole change follows the
 // last task's (`test · affected` try 0). A task's pass marks it built and moves to the next task or the whole change's Test;
-// the whole change's pass is today's. A failure is a trip back for the task (taskTrip): the whole change's, for now, the last
-// task's, taken out of `built` only by the trip's own move.
+// the whole change's pass is today's. A failure is a trip back for the task (taskTrip): the whole change's, the task its
+// failing files name (taskOfFailure, a read only: nothing is written before the sandbox and base checks), taken out of
+// `built` only by the trip's own move.
 async function testPhase(s, cp) {
   const admitted = checkpoint.readAdmit(s.itemDir);
   const medium = cp.route === 'medium';
@@ -1281,7 +1300,8 @@ async function testPhase(s, cp) {
   const interruptedMove = (reason) => runnerInterrupted(s, cp, AFFECTED, 1, reason);
   if (stop || r.outcome === 'interrupted') return interruptedMove(stop ? stopReason(s.signal) : r.reason);
   if (r.outcome === 'failed') {
-    const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [] });
+    const task = medium && !perTask ? taskOfFailure(plan, r.output, testCtx.workDir) : undefined;
+    const trip = () => tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output }), added: [], task });
     // a checkpoint admitted before `base` was recorded has none to compare against: it takes the trip it took before #6572
     if (typeof cp.base !== 'string') return trip();
     // a changed test that the sandbox itself refuses goes back with the table's note, before any base comparison (#7016);
@@ -1297,7 +1317,7 @@ async function testPhase(s, cp) {
       s.say(`${stepColumn(AFFECTED)}the sandbox-refusal check was skipped: ${messageOf(err)}`);
     }
     if (refusal) {
-      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, 'limit-note': refusal.note }), added: [], note: refusal.name });
+      return tripBack(s, cp, { reason: 'tests-failed', where: AFFECTED, tryNo: 1, startTree: tree, material: () => ({ ...materialOf(s, cp), 'failing-output': r.output, 'limit-note': refusal.note }), added: [], note: refusal.name, task });
     }
     // the item's tests failed: the same command on the base says whether the failure is the item's or the setup's (#6572)
     const command = baseTest.baselineCommand(admitted.projectCard);
@@ -1378,7 +1398,9 @@ async function testPhase(s, cp) {
     return waitsOnBase();
   }
   if (perTask) return taskPassed(s, cp, { plan, ms, fields });
-  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields) }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
+  // a whole-change hold's task, current while it waited (taskTrip), is current no more once a run-again passes
+  const notCurrent = medium && checkpoint.tasksOf(cp).current !== null ? { tasks: { ...checkpoint.tasksOf(cp), current: null } } : {};
+  mv(s, { engine: null, ends: [], last: { ...AFFECTED, try: 1 }, restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields), ...notCurrent }, { kind: 'finished', ...base, outcome: 'passed', ms, ...fields });
   s.say(`test · affected      passed · ${minutes(ms)}`);
   return null;
 }

@@ -313,6 +313,134 @@ test('the whole-change Test failing on the item sends the last task back, out of
   validAll(w);
 });
 
+// The whole change's Test (#7023): a failure goes back to the highest-numbered task whose tests or files name a failing file.
+const namingPlan = (file) => ({ v: 1, tasks: [1, 2, 3, 4, 5].map((n) => aTask(n, n === 2 || n === 4 ? { tests: [file] } : {})) });
+const SHARED_TEST = 'tests/report-summary.test.js';
+
+test('AC9.1: the whole-change Test failing on a test file named in the tests of tasks 2 and 4 trips task 4', async (t) => {
+  const w = await mediumAtCheck(t, { plan: namingPlan(SHARED_TEST) });
+  w.queue.push(...edits(6));
+  // the test command names the file by its path in the working copy, as node --test does
+  w.testQueue.push(pass(), pass(), pass(), pass(), pass(), failed(specFail(path.join(w.workDir, SHARED_TEST), 'a week with no items')));
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n, e.task.of]), [['test', 'affected', 'tests-failed', 4, 5]]);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-3-3', 'task-7-4-4', 'task-7-5-5', 'task-7-4-6']);
+  const cp = w.cp();
+  assert.deepStrictEqual([...cp.tasks.built].sort(), [1, 2, 3, 4, 5]);
+  assert.deepStrictEqual([cp.tasks.current, cp.tasks.trips, cp.tasks.itemTrips], [null, { 4: 1 }, 1]);
+  validAll(w);
+});
+
+// Tasks 1 to 3 pass, task 4 fails its own Test twice (two trips) then passes, task 5 passes, and the whole change fails on
+// the test file tasks 2 and 4 name: task 4 has no trip left.
+async function heldWholeOnTask4(t) {
+  const w = await mediumAtCheck(t, { plan: namingPlan(SHARED_TEST) });
+  w.queue.push(...edits(8)); // the last one for task 4's visit after a change answer
+  const own = failed(specFail('tests/a.test.js', 'one thing'));
+  w.testQueue.push(pass(), pass(), pass(), own, own, pass(), pass(), failed(specFail(SHARED_TEST, 'a week with no items')));
+  const r = await runToTest(w);
+  return { w, r };
+}
+
+test('AC9.2: with task 4 at 2 trips the item is held at Test naming task 4', async (t) => {
+  const { w, r } = await heldWholeOnTask4(t);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  assert.strictEqual(taskLaunches(w, 4).length, 3, 'no fourth visit for task 4');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 2);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step, held.reason], ['test', 'affected', 'third-trip-back']);
+  const body = String(heldComment(w).body);
+  assert.ok(body.includes('task 4 of 5, from the plan: "the step 4"'), body);
+  assert.ok(body.includes(`2 trips back for this task, of at most ${tripsPerTask} · failing: ${SHARED_TEST} › a week with no items`), body);
+  assert.ok(body.includes('task 4 is tried again with your note'), body);
+  const cp = w.cp();
+  assert.strictEqual(cp.tasks.current, 4, 'the hold names task 4, so a change answer goes to it');
+  assert.deepStrictEqual(cp.tasks.trips, { 4: 2 });
+  validAll(w);
+});
+
+test('Review Focus 5: a failing file no task names trips the last task', async (t) => {
+  const w = await mediumAtCheck(t, { plan: { v: 1, tasks: [aTask(1, { tests: ['tests/one.test.js'] }), aTask(2), aTask(3, { tests: ['tests/three.test.js'] })] } });
+  w.queue.push(...edits(4));
+  w.testQueue.push(pass(), pass(), pass(), failed(specFail(path.join(w.workDir, 'tests/nobody.test.js'), 'a thing no task wrote')));
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.reason, e.task.n]), [['tests-failed', 3]]);
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-3-3', 'task-7-3-4']);
+});
+
+const answerChange = (w, note, id = 9000) => {
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id, login: 'boss', type: 'User', body: `/answer change ${note}` });
+};
+
+test('AC6.1: a held medium item answered change <note>, whose task then fails once more, takes one trip back, not a new hold', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(...edits(9));
+  const bad = failed(specFail('tests/report-summary.test.js', 'a week with no items'));
+  w.testQueue.push(pass(), pass(), bad, bad, bad);
+  assert.strictEqual((await runToTest(w)).end, 'held');
+  answerChange(w, 'mind the empty week');
+  w.testQueue.push(bad); // task 3's visit after the change fails once more; then every Test passes
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.reason, e.task.n]), [['tests-failed', 3], ['tests-failed', 3], ['change', 3], ['tests-failed', 3]]);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 1);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.tasks.trips[3], cp.tasks.itemTrips], [1, 1]);
+  assert.deepStrictEqual([...cp.tasks.built].sort(), [1, 2, 3, 4, 5]);
+});
+
+test('a whole-change hold naming task 4, answered change, launches task 4', async (t) => {
+  const { w } = await heldWholeOnTask4(t);
+  const before = w.events().length;
+  answerChange(w, 'mind the empty week');
+  assert.strictEqual((await runToTest(w)).end, 'tested');
+  const started = w.events().slice(before).filter((e) => e.kind === 'started' && e.station === 'build' && e.step === 'task');
+  assert.strictEqual(started[0].task.n, 4);
+  const cp = w.cp();
+  assert.deepStrictEqual([...cp.tasks.built].sort(), [1, 2, 3, 4, 5], 'task 4 is in built once after its pass');
+  assert.strictEqual(cp.tasks.current, null);
+});
+
+test('a whole-change hold naming task 4, answered run-again, whose Test then passes, reaches Review with task 4 built and none current', async (t) => {
+  const { w } = await heldWholeOnTask4(t);
+  const launched = w.launches.length;
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer run-again' });
+  assert.strictEqual((await runToTest(w)).end, 'tested');
+  assert.strictEqual(w.launches.length, launched, 'no worker');
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.last, { station: 'test', step: 'affected', try: 1 });
+  assert.deepStrictEqual([[...cp.tasks.built].sort(), cp.tasks.current], [[1, 2, 3, 4, 5], null]);
+});
+
+test('AC16.1: the task named in the hold is tried again with the note', async (t) => {
+  const { w } = await heldWholeOnTask4(t);
+  const launched = w.launches.length;
+  answerChange(w, 'mind the empty week');
+  await runToTest(w);
+  const after = w.launches.slice(launched);
+  assert.ok(/^task-7-4-\d+$/.test(after[0].name), after[0].name);
+  assert.ok(after[0].input.includes('mind the empty week'), after[0].input);
+  const sent = w.events().filter((e) => e.kind === 'sent-back').pop();
+  assert.deepStrictEqual([sent.reason, sent.task.n], ['change', 4]);
+});
+
+test('AC16.2: the tasks already built are not built again', async (t) => {
+  const { w } = await heldWholeOnTask4(t);
+  const launched = w.launches.length;
+  answerChange(w, 'mind the empty week');
+  assert.strictEqual((await runToTest(w)).end, 'tested');
+  assert.deepStrictEqual(w.launches.slice(launched).map((l) => l.name.replace(/-\d+$/, '')), ['task-7-4']);
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.tasks.trips[4], cp.tasks.itemTrips], [0, 0]);
+});
+
 test('a medium item held at Review after every task is built, answered change, launches the last task with the note', async (t) => {
   const w = await mediumAtCheck(t, { plan: aPlan(2) });
   w.queue.push(...edits(3));
