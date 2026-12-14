@@ -344,6 +344,46 @@ async function heldWholeOnTask4(t) {
   return { w, r };
 }
 
+test('a kill after the whole-change hold makes task 4 current and before the hold is asked: a second engine holds once, naming task 4, with no extra trip', async (t) => {
+  const w = await mediumAtCheck(t, { plan: namingPlan(SHARED_TEST) });
+  w.queue.push(...edits(7));
+  const own = failed(specFail('tests/a.test.js', 'one thing'));
+  const whole = failed(specFail(SHARED_TEST, 'a week with no items'));
+  w.testQueue.push(pass(), pass(), pass(), own, own, pass(), pass(), whole);
+  const real = checkpointMod.writeCheckpoint;
+  let killed = false;
+  t.mock.method(checkpointMod, 'writeCheckpoint', (dir, cp, now) => {
+    const out = real(dir, cp, now);
+    const atWhole = cp.last && cp.last.station === 'test' && cp.last.step === 'affected' && cp.last.try === 0;
+    if (!killed && atWhole && cp.tasks && cp.tasks.current === 4 && !cp.asking) {
+      killed = true; // the put is on disk; the hold's own writes never happen
+      throw new Error('killed');
+    }
+    return out;
+  });
+  const first = await runToTest(w);
+  assert.strictEqual(first.end, 'faulted');
+  assert.ok(killed);
+  assert.ok(!w.events().some((e) => e.kind === 'held'));
+  assert.ok(!w.comments.some((c) => /engine-question/.test(String(c.body))));
+  t.mock.restoreAll();
+  const launched = w.launches.length;
+  secondEngine(w);
+  w.testQueue.push(whole); // the whole change's Test runs again and fails again
+  const r = await runToTest(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
+  assert.strictEqual(w.launches.length, launched, 'no worker after the kill');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 1);
+  assert.strictEqual(w.comments.filter((c) => /engine-question/.test(String(c.body))).length, 1);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => e.task.n), [4, 4], 'task 4\'s own two trips, none for the whole change');
+  assert.ok(String(heldComment(w).body).includes('task 4 of 5, from the plan: "the step 4"'));
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.tasks.current, cp.tasks.trips, cp.tasks.itemTrips], [4, { 4: 2 }, 2]);
+  assert.deepStrictEqual([...cp.tasks.built].sort(), [1, 2, 3, 4, 5]);
+  validAll(w);
+});
+
 test('AC9.2: with task 4 at 2 trips the item is held at Test naming task 4', async (t) => {
   const { w, r } = await heldWholeOnTask4(t);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);

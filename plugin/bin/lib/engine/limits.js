@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { NEEDS_WORDS, NEED_SANDBOX, NEED_OTHER, parseNeeds, result } = require('./shapes');
-const { createFailureCollector, MAX_NAME } = require('./failing-output');
+const { blocksOf, MAX_NAME } = require('./failing-output');
 
 const LIMITS_PATH = path.join(__dirname, '..', '..', '..', 'engine', 'limits.json');
 const REFUSAL_KEYS = ['name', 'pattern', 'note'];
@@ -73,9 +73,7 @@ function namesFile(file, candidate, workDir) {
 // copy the test ran in. The note is the table's, never composed here.
 function sandboxRefusal({ output, changed, refusals, workDir }) {
   if (typeof output !== 'string' || !Array.isArray(changed) || !Array.isArray(refusals)) return null;
-  const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) }); // a kept block counts its file name too: twice the output holds every block whole
-  collector.feed(output);
-  for (const block of collector.result().blocks) {
+  for (const block of blocksOf(output)) {
     if (block.file === '(file not named)') continue;
     if (!changed.some((c) => namesFile(block.file, c, workDir))) continue;
     const lines = block.text.split('\n');

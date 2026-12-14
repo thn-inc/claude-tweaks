@@ -105,7 +105,7 @@ const taskMod = require('./task');
 const planCheck = require('./plan-check');
 const report = require('./report');
 const deputyDay = require('./deputy-day');
-const { createFailureCollector } = require('./failing-output');
+const { blocksOf } = require('./failing-output');
 const { pathReason } = require('./door');
 const { loadRelease } = require('./release');
 const { redactOrWithhold } = require('../walkthrough/redact');
@@ -1025,6 +1025,10 @@ function taskPassed(s, cp, { plan, ms, fields }) {
 // task built: a change at Review or Merge) the last task goes back; the trip's own move takes it out of `built`, so nothing
 // changes before the trip is taken, and its Test marks it built again. The whole change's Test names its task (`n`, testPhase):
 // a hold for a task that is not current makes it current first, so a `change` answer goes back to it, and `built` stays.
+// The same put covers a hold with no task current (n = of: a trip asked at Review or Merge; today only a `change` comes from
+// there, and it never holds): current = of stays until the trip an answer takes and that task's Test pass, or the next
+// whole-change Test pass, clears it. Harmless: with current null tripBack would send the last task back anyway, and `built`
+// is untouched.
 async function taskTrip(s, cp, { n: current, reason, where, tryNo, startTree, startCard: keptCard, material, added, patch = {}, resetTrips = false, note }) {
   let plan;
   try { plan = writtenPlan(s); } catch (err) {
@@ -1073,12 +1077,8 @@ function eventsSincePlanned(s) {
 // The task a failure of the whole change's Test goes back to (#7023): the highest-numbered task whose tests or files name a
 // failing block's file, read in the working copy as limits.namesFile reads it; else the last task.
 function taskOfFailure(plan, output, workDir) {
-  const files = [];
-  if (typeof output === 'string' && output !== '') {
-    const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) }); // twice the output holds every block whole
-    collector.feed(output);
-    for (const block of collector.result().blocks) if (block.file !== '(file not named)') files.push(block.file);
-  }
+  const blocks = typeof output === 'string' && output !== '' ? blocksOf(output) : [];
+  const files = blocks.map((b) => b.file).filter((f) => f !== '(file not named)');
   const named = plan.tasks.filter((t) => [...t.tests, ...t.files].some((c) => files.some((f) => limitsMod.namesFile(f, c, workDir))));
   return named.length === 0 ? plan.tasks.length : Math.max(...named.map((t) => t.n));
 }
@@ -1086,9 +1086,7 @@ function taskOfFailure(plan, output, workDir) {
 // The first failure block of a failing output (failing-output.js): its file ('' when not named) and the test's name. null: none.
 function firstFailing(output) {
   if (typeof output !== 'string' || output === '') return null;
-  const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) });
-  collector.feed(output);
-  const block = collector.result().blocks[0];
+  const block = blocksOf(output)[0];
   if (!block) return null;
   const head = (block.text.split('\n').find((l) => !/^\s*test at /.test(l)) || '').trim();
   const name = head.replace(/^✖\s*/, '').replace(/^not ok \d+\s*(?:-\s*)?/, '').replace(/ \(\d+(?:\.\d+)?ms\)$/, '');
