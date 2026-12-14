@@ -3660,9 +3660,12 @@ function redirectRawTargets(t, quoting) {
     const kk = kindsAt(k);
     if (kk) return bareGtAfterStart(t[k], kk);
     const info = amb ? amb.get(k) : null;
-    if (!kindsOf || !info || typeof t[k] !== 'string') return -1;
+    if (!kindsOf || typeof t[k] !== 'string' || typeof quoting.raw[k] !== 'string') return -1;
+    // f15: a value without whitespace leaves no ambiguity record, so the cut is trusted when the
+    // text up to it and the `>` itself survived the substitution unchanged.
     const rc = bareGtAfterStart(quoting.raw[k], kindsOf[k]);
-    return rc > 0 && rc < info.at && t[k].slice(0, rc) === quoting.raw[k].slice(0, rc) ? rc : -1;
+    if (rc <= 0 || (info && rc >= info.at)) return -1;
+    return t[k].slice(0, rc + 1) === quoting.raw[k].slice(0, rc + 1) ? rc : -1;
   };
   // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
   let later = [];

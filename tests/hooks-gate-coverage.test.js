@@ -4569,4 +4569,7 @@ test('#4211: a later >&file piece resolves like the first one; a later fd dup do
   // f12: a whitespace-valued reference after the cut makes only the later piece ambiguous.
   assert.deepStrictEqual(fileWriteTargets("V='x y'; echo x>& /main/leak>$V", '/r'), w('/main/leak'));
   assert.deepStrictEqual(fileWriteTargets("V='x y'; echo x>ok>& /main/leak>$V", '/r'), w('ok', '/main/leak'));
+  // f15: a plain (whitespace-free) reference after the cut leaves no ambiguity record.
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>& ok>$WT/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>& ok>$WT/leak', '/r'), w('ok', 'ok', '/main/leak'));
 });
