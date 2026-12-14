@@ -15,7 +15,6 @@ const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
 const { go, edit, secondEngine } = require('./run-item-harness');
-const { readText } = require('../../helpers/read-skill');
 
 const proc = shapes.loadProcess();
 const { tripsPerItem } = proc.limits.medium;
@@ -184,7 +183,7 @@ test('a continued try sizes its earlier-try: a change that fits exactly without 
   checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp0, { route: 'medium', models: modelsFor(proc, {}, 'medium'), planState: 'written', last: AT_CHECK, ends: [] }), new Date(w.now));
   const card = cardText('done');
   // the diff's characters that fill the read's room to the last token beside the brief, the card and the plan
-  const brief = readText(path.join(shapes.BRIEFS_DIR, 'review.md'));
+  const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8');
   const plan = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
   const { sizes } = review.reviewInput({ proc, brief, card, material: { diff: '', plan }, route: 'medium' });
   const fixed = [sizes.brief, sizes.card, sizes.material.plan].reduce((n, chars) => n + shapes.tokensFor(chars, proc.fit.charsPerToken), 0);
@@ -432,6 +431,7 @@ test('AC2.1: a note on an item already at 6 trips', async (t) => {
   assert.strictEqual(sentBack(w).length, 0);
   assert.ok(!('reviewFix' in w.cp()));
   assert.deepStrictEqual(w.cp().question.offers, ['change', 'stop']);
+  assert.ok(w.comments.some((c) => String(c.body).includes(`Checked by code: the item has made ${tripsPerItem} of its ${tripsPerItem} trips back (1 more would pass it)`)), w.comments.map((c) => c.body).join('\n---\n'));
   validAll(w);
 });
 
@@ -444,4 +444,30 @@ test('AC2.2: two notes with one trip left', async (t) => {
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'held').map((e) => [e.station, e.step, e.reason]), [['review', 'read', 'third-trip-back']]);
   assert.strictEqual(sentBack(w).length, 0);
   assert.strictEqual(w.cp().tasks.itemTrips, tripsPerItem - 1);
+  assert.ok(w.comments.some((c) => String(c.body).includes(`Checked by code: the item has made ${tripsPerItem - 1} of its ${tripsPerItem} trips back (2 more would pass it)`)), w.comments.map((c) => c.body).join('\n---\n'));
+});
+
+test('a note task whose fix range cannot be recorded at its Test pass waits on the setup, never faults', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  w.queue.push(writes({ 'src/b.js': 900 }));
+  const real = checkpointMod.readCard;
+  let failed = 0;
+  t.mock.method(checkpointMod, 'readCard', (item) => {
+    const cp = checkpointMod.readCheckpoint(item);
+    if (cp && cp.last.station === 'build' && cp.last.step === 'commit' && checkpointMod.tasksOf(cp).current === 6) { failed += 1; throw new Error('the card cannot be read'); }
+    return real(item);
+  });
+  const r = await go(w, { deps: { beforeStep: afterTest } });
+  assert.strictEqual(r.end, 'waiting');
+  assert.strictEqual(failed, 1);
+  const waiting = w.events().filter((e) => e.kind === 'waiting');
+  assert.ok(waiting.some((e) => e.station === 'test' && e.step === 'affected' && /the review note's fix could not be recorded: the card cannot be read/.test(e.text)), JSON.stringify(waiting));
+  assert.ok(!w.events().some((e) => e.kind === 'finished' && e.station === 'test' && e.task && e.task.n === 6), 'no pass is recorded without its fix range');
+  assert.strictEqual(w.cp().engine, null);
+  t.mock.restoreAll();
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  assert.deepStrictEqual(w.cp().reviewFix.notes[0].files, ['src/b.js']);
+  assert.ok(!w.events().some((e) => e.kind === 'interrupted'), 'no restart is counted');
 });
