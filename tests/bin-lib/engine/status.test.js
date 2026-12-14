@@ -2308,6 +2308,19 @@ test('#7021: a medium item at the workspace shows plan · write as its next step
   assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
 });
 
+test('#7022: a medium item at the plan check, a split or the first task shows that step as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  const at = (last, extra) => {
+    checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', ends: [], ...extra, last: { ...cp.last, ...last } }, now(w));
+    return parts(ask(w)).sections[1];
+  };
+  assert.strictEqual(at({ station: 'plan', step: 'write', try: 1 }, { planState: 'written' }), '  acme/widgets #7   plan · check   at its checkpoint');
+  assert.strictEqual(at({ station: 'plan', step: 'split', try: 0 }, { splitting: 2 }), '  acme/widgets #7   plan · split   at its checkpoint');
+  assert.strictEqual(at({ station: 'plan', step: 'check', try: 0 }, {}), '  acme/widgets #7   build · task   at its checkpoint');
+});
+
 test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {
   const w = world(t);
   orderClose.recordClosed(w.dir, { repo: 'thn-inc/claude-tweaks', number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' });
