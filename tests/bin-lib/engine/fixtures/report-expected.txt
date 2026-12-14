@@ -48,6 +48,10 @@ deputy · last 7 days
     drafts: 1 · sent as written 1 · edited 0 · not used 0 · waiting 0
     of the 1 sent: 0 merged · 0 held again · 0 stopped · 1 open
 
+the door · same period
+  given back, by need                   network 1 · tool 0 · sandbox 0 · large 0 · remove or rename 0 · protected 0 · github 0
+    at Plan 1 · at Build 0              spent 0.08 on them
+
 small items merged in the period, by lane     engine 0 · v6 session lane 2
 named by the maintainer, not counted above    0 items, median —
 credential waits: not measured, the loop took no item under the hub's identity
