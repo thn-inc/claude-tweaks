@@ -713,9 +713,10 @@ function silenceFault(s, cp, where) {
 // task first becomes current in plan order once the tasks it comes after are built: its `from` is written then (a try, a trip
 // back, a change or a run-again keep it), its card is none and its material the item's own. A visit is a fresh build.task
 // worker (task.js), then the checks and the commit Build has, then the task's Test.
-// A task's change is what it changed itself, never what main brought in: a merge from main while the task is current (a visit's
-// branch update, a red base's, a run-again's) moves `from` to the merge and keeps the files the task had changed before it in
-// `kept` (step-start.js reanchorPatch), so the task's files are `kept` and those from `from` to its tree (taskChanged). The checks
+// A task's change is what it changed itself, never what main brought in: every merge from main into the branch (a visit's
+// update, a red base's, a run-again's, a merge answer's), with a task current or after every task is built (when `from` and
+// `kept` are still the last task's, built tasks keeping them), moves `from` to the merge and keeps the files the task had
+// changed before it in `kept` (step-start.js reanchorPatch), so the task's files are `kept` and those from `from` to its tree (taskChanged). The checks
 // after a visit read its screens and conventions from `from` only: the files in `kept` were checked by the visit that changed
 // them. A trip to a fresh branch cut from main (a change after the merge) starts the task again at that branch's commit.
 
@@ -728,7 +729,8 @@ const keptOf = (cp) => checkpoint.tasksOf(cp).kept || [];
 const withKept = (cp, changed) => [...new Set([...keptOf(cp), ...changed])].sort();
 // The task's files at `tree`: those it changed before a merge from main, and those from `from` to the tree.
 const taskChanged = (s, cp, tree) => withKept(cp, workspace.changedFiles({ ...at(s), base: taskBase(cp), tree }));
-// A task's tasks entry without the files of a task before it: a task that becomes current, or is built.
+// A tasks entry without the files of the task before: what a task that becomes current starts from. A built task keeps its
+// `from` and `kept`: the last task's are what a trip after every task is built sends back.
 const ownTasks = (t) => { const { kept: _kept, ...rest } = t; return rest; };
 
 // The output streams of task n's workers, oldest first (task-{item}-{n}-{starts}).
@@ -851,7 +853,7 @@ function taskPassed(s, cp, { plan, ms, fields }) {
   const built = tasks.built.includes(n) ? tasks.built : [...tasks.built, n];
   const next = plan.tasks.some((t) => !built.includes(t.n));
   mv(s, {
-    engine: null, ends: [], last: next ? { ...TASK, try: 0 } : { ...AFFECTED, try: 0 }, tasks: { ...ownTasks(tasks), built, current: null },
+    engine: null, ends: [], last: next ? { ...TASK, try: 0 } : { ...AFFECTED, try: 0 }, tasks: { ...tasks, built, current: null },
     restarts: without(cp.restarts, [keyOf(AFFECTED), 'silences']), ...(cp.baseRed ? { baseRed: null } : {}), ...visitCount(cp, fields),
   }, { kind: 'finished', ...AFFECTED, try: 1, outcome: 'passed', ms, ...fields, task: { n, of } });
   s.say(`${stepColumn(AFFECTED)}task ${n} of ${of} passed · ${minutes(ms)}`);
