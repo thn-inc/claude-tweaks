@@ -282,7 +282,8 @@ function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGive
     spend,
     engineMerged: basics.engineMerged,
     laneMerged,
-    laneOlder: laneIn === null ? null : laneIn.filter((x) => x.olderRelease === true).length,
+    // null when the claims could not be read for any of the entries: an unknown count, not zero
+    laneOlder: laneIn === null || laneIn.some((x) => x.olderRelease === null) ? null : laneIn.filter((x) => x.olderRelease === true).length,
     laneGivenBack: laneGiven,
     laneGivenMerged: laneIn === null ? null : laneIn.filter((x) => x.givenBack === true && items.some((f) => f.key === x.key)).length,
     medianPoints: basics.medianPoints,
@@ -641,7 +642,7 @@ function failingBaseIssues({ github, slug }) {
 // (that is when bases.json's failing.since is set), to its `cleared` event (an open one to `now`, at most the window's end); its verdict is the last
 // `changed` it was given, and only main and machine episodes count in mainChanged and machineChanged. The issue of an episode is the one whose marker names
 // the sha7 of the base on any waiting event of the episode (one search per repository); none matches, and the row has no issue (number, rounds and points null).
-// readyAfterMs: readyAt's time for the issue minus the episode's start (null when never, not read or no issue). rounds and points come from the issue's
+// readyAfterMs: readyAt's time for the issue minus the episode's start (null when never made ready or no issue; { notRead } when readyAt was not read). rounds and points come from the issue's
 // fixRuns rows (points: the sum of the numeric ones, null when no row has one). Items kept: items of the repository taken before the episode ended, not landed
 // or stopped before it began and with no question open at its start; kept time is the episode's span; questions are the `held` events in it.
 // -> { mainChanged, machineChanged, issues: [{ repo, number, readyAfterMs, rounds, points, itemsKept, keptMs, questions }] } | { notRead }
@@ -684,10 +685,11 @@ function failingDays({ facts, window, bases, readyAt, now, githubFor, markerIssu
       const end = ep.end === null ? Math.min(nowMs, to) : ep.end;
       const stored = number !== null && entry && entry.fixRuns && Array.isArray(entry.fixRuns[String(number)]) ? entry.fixRuns[String(number)].filter((r) => r !== null && typeof r === 'object') : [];
       const pointed = stored.filter((r) => typeof r.points === 'number' && Number.isFinite(r.points));
-      const ready = number !== null && readyAt instanceof Map ? readyAt.get(`${repo}#${number}`) : null;
+      // readyAt that was not read ({ notRead }) is not "never made ready": the row says it was not read
+      const ready = number === null ? null : (readyAt instanceof Map ? readyAt.get(`${repo}#${number}`) : { notRead: readyAt && readyAt.notRead });
       out.issues.push({
         repo, number,
-        readyAfterMs: typeof ready === 'string' ? Date.parse(ready) - ep.start : null,
+        readyAfterMs: typeof ready === 'string' ? Date.parse(ready) - ep.start : (ready !== null && typeof ready === 'object' ? ready : null),
         rounds: number === null ? null : stored.length,
         points: pointed.length ? sum(pointed.map((r) => r.points)) : null,
         itemsKept: items.filter((x) => x.f.repo === repo && x.taken <= end && (x.ended === null || x.ended >= ep.start) && !heldAt(x.f, ep.start)).length,
@@ -709,7 +711,7 @@ function workflowRuns({ github, slug, date }) {
 
 // The "engine sandbox" check row (#7029). since: the oldest commit date at which any repository's workflow file holds the job (Settled reading 9), null when
 // none does (the row prints `not in any repository`; no run is read then). Counted over the window: distinct pull requests with a failed pull_request
-// run; failed push runs on main at a sha in passedBases (a Set or array of shas the engine recorded passing); failed push runs on main titled
+// run; failed runs on main (any event but pull_request: push, schedule, a manual run) at a sha in passedBases (a Set or array of shas the engine recorded passing); failed such runs on main titled
 // `chore(main): release`. -> { since, redBeforeMerge, redWhileBasePassed, redAfterRelease } | { notRead }
 function readSandboxCheck({ githubFor, repos, window, passedBases }) {
   if (!window || window.state !== 'on') throw new TypeError('readSandboxCheck: the window must be one that is on');
@@ -734,7 +736,7 @@ function readSandboxCheck({ githubFor, repos, window, passedBases }) {
     }
   }
   const prs = new Set(failed.filter((r) => r.event === 'pull_request').map((r) => `${r.repo}#${Array.isArray(r.pull_requests) && r.pull_requests[0] ? r.pull_requests[0].number : r.head_branch}`));
-  const onMain = failed.filter((r) => r.event === 'push' && r.head_branch === 'main');
+  const onMain = failed.filter((r) => r.event !== 'pull_request' && r.head_branch === 'main');
   return {
     since,
     redBeforeMerge: prs.size,
@@ -752,7 +754,7 @@ function routeAll({ facts, window, totalOf, workerEvents, blockTokens, small, me
   const route = routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small, medium, lane: reads.lane, now });
   const scoring = scoringFigures(stamps);
   return {
-    window, lane: reads.lane, route, scoring, mediumBase: medium,
+    window, lane: reads.lane, claims: reads.claims, route, scoring, mediumBase: medium,
     allIn: allInFigures({ medium: route.medium, scoring, mediumBase: medium, window }),
     door: doorFigures({ facts, window, lane: reads.lane, small, medium, editLeftOpen: reads.editLeftOpen, claims: reads.claims, engineRelease: reads.engineRelease, githubFor: reads.githubFor, now }),
     acts: reads.acts,
@@ -821,7 +823,9 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
   const limit = (g) => `1 in ${Math.round(1 / g.limit)}`;
   row('', ['small', 'medium', 'of which parts of an order']);
   row('  merged by the engine', [String(s.engineMerged), String(m.engineMerged), String(parts.engineMerged)]);
-  row('  merged by the session lane', laneNr || [String(s.laneMerged), String(m.laneMerged), String(parts.laneMerged), `an older release ${s.laneOlder + m.laneOlder} · given back ${s.laneGivenBack + m.laneGivenBack}`]);
+  // the older-release count is unknown when the claims were not read; the reason is the claims read's
+  const olderText = s.laneOlder === null || m.laneOlder === null ? `not read (${safe((fig.claims && fig.claims.notRead) || 'the claims could not be read', 160)})` : String(s.laneOlder + m.laneOlder);
+  row('  merged by the session lane', laneNr || [String(s.laneMerged), String(m.laneMerged), String(parts.laneMerged), `an older release ${olderText} · given back ${s.laneGivenBack + m.laneGivenBack}`]);
   row('  median points per merged item', [n(s.medianPoints), n(m.medianPoints), n(parts.medianPoints)]);
   out.push('  spend ÷ merged, stopped and given-back items included');
   row('', [n(s.spendPerMerged), n(m.spendPerMerged), n(parts.spendPerMerged)]);
@@ -899,7 +903,7 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
     const segs = [`main changed ${plural(f.mainChanged, 'time', 'times')}`];
     for (const i of f.issues) {
       segs.push(i.number === null ? 'no issue found' : `issue #${i.number}`);
-      segs.push(i.readyAfterMs === null ? 'not made ready' : `ready after ${spanText(i.readyAfterMs)}`);
+      segs.push(isNr(i.readyAfterMs) ? `ready not read (${safe(i.readyAfterMs.notRead, 160)})` : i.readyAfterMs === null ? 'not made ready' : `ready after ${spanText(i.readyAfterMs)}`);
       const points = i.points === null ? 'points not recorded' : `${Number(i.points.toFixed(2))} points`;
       if (i.rounds !== null) segs.push(i.rounds === 0 ? 'not fixed by the session lane yet' : `fixed by the session lane in ${plural(i.rounds, 'round', 'rounds')}, ${points}`);
       segs.push(`${plural(i.itemsKept, 'item', 'items')} kept their place ${spanText(i.keptMs)}`, plural(i.questions, 'question', 'questions'));

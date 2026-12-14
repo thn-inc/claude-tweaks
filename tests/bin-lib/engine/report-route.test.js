@@ -84,6 +84,45 @@ test('fileHistory: oldest first, across pages, with the cursor handed on', () =>
   assert.ok(g.calls[1].args.includes('endCursor=2'));
 });
 
+// the answer-shape guards of fileHistory: an answer GitHub gave that cannot be read is an error, never an empty or endless history
+const { GithubError } = require(path.join(LIB, 'claim'));
+const answering = (...bodies) => {
+  const calls = [];
+  return { calls, api(args, call) { calls.push({ args, call }); return { stdout: JSON.stringify(bodies[Math.min(calls.length - 1, bodies.length - 1)]), failure: null, status: null }; } };
+};
+const histBody = (history, extra = {}) => ({ data: { repository: { defaultBranchRef: { name: 'main', target: { history } } } }, ...extra });
+const goodNode = { oid: 'c1', committedDate: day(1), file: { object: { text: 'x' } } };
+const readsAs = (g, message) => assert.throws(() => rr.fileHistory({ github: g, slug: 'a/b', path: 'p' }), (err) => err instanceof GithubError && message.test(err.message), String(message));
+
+test('fileHistory: an errors array in the answer is an error carrying the messages', () => {
+  readsAs(answering({ errors: [{ message: 'first\nboom' }, {}], data: null }), /first boom; an error/);
+});
+
+test('fileHistory: an answer without the history is an error', () => {
+  readsAs(answering({ data: { repository: null } }), /without the history/);
+  readsAs(answering({ data: { repository: { defaultBranchRef: null } } }), /without the history/);
+  readsAs(answering(histBody({ pageInfo: { hasNextPage: false } })), /without the history/);
+});
+
+test('fileHistory: a commit without a sha or a date is an error', () => {
+  readsAs(answering(histBody({ pageInfo: { hasNextPage: false }, nodes: [goodNode, { oid: 'c2', committedDate: null }] })), /no sha or date/);
+  readsAs(answering(histBody({ pageInfo: { hasNextPage: false }, nodes: [{ committedDate: day(2) }] })), /no sha or date/);
+  readsAs(answering(histBody({ pageInfo: { hasNextPage: false }, nodes: [null] })), /no sha or date/);
+});
+
+test('fileHistory: more history without a usable cursor stops with an error and never loops', () => {
+  for (const endCursor of [null, '', 7]) {
+    const g = answering(histBody({ pageInfo: { hasNextPage: true, endCursor }, nodes: [goodNode] }));
+    readsAs(g, /without a cursor/);
+    assert.strictEqual(g.calls.length, 1, String(endCursor));
+  }
+  const same = answering(histBody({ pageInfo: { hasNextPage: true, endCursor: 'x' }, nodes: [goodNode] })); // the same cursor on every page
+  readsAs(same, /without a cursor/);
+  assert.strictEqual(same.calls.length, 2);
+  // hasNextPage that is not exactly true (here: no pageInfo at all) ends the read with what was read
+  assert.deepStrictEqual(rr.fileHistory({ github: answering(histBody({ nodes: [goodNode] })), slug: 'a/b', path: 'p' }), [{ sha: 'c1', at: day(1), text: 'x' }]);
+});
+
 test('windowOf: a land before the earliest merge, or from a repository whose line is off, does not count', () => {
   const merges = [{ repo: 'A', at: day(9) }, { repo: 'B', at: day(12) }, { repo: 'C', at: null }];
   const before = lands('A', '2027-01-01T00:00:00Z', 19); // all before earliest
@@ -151,6 +190,15 @@ test('parts: an event with order counts the item as a part', () => {
   const p = figs([part, open, item({})]).parts;
   assert.deepStrictEqual([p.engineMerged, p.laneMerged, p.medianPoints, p.spendPerMerged], [1, 0, 10, 20]); // the open part is spend, not a merge
   assert.strictEqual(figs([part], { lane: { bySize: { small: [], medium: [{ key: part.key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order: 5 }, { key: 'A#77', number: 77, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order: null }] }, givenBack: [] } }).parts.laneMerged, 1); // only the entry with an order is a part's
+});
+
+test('parts: a session-lane entry is a part by its order, not by its key matching an engine item', () => {
+  const part = item({ route: 'medium', order: 5 });
+  const entry = (key, order) => ({ key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease: false, givenBack: false, order });
+  const laneOf = (...medium) => ({ bySize: { small: [], medium }, givenBack: [] });
+  assert.strictEqual(figs([part], { lane: laneOf(entry('A#88', 9)) }).parts.laneMerged, 1); // an order, and no engine item of that key
+  assert.strictEqual(figs([part], { lane: laneOf(entry(part.key, null)) }).parts.laneMerged, 0); // the engine's part item, but this entry names no order
+  assert.strictEqual(figs([part], { lane: laneOf(entry('A#88', 9), entry(part.key, null), entry('A#89', 0)) }).parts.laneMerged, 2); // an order of 0 is still an order
 });
 
 test('given-back guard flips: 5 of 24 given back or stopped is not met (medium)', () => {
@@ -224,6 +272,15 @@ test('a session-lane small merge between earliest and start is not counted, a me
   // both lanes = (spend + baseline x lane merged) / (engine merged + lane merged)
   assert.strictEqual(f.small.bothLanes, (10 + 100 * 2) / 3);
   assert.strictEqual(figs([item({})], { lane: { notRead: 'x' } }).small.laneMerged, null);
+});
+
+test('a lane entry whose release is unknown makes the column\'s older-release count unknown, not zero', () => {
+  const e = (key, olderRelease) => ({ key, number: 1, closedAt: '2027-01-13T00:00:00Z', olderRelease, givenBack: false });
+  const lane = (small, medium) => ({ bySize: { small, medium }, givenBack: [] });
+  const f = figs([item({})], { lane: lane([e('A#1', null), e('A#2', true)], [e('A#3', false)]) });
+  assert.strictEqual(f.small.laneOlder, null);
+  assert.strictEqual(f.medium.laneOlder, 0);
+  assert.strictEqual(figs([item({})], { lane: lane([], [e('A#3', true), e('A#4', false)]) }).medium.laneOlder, 1);
 });
 
 test('spend and bar: stopped and given-back items are in the spend; bar is baseline / 5', () => {
@@ -470,6 +527,12 @@ test('all in: 14.2 + 24.1 + 3 x 5.2 over 23 is 2.34, met against 2.60', () => {
   assert.strictEqual(a.guard, 2.6);
   assert.strictEqual(Math.round(a.perItem * 100) / 100, 2.34);
   assert.strictEqual(a.verdict, 'met');
+});
+
+test('all in: the total is rounded to a tenth, so a float tail never prints', () => {
+  const a = allIn({ medium: mediumCol({ spend: 0.1, givenBack: 0, laneGivenMerged: 0, engineMerged: 1 }), scoring: { total: 0.2 } });
+  assert.strictEqual(a.total, 0.3); // 0.1 + 0.2 is 0.30000000000000004
+  assert.strictEqual(a.givenBackCost, 0);
 });
 
 test('one more score of 6.2 makes 2.61, not met', () => {
@@ -744,6 +807,26 @@ test('door: set aside counts items stopped at a hold with a set-aside label put 
   assert.strictEqual(g.calls.length, 3); // only the stopped-while-held items are read, once each
 });
 
+test('door: set aside reads the time between the hold and the stop, and only a hold the stop answers', () => {
+  const stopAt = '2027-01-13T06:00:00Z';
+  const at = (n, label, when) => historyGithub({ [n]: [{ label, at: when }] });
+  // a label put on after the stop is not counted; one at the hold or at the stop is
+  assert.strictEqual(door([heldStop(910)], { githubFor: () => at(910, 'set-aside', '2027-01-13T06:00:01Z') }).setAside, 0);
+  assert.strictEqual(door([heldStop(911)], { githubFor: () => at(911, 'set-aside', stopAt) }).setAside, 1);
+  assert.strictEqual(door([heldStop(912)], { githubFor: () => at(912, 'set-aside', '2027-01-13T00:00:00Z') }).setAside, 1);
+  assert.strictEqual(door([heldStop(913)], { githubFor: () => at(913, 'set-aside', '2027-01-12T23:59:59Z') }).setAside, 0);
+  // another decision between the hold and the stop: the stop did not answer the hold, so the item is skipped without a read
+  const other = item({ repo: 'a/b', n: 914, route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', at: '2027-01-13T00:00:00Z' }, { kind: 'decided', decision: 'continue', at: '2027-01-13T02:00:00Z' }, { kind: 'decided', decision: 'stop', at: stopAt }] });
+  const g = at(914, 'set-aside', '2027-01-13T03:00:00Z');
+  assert.strictEqual(door([other], { githubFor: () => g }).setAside, 0);
+  assert.strictEqual(g.calls.length, 0);
+  // a stop with no hold before it is not a set-aside either
+  const bare = item({ repo: 'a/b', n: 915, route: 'small', merged: false, extra: [{ kind: 'decided', decision: 'stop', at: stopAt }] });
+  const g2 = at(915, 'set-aside', '2027-01-13T03:00:00Z');
+  assert.strictEqual(door([bare], { githubFor: () => g2 }).setAside, 0);
+  assert.strictEqual(g2.calls.length, 0);
+});
+
 test('door: a failed issue-history read makes only set aside not read', () => {
   const d = door([heldStop(905)], { githubFor: () => historyGithub({}, true) });
   assert.deepStrictEqual(d.setAside, { notRead: 'HTTP 403' });
@@ -814,15 +897,16 @@ test('rows with no points field print points not recorded, rows with points prin
 });
 
 test('failing days: each episode is tied to its issue by the marker, not by position', () => {
-  const found = [marked(50, 'aaa1111'), marked(51, 'bbb2222', 'machine'), marked(52, 'ccc3333', 'cannot-tell'), { number: 53, body: '<!-- engine-base-failed other aaa1111 main -->' }];
-  const repos = { 'a/b': { failing: null, fixRuns: { 50: [fix(50), { ...fix(50), pr: 2 }], 52: [fix(52), { ...fix(52), pr: 3 }, { ...fix(52), pr: 4 }] } } };
+  // the issue numbers run against the episodes' order, the episode no marker names comes first, and a marker of another repository sits on the lowest number
+  const found = [marked(52, 'aaa1111'), marked(51, 'bbb2222', 'machine'), marked(50, 'ccc3333', 'cannot-tell'), { number: 40, body: '<!-- engine-base-failed other aaa1111 main -->' }];
+  const repos = { 'a/b': { failing: null, fixRuns: { 52: [fix(52), { ...fix(52), pr: 2 }], 50: [fix(50), { ...fix(50), pr: 3 }, { ...fix(50), pr: 4 }] } } };
   const d = failDays([
-    wait(day(13), 'main', 'a/b', 'aaa1111ffff'), cleared(day(14)),
-    wait(day(15), 'machine', 'a/b', 'bbb2222ffff'), cleared(day(16)),
-    wait(day(17), 'cannot-tell', 'a/b', 'ccc3333ffff'), cleared(day(18)),
-    wait(day(19), 'main', 'a/b', 'ddd4444ffff'), cleared('2027-01-19T12:00:00Z'),
+    wait(day(13), 'main', 'a/b', 'ddd4444ffff'), cleared('2027-01-13T12:00:00Z'),
+    wait(day(15), 'main', 'a/b', 'aaa1111ffff'), cleared(day(16)),
+    wait(day(17), 'machine', 'a/b', 'bbb2222ffff'), cleared(day(18)),
+    wait(day(19), 'cannot-tell', 'a/b', 'ccc3333ffff'), cleared(day(20)),
   ], repos, { found });
-  assert.deepStrictEqual(d.issues.map((r) => [r.number, r.rounds, r.points]), [[50, 2, null], [51, 0, null], [52, 3, null], [null, null, null]]);
+  assert.deepStrictEqual(d.issues.map((r) => [r.number, r.rounds, r.points]), [[null, null, null], [52, 2, null], [51, 0, null], [50, 3, null]]);
   assert.strictEqual(d.mainChanged, 2);
   assert.strictEqual(d.machineChanged, 1);
 });
@@ -850,7 +934,9 @@ test('failing days: kept items are exact, a landed item and an item held at the 
   const noReady = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { readyAt: new Map([['a/b#50', null]]) });
   assert.strictEqual(noReady.issues[0].readyAfterMs, null);
   const unread = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: { 50: [fix(50)] } } }, { readyAt: { notRead: 'HTTP 403' } });
-  assert.strictEqual(unread.issues[0].readyAfterMs, null);
+  assert.deepStrictEqual(unread.issues[0].readyAfterMs, { notRead: 'HTTP 403' }); // not read is not "never made ready"
+  const noIssue = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { failing: null, fixRuns: {} } }, { found: [], readyAt: { notRead: 'HTTP 403' } });
+  assert.strictEqual(noIssue.issues[0].readyAfterMs, null); // no issue, so nothing to be made ready
 });
 
 test('failing days: an episode outside the window is left out, an open episode runs to now', () => {
@@ -933,6 +1019,18 @@ test('red while the base passed and red after a release come from failed pushes 
   assert.strictEqual(got.redWhileBasePassed, 1);
   assert.strictEqual(got.redAfterRelease, 1);
   assert.strictEqual(got.redBeforeMerge, 0);
+});
+
+test('red on main counts every run that is not a pull request: push, schedule and manual', () => {
+  const g = runsGithub({ __holds: ['a/b'], 'a/b': [
+    runRow({ event: 'schedule', head_branch: 'main', head_sha: 'good1' }), runRow({ event: 'workflow_dispatch', head_branch: 'main', head_sha: 'good1' }),
+    runRow({ event: 'schedule', head_branch: 'main', head_sha: 'rel', display_title: 'chore(main): release 6.199.0' }),
+    runRow({ event: 'schedule', head_branch: 'feature', head_sha: 'good1' }), runRow({ event: 'pull_request', head_branch: 'main', head_sha: 'good1', pull_requests: [{ number: 5 }] }),
+  ] });
+  const got = sandboxOf(g);
+  assert.strictEqual(got.redWhileBasePassed, 2);
+  assert.strictEqual(got.redAfterRelease, 1);
+  assert.strictEqual(got.redBeforeMerge, 1);
 });
 
 test('a repository that never held the sandbox job adds nothing, none at all reads since null', () => {
@@ -1035,6 +1133,14 @@ test('routeLines: a source that is not read prints not read in its own rows, and
   assert.ok(lineOf(lines, '  ÷ the 3 of them').includes('guard: at most half of 2.000, 1.000'));
 });
 
+test('routeLines: an older release that was not read is not printed as zero', () => {
+  const unknown = { ...FIG, claims: { notRead: 'HTTP 502' }, route: { ...FIG.route, small: colOf({ laneOlder: null }), medium: colOf({ laneOlder: 3 }) } };
+  const row = lineOf(rr.routeLines(unknown, { safe: tag }), '  merged by the session lane');
+  assert.ok(row.endsWith('an older release not read (<HTTP 502>) · given back 0'), row);
+  const known = lineOf(linesOf({ route: { ...FIG.route, small: colOf({ laneOlder: 1 }), medium: colOf({ laneOlder: 3 }) } }), '  merged by the session lane');
+  assert.ok(known.endsWith('an older release 4 · given back 0'), known);
+});
+
 test('routeLines: a failing-base episode with no issue, no ready time and no fix run prints what it has', () => {
   const issue = { repo: 'o/a', number: null, readyAfterMs: null, rounds: null, points: null, itemsKept: 1, keptMs: 90 * 60000, questions: 1 };
   const row = (over) => lineOf(linesOf({ failing: { mainChanged: 1, machineChanged: 0, issues: [{ ...issue, ...over }] } }), 'main failed in the engine');
@@ -1042,6 +1148,13 @@ test('routeLines: a failing-base episode with no issue, no ready time and no fix
   assert.ok(row({ number: 7, readyAfterMs: 40 * 60000, rounds: 0 }).includes('issue #7 · ready after 40 min · not fixed by the session lane yet'));
   assert.ok(row({ number: 7, rounds: 2, points: 0.75 }).includes('fixed by the session lane in 2 rounds, 0.75 points'));
   assert.ok(row({ number: 7, rounds: 1 }).includes('fixed by the session lane in 1 round, points not recorded'));
+});
+
+test('routeLines: a ready time that was not read is not printed as not made ready', () => {
+  const issue = { repo: 'o/a', number: 7, readyAfterMs: { notRead: 'HTTP 403' }, rounds: 2, points: 0.75, itemsKept: 1, keptMs: 90 * 60000, questions: 1 };
+  const row = lineOf(linesOf({ failing: { mainChanged: 1, machineChanged: 0, issues: [issue] } }), 'main failed in the engine');
+  assert.ok(row.includes('issue #7 · ready not read (<HTTP 403>) · fixed by the session lane in 2 rounds, 0.75 points · 1 item kept their place 1 h 30 min · 1 question'), row);
+  assert.ok(!row.includes('not made ready'), row);
 });
 
 test('routeLines: the sandbox row and the edit-left row', () => {

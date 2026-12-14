@@ -261,11 +261,11 @@ const untilOf = (period, now) => Math.min(Date.parse(period.end) - 1, Date.parse
 
 // readInputs' tagged medium baseline -> { median, count, date } | { refused: reason } | null (no file, or not read at all).
 // The weights comparison sits here, with the other readers of the weights.
-function mediumBaseOf(tagged, w) {
+function mediumBaseOf(tagged, w, weightsTagged = null) {
   if (!tagged || tagged.missing) return null;
   if (tagged.invalid !== undefined) return { refused: `baseline-medium.json is not valid (${files.collapse(tagged.invalid, 160)})` };
   const b = tagged.ok;
-  if (!w) return { refused: 'no weights file' };
+  if (!w) return { refused: weightsTagged && weightsTagged.invalid !== undefined ? 'weights.json is not valid' : 'no weights file' };
   if (b.weights !== w.measured) return { refused: `weights of ${files.collapse(b.weights, 40)} against ${files.collapse(w.measured, 40)}` };
   return { median: b.median, count: b.count, date: b.date };
 }
@@ -287,7 +287,7 @@ function decode({ facts, weighed, weights, baseline: base, baselineMedium = null
   return {
     facts, weighed, w,
     b: base && base.ok ? base.ok : null,
-    mediumBase: mediumBaseOf(baselineMedium, w),
+    mediumBase: mediumBaseOf(baselineMedium, w, weights),
     weightsInvalid: weights && weights.invalid !== undefined ? weights.invalid : null,
     valueOf, workerEvents,
     totalOf: (item) => workerEvents(item).reduce((s, e) => s + valueOf(e), 0),
@@ -631,7 +631,12 @@ function figures({ facts, weighed, weights, baseline: base, baselineMedium = nul
   // nothing to count against, so it is null and render prints no door lines
   return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), door: input.period ? givenBackCounts(facts.events.filter((e) => input.inWindow(ms(e)))) : null, ...laneFigures(input),
     // the route window's blocks (#7029): null until the readers ran, else report-route.js's figures from what they read
-    route: routeReads === null ? null : routeLib.routeAll({ facts, window: routeReads.window, totalOf: input.totalOf, workerEvents: input.workerEvents, blockTokens, small: input.b, medium: input.mediumBase, stamps: stampsRead, reads: routeReads, now: new Date(now).toISOString() }) };
+    route: routeReads === null ? null : routeBlocks({ input, facts, stamps: stampsRead, reads: routeReads, now }) };
+}
+
+// The route window's figures from what the readers read; `input` is decode's result. runReport attaches them to the figures it has, so those are computed once.
+function routeBlocks({ input, facts, stamps: stampsRead, reads, now }) {
+  return routeLib.routeAll({ facts, window: reads.window, totalOf: input.totalOf, workerEvents: input.workerEvents, blockTokens, small: input.b, medium: input.mediumBase, stamps: stampsRead, reads, now: new Date(now).toISOString() });
 }
 
 // ---- the render ----
@@ -1008,10 +1013,12 @@ function repoHosts(dir, deps) {
 }
 
 // The route window's readers (#7029): the window from each repository's setting merge, then, when it is on, every GitHub read the blocks need, one paged
-// call per repository per kind. A read that fails is { notRead } for its own rows; -> { window, ...reads } | null when the events name no repository.
+// call per repository per kind. A read that fails is { notRead } for its own rows; -> { window, ...reads } | null when no repository is served or named.
 function readRoute({ facts, inputs, dir, githubFor, now }) {
   const nowIso = new Date(now).toISOString();
-  const repos = [...new Set(facts.events.filter((e) => e.kind !== 'counted' && typeof e.repo === 'string').map((e) => e.repo))].sort();
+  // the repositories the engine serves (repositories.json), plus any the events name that are no longer on it: a served repository with no event yet
+  // still has to hold the setting line before the window opens. An unreadable repositories.json throws, and the window is unread with that reason.
+  const repos = [...new Set([...paths.readRepositories(dir), ...facts.events.filter((e) => e.kind !== 'counted' && typeof e.repo === 'string').map((e) => e.repo)])].sort();
   if (repos.length === 0) return null;
   const items = [...facts.items.values()];
   const mediumLands = [];
@@ -1035,10 +1042,11 @@ function readRoute({ facts, inputs, dir, githubFor, now }) {
   // the failing-base issues bases.json names (the open one, and every one a fix run is recorded under): the times they were made ready
   const read = baseState.readBasesChecked(dir);
   const entries = read.state ? Object.entries(read.state.repos) : [];
-  const numbers = [];
+  const numbers = new Map(); // `${slug}#${number}` -> { slug, number }, each issue once
+  const ask = (slug, number) => numbers.set(`${slug}#${number}`, { slug, number });
   for (const [slug, e] of entries) {
-    if (e && e.failing && Number.isInteger(e.failing.issue)) numbers.push({ slug, number: e.failing.issue });
-    for (const key of Object.keys((e && e.fixRuns) || {})) if (Number.isInteger(Number(key))) numbers.push({ slug, number: Number(key) });
+    if (e && e.failing && Number.isInteger(e.failing.issue)) ask(slug, e.failing.issue);
+    for (const key of Object.keys((e && e.fixRuns) || {})) if (Number.isInteger(Number(key))) ask(slug, Number(key));
   }
   // and the ones the failing-base issues' markers name: one search per repository that has an episode in the window, kept for the failing-base rows
   const markerIssues = new Map();
@@ -1048,13 +1056,13 @@ function readRoute({ facts, inputs, dir, githubFor, now }) {
     try {
       const bySha = routeLib.failingBaseIssues({ github: githubFor(slug), slug });
       markerIssues.set(slug, bySha);
-      for (const number of bySha.values()) numbers.push({ slug, number });
+      for (const number of bySha.values()) ask(slug, number);
     } catch (err) {
       if (!(err instanceof GithubError || err instanceof NoCredentialError)) throw err;
       markerIssues.set(slug, { notRead: err.status ? `HTTP ${err.status}` : err.message });
     }
   }
-  const readyAt = routeLib.readyAtOf({ githubFor, issues: numbers.filter((x, i) => numbers.findIndex((y) => y.slug === x.slug && y.number === x.number) === i) });
+  const readyAt = routeLib.readyAtOf({ githubFor, issues: [...numbers.values()] });
   const acts = routeLib.readOtherActs({ githubFor, repos: window.repos, window, stamps: inputs.stamps, readyAt });
   const passedBases = [
     ...entries.filter(([, e]) => e && e.lastPass && typeof e.lastPass.base === 'string').map(([, e]) => e.lastPass.base),
@@ -1105,7 +1113,7 @@ async function runReport(args, deps) {
       routeReads = { window: { state: 'unread', reason: err.message } };
     }
   }
-  if (routeReads !== null) fig = figures({ ...figureInputs, route: routeReads });
+  if (routeReads !== null) fig = { ...fig, route: routeBlocks({ input: decode(figureInputs), facts, stamps: inputs.stamps, reads: routeReads, now: figureInputs.now }) };
   const credential = credentialMeasure({ events: readResult.events, facts, chosenAt: identity.read(dir).chosenAt });
   deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes, credential, machine: lock.readMachineId(dir) }));
   return 0;

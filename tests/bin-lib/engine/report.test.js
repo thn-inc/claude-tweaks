@@ -1449,6 +1449,20 @@ test('a low-size committed baseline is refused as medium', () => {
   assert.ok(decodeWith(inputs).mediumBase.refused);
 });
 
+test('a low-size committed baseline is refused on its size, which the message names', () => {
+  const inputs = mediumInputs(mediumFull('size:low'));
+  assert.match(inputs.baselineMedium.invalid, /^size must be size:medium, not size:low$/);
+  assert.match(decodeWith(inputs).mediumBase.refused, /baseline-medium\.json is not valid \(size must be size:medium, not size:low\)/);
+});
+
+test('a baseline-medium.json read against a weights.json that is not valid says so, not that there is none', () => {
+  const inputs = mediumInputs(mediumFull());
+  const decodeW = (weights) => report.decode({ facts: report.itemFacts([]), weighed: report.weigh([], null), weights, baseline: { missing: true }, baselineMedium: inputs.baselineMedium }).mediumBase;
+  assert.deepStrictEqual(decodeW({ invalid: 'weights must be an object' }), { refused: 'weights.json is not valid' });
+  assert.deepStrictEqual(decodeW({ missing: true }), { refused: 'no weights file' });
+  assert.deepStrictEqual(decodeW(undefined), { refused: 'no weights file' });
+});
+
 test('no baseline-medium.json is null', () => {
   const inputs = report.readInputs('/none', { readText: () => null, engineDir: '/eng' });
   assert.deepStrictEqual(inputs.baselineMedium, { missing: true });
@@ -1540,9 +1554,40 @@ test('no medium baseline: the baseline row says so and the bar and all-in rows p
   const r = await walkRun({ noMediumBaseline: true });
   assert.ok(rowOf2(r.text, '  baseline: the session lane, median').endsWith('no baseline for a medium item yet; the bar is not readable'));
   const bar = rowOf2(r.text, '  the bar: at most one fifth  ');
-  assert.ok(bar.includes('0.384 met') && !/1\.04|medium.*met/.test(bar.slice(40)), bar);
+  assert.strictEqual(bar, '  the bar: at most one fifth'.padEnd(40) + '0.384 met'.padEnd(12) + '—');
   assert.ok(!/ met$/.test(rowOf2(r.text, '  ÷ the ')), 'no all-in verdict');
   assert.ok(!/ met\b/.test(rowOf2(r.text, "  both lanes' spend").slice(40)));
+});
+
+test('the setting merged in one of two served repositories, events in that one only: the one line, not a window on one merge', async () => {
+  const walk = walk5.build({ oneRepo: true });
+  dirs.push(walk.root);
+  const events = path.join(walk.dir, 'events.jsonl');
+  fs.writeFileSync(events, fs.readFileSync(events, 'utf8').split('\n').filter((l) => l.trim() !== '' && JSON.parse(l).repo !== 'o/b').map((l) => l + '\n').join(''));
+  fs.writeFileSync(path.join(walk.dir, 'repositories.json'), JSON.stringify(['o/a', 'o/b']));
+  const out = [];
+  await report.runReport([], { env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now, createGithub: walk.createGithub });
+  const text = out.join('');
+  assert.ok(text.split('\n').includes('the wider route is on in o/a since 2027-01-09; the window opens when it is merged in the second repository'), text);
+  assert.ok(!text.includes('by route ·'));
+});
+
+test('a claims branch that cannot be read: the older-release count says not read, not zero', async () => {
+  const walk = walk5.build();
+  dirs.push(walk.root);
+  const real = walk.createGithub;
+  const out = [];
+  await report.runReport([], {
+    env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now,
+    createGithub: (o) => {
+      const g = real(o);
+      return { ...g, api: (args, call) => (call === 'read the claims branch' ? { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' } : g.api(args, call)) };
+    },
+  });
+  const text = out.join('');
+  const lane = rowFull(text, '  merged by the session lane');
+  assert.match(lane, /an older release not read \(HTTP 502\) · given back \d+$/, lane);
+  assert.ok(!/an older release \d/.test(lane), lane);
 });
 
 test('a baseline-medium.json whose weights differ from weights.json is refused: not valid, no verdicts', async () => {
