@@ -1366,6 +1366,26 @@ test('AC15.1: a medium run whose scripted plan has a task that does not fit runs
   assert.deepStrictEqual(r.line.tokens, { input: 10 * 4, output: 2 * 4, cacheWrite: 3 * 4, cacheRead: 4 * 4 }, 'the plan try, the split, Build and Review each count');
 });
 
+test("the split's tokens are weighed under the split model, the plan's under the write model; the token totals are unchanged", async () => {
+  const models = { ...MEDIUM_MODELS, split: { model: 'haiku', effort: 'low' } };
+  const weights = { sonnet: WEIGHT(1e6), opus: WEIGHT(1e6), haiku: WEIGHT(1e7) };
+  const l = planLauncher({
+    reply: () => JSON.stringify(BIG_PLAN),
+    splitReply: () => JSON.stringify({ v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/b.js']), task(3, ['src/c.js'])] }),
+  });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models, issue: BIG_ISSUE, card: BIG_CARD, weights });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l)[0].model, 'haiku');
+  assert.deepStrictEqual(r.line.tokens, { input: 10 * 4, output: 2 * 4, cacheWrite: 3 * 4, cacheRead: 4 * 4 });
+  near(r.line.points, 10 + 10 * 10 + 10 + 10); // plan (opus), split (haiku, x10), Build (sonnet), Review (opus)
+  // given back at Plan after a split that ended at the ceiling: the plan's and the split's tokens, each under its own model
+  const ceil = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), split: () => ({ outcome: 'ceiling', reason: 'turns' }) });
+  const b = await score({ fx: bigFixture(), launcher: ceil, route: 'medium', models, issue: BIG_ISSUE, card: BIG_CARD, weights });
+  assert.strictEqual(b.r.line.givenBack, 'large');
+  assert.deepStrictEqual(b.r.line.tokens, { input: 10 * 2, output: 2 * 2, cacheWrite: 3 * 2, cacheRead: 4 * 2 });
+  near(b.r.line.points, 10 + 10 * 10);
+});
+
 test('AC15.2: a run without --route medium does not run the plan check or a split', async () => {
   const fx = bigFixture();
   const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
@@ -1459,9 +1479,8 @@ test('a replan whose tries are used up is held no-valid-card before its visit is
   const noFile = { v: 1, tasks: [{ ...PLAN.tasks[0], files: [] }] };
   const l = planLauncher({ reply: (n) => (n === 1 ? 'not json' : JSON.stringify(noFile)) });
   const real = planMod.planVisit;
-  let visits = 0;
-  // the replan's visit grew too large to send: the engine never sizes it, its tries being used
-  planMod.planVisit = (args) => { visits += 1; const v = real(args); return visits === 1 ? v : { ...v, fits: false }; };
+  // the replan's visit (the one sent what the last plan missed) grew too large to send: the engine never sizes it, its tries being used
+  planMod.planVisit = (args) => { const v = real(args); return args.missing ? { ...v, fits: false } : v; };
   try {
     const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
     assert.strictEqual(r.notRun, undefined, r.notRun);
