@@ -49,3 +49,4 @@
 | 45 | review | plugin/engine/process.json:49 — build.task declares material limits the task path never checks | accepted | digested (materiality floor rule floor): https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7709007969 |
 | 46 | review | plugin/bin/lib/engine/run-item.js:908 — task state machine inline in run-item.js (877 and 908) | accepted | digested (materiality floor rule no-evidence): https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7709007969 |
 | 47 | review | Correctness plugin/bin/lib/engine/holds.js:169 — every medium hold but the Test hold tells the maintainer stop keeps the branch, while a medium stop removes it | open | severity=high; staged patch for the Review Console |
+| 48 | review/hindsight | Hindsight: reproduction pairing breaks on absolute lens paths (categorise-reproduction) | accepted | digested (tangential): https://github.com/thn-inc/claude-tweaks/issues/6418#issuecomment-7709774192 |
