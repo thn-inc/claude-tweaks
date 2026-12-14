@@ -292,7 +292,9 @@ async function factsStep(s, cp, labels, { tripBack, materialOf }) {
 async function conflictTrip(s, cp, { files: conflicted, where, tripBack, materialOf }) {
   closePullIfOpen(s, cp.pr, where);
   const patch ={ pr: null, ciOnMain: null, allowed: null };
-  if (cp.roundTrips >= s.proc.roundTrips) {
+  // the medium route counts a conflict on the item's task trips (run-item.js taskTrip), never roundTrips
+  const atLimit = cp.route === 'medium' ? checkpoint.tasksOf(cp).itemTrips >= s.proc.limits.medium.tripsPerItem : cp.roundTrips >= s.proc.roundTrips;
+  if (atLimit) {
     // the trip would hold: nothing is made for a Build that does not run
     return tripBack(s, cp, { reason: 'conflict', where, tryNo: 1, startTree: cp.startTree, material: () => materialOf(s, cp), added: [], patch });
   }
