@@ -44,7 +44,7 @@ files:
 - **Should feel:** deliberate. Keep is the one answer that removes anything, and it removes nothing by itself: a reviewed pull request does.
 - **Should understand:**
   - Running keep again files no second record and no second pull request. Each is read back first.
-  - Once the phase-1 change has merged, v6's queue pull asks the door (#7013) about each ready, granted singleton record: what the door gives the engine (its small route today; a medium route once the wider route lands) is left to it (`engine-small`) and counted in `left for the engine: N items (S small, M medium)`, what waits is held, and an item the door cannot read waits as unread. `/dispatch #N` still builds one named by number.
+  - Once the phase-1 change has merged, v6's queue pull asks the door (#7013) about each ready, granted singleton record: what the door gives the engine (its small route; behind the `engine-takes-wider` setting line also its medium route, once the release's medium score has met its bar, #7015) is left to it (`engine-small`) and counted in `left for the engine: N items (S small, M medium)`, what waits is held, and an item the door cannot read waits as unread. `/dispatch #N` still builds one named by number.
   - The engine's own issue for a failing base is the exception: a record whose body carries the `<!-- engine-base-failed … -->` marker line follows the door's `failing-base` reason, the session lane's whatever its size, and is never counted in the `left for the engine` line. It still needs `auto:build` to enter the queue.
 - **Red flags:**
   - Any deletion before this answer.
@@ -89,3 +89,4 @@ files:
 - Updated during the build of #6556 (run `2026-12-03T205320-spec-6556`): step 1 says the old merge check waits for an account, not the allowance, when `cc-router` is on the engine's `PATH`.
 - Updated during the build of #6999 (run `2026-12-12T141747-spec-6999`): step 2 says the queue never leaves the engine's failing-base issue to the engine.
 - Updated during the build of #7013 (run `2026-12-12T194222-spec-7013`): step 2 says the queue asks the door, prints `left for the engine: N items (S small, M medium)`, holds waiting and unread items, and the failing-base issue follows the door's own reason.
+- Updated at wrap-up of #7015 (run `2026-12-13T170928-spec-7015`): step 2 says the queue leaves a medium record to the engine behind the setting line once the medium route's score met its bar.

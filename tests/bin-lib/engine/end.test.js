@@ -9,7 +9,7 @@ const path = require('node:path');
 const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ENGINE = path.join(__dirname, '..', '..', '..', 'plugin', 'engine');
-const { endFor, endUnheldClaim, WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine } = require(path.join(LIB, 'engine', 'end'));
+const { endFor, endUnheldClaim, WHY, SET_ASIDE_REPLY, SET_ASIDE_WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine } = require(path.join(LIB, 'engine', 'end'));
 const { WITHHELD_TEXT } = require(path.join(LIB, 'walkthrough', 'redact'));
 const { grantStep } = require(path.join(LIB, 'engine', 'run-item'));
 const { makeState, pathScrubber } = require(path.join(LIB, 'engine', 'item-state'));
@@ -883,4 +883,111 @@ test('AC12.1: with a card comment on the issue, highestAsk, deputyAnswered and t
   assert.deepStrictEqual(holds.deputyAnswered(all, mine, 'widgets', 7), holds.deputyAnswered(without, mine, 'widgets', 7));
   const cp = { question: { id: 0 }, lastAnswer: 0 };
   assert.deepStrictEqual(answers.answerBatch(all, cp, mine), answers.answerBatch(without, cp, mine));
+});
+
+// #7015: a stop that keeps ready. The ending is recorded as set aside; the end posts one reply, removes the branch, keeps `ready`.
+const ASIDE = { ending: { reason: 'stop', commented: false, eventDue: true, setAside: true } };
+const REPLY = 'Carried out: set aside by you. The item keeps `ready`.';
+const replies = (w) => w.comments.filter((c) => c.body === REPLY);
+const claimReleased = (w) => JSON.parse(w.blobs.get('claims/issue-7.json').content).released === true;
+const onRemote = (w) => w.sh(w.bare, 'update-ref', `refs/heads/item/7-1`, w.sh(w.bare, 'rev-parse', 'trunk').trim());
+const stateFor = (w, github) => makeState({ ctx: w.ctx(github ? { github } : {}), deps: w.deps() });
+const refusing = (w, re) => ({ ...w.github, api: (args, call) => (args.some((a) => re.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) });
+
+test('#7015: SET_ASIDE_REPLY is the reply the brief names, SET_ASIDE_WHY the printed clause, and endFor refuses \'set-aside\' as a reason', (t) => {
+  assert.strictEqual(SET_ASIDE_REPLY, REPLY);
+  assert.strictEqual(SET_ASIDE_WHY, 'it was set aside by you, so it keeps `ready`');
+  assert.strictEqual(Object.hasOwn(WHY, 'set-aside'), false);
+  const { w, s } = seeded(t);
+  assert.throws(() => endFor(s, 'set-aside'), /endFor has no end for 'set-aside'/);
+  assert.deepStrictEqual([closing(w), stoppedEvents(w).length, fs.existsSync(w.itemDir)], [[], 0, true]);
+});
+
+test('#7015 AC11: a set-aside stop keeps ready, deletes the branch, releases the claim and posts the reply as its one closing comment', (t) => {
+  const { w, s } = seeded(t, { extra: ASIDE });
+  onRemote(w);
+  const r = endFor(s, 'stop');
+  assert.deepStrictEqual([r.end, r.reason, r.text], ['stopped', 'stop', 'stopped: it was set aside by you, so it keeps ready; nothing was merged']);
+  assert.deepStrictEqual(readyRemovals(w), []);
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.strictEqual(replies(w).length, 1);
+  assert.deepStrictEqual(closing(w), []);
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.deepStrictEqual(stoppedEvents(w).map((e) => [e.reason, e.station, e.step]), [['stop', 'merge', 'facts']]);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7015 AC12.1: a kill after each step of the set-aside stop, then a rerun, leaves one reply, one stopped event, the branch gone, the claim released and ready on', (t) => {
+  // each case kills the call of the step that follows the one named, so the first run stops short after that step
+  const throwing = (re) => (w) => ({ ...w.github, api: (args, call) => { if (args.some((a) => re.test(a))) throw new Error('killed'); return w.github.api(args, call); } });
+  const cases = [
+    ['the stopped move', { github: throwing(/\/pulls\/52$/) }],
+    ['the pull request close', { github: throwing(/\/comments$/) }],
+    ['the closing comment', { github: throwing(/git\/refs\/heads/) }],
+    ['the branch delete', { mock: [claim, 'releaseClaim'] }],
+    ['the claim release', { mock: [events, 'endWait'] }],
+  ];
+  for (const [after, how] of cases) {
+    const { w } = seeded(t, { extra: ASIDE });
+    onRemote(w);
+    if (how.mock) t.mock.method(how.mock[0], how.mock[1], () => { throw new Error('killed'); });
+    assert.throws(() => endFor(stateFor(w, how.github ? how.github(w) : undefined), 'stop'), /killed/, `the first run is interrupted after ${after}`);
+    if (how.mock) how.mock[0][how.mock[1]].mock.restore();
+    assert.ok(fs.existsSync(w.itemDir), `the folder stays after a kill after ${after}`);
+    endFor(stateFor(w), 'stop');
+    assert.strictEqual(replies(w).length, 1, `one reply after a kill after ${after}`);
+    assert.strictEqual(stoppedEvents(w).length, 1, `one stopped event after a kill after ${after}`);
+    assert.strictEqual(w.remoteBranch('item/7-1'), null, `branch gone after ${after}`);
+    assert.strictEqual(claimReleased(w), true, `released after ${after}`);
+    assert.deepStrictEqual(readyRemovals(w), [], `ready kept after ${after}`);
+    assert.strictEqual(fs.existsSync(w.itemDir), false, `folder gone after ${after}`);
+  }
+});
+
+test('#7015: a branch delete that fails keeps the claim and the folder; the rerun finishes with one reply', (t) => {
+  const { w } = seeded(t, { extra: ASIDE });
+  onRemote(w);
+  const r = endFor(stateFor(w, refusing(w, /git\/refs\/heads/)), 'stop');
+  assert.strictEqual(r.end, 'stopped');
+  assert.ok(fs.existsSync(w.itemDir), 'the folder stays');
+  assert.strictEqual(claimReleased(w), false, 'the claim stays');
+  assert.ok(w.lines.some((l) => /the claim is kept, and the next run removes the branch again/.test(l)), w.lines.join('\n'));
+  assert.strictEqual(w.cp().branchRemoved, undefined);
+  assert.notStrictEqual(w.remoteBranch('item/7-1'), null);
+  endFor(stateFor(w), 'stop');
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(stoppedEvents(w).length, 1);
+  assert.strictEqual(claimReleased(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7015: the set-aside stop of an item never pushed completes: a branch absent on GitHub counts as deleted', (t) => {
+  const { w, s } = seeded(t, { pr: null, extra: { ...ASIDE, pushed: false } });
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.strictEqual(replies(w).length, 1);
+  assert.strictEqual(claimReleased(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7015: a set-aside stop whose issue was claimed again deletes no branch, posts no reply and releases nothing', (t) => {
+  const { w } = seeded(t, { extra: { ending: { reason: 'stop', commented: false, setAside: true, claimRunId: 'run-gone' } } });
+  onRemote(w);
+  endFor(stateFor(w), 'stop');
+  assert.notStrictEqual(w.remoteBranch('item/7-1'), null, 'the new claim\'s branch is not deleted');
+  assert.strictEqual(replies(w).length, 0);
+  assert.strictEqual(claimReleased(w), false);
+  assert.deepStrictEqual(readyRemovals(w), []);
+});
+
+test('#7015: an ordinary stop is unchanged: ready removed, the branch kept, the usual closing comment', (t) => {
+  const { w, s } = seeded(t);
+  onRemote(w);
+  endFor(s, 'stop');
+  assert.strictEqual(readyRemovals(w).length, 1);
+  assert.notStrictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(closing(w).length, 1);
+  assert.strictEqual(replies(w).length, 0);
 });

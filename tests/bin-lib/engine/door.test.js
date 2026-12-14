@@ -10,7 +10,21 @@ const { verdict, REASONS, REASON_WORDS } = door;
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
-const RELEASE = { process: proc };
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { readStamps } = require(path.join(LIB, 'engine', 'stamps'));
+const { PROTECTED_NAMES } = require(path.join(LIB, 'engine', 'sandbox'));
+const RELEASE = loadRelease({ process: proc });
+// The medium stamp (#7015): MET kept two runs of 10 and 11 against a small run of 2 (the bar: 9 of 12, beating small by more than the spread of 1), UNDER one of 8.
+const stampOf = (passes) => readStamps(JSON.stringify({ v: 2, routes: {
+  small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] },
+  medium: { hash: 'h', scored: [], files: {}, against: { route: 'small', hash: 'h', passes: 2 }, runs: passes.map((p) => ({ date: '2026-12-12', items: 'medium', of: 12, passes: p, points: 1 })) },
+} }));
+const MET = stampOf([10, 11]);
+const UNDER = stampOf([10, 8]);
+const NONE = readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] } } }));
+const BAR = { v: 1, medium: { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 } };
+const STAMPED = readStamps(JSON.stringify({ v: 2, routes: { small: { hash: 'h', scored: ['plugin/engine/process.json', 'plugin/engine/briefs/implement.md'], files: {}, runs: [] } } }));
+const rel = (stamps, p = proc) => ({ process: p, stamps, bar: BAR, protectedNames: PROTECTED_NAMES });
 const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
 const base = (o = {}) => ({
   repo: 'acme/widgets', number: 7,
@@ -67,11 +81,85 @@ test('several marks at once: the first in the table order decides, and without t
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN, setAside: true }), RELEASE)), ['session', 'set-aside']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...SCREEN }), RELEASE)), ['session', 'screen-path']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, WIDER), RELEASE)), ['session', 'not-small']);
-  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
-  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
+  // behind the line a length limit binds the small route only (#7015 decision 1): a medium item is read by the size mark
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...WIDER, ...OVER }), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, body: LONG }, WIDER), RELEASE)), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...OVER }), RELEASE)), ['session', 'conventions-too-long']);
+  assert.deepStrictEqual(said(verdict(issue({ body: LONG }, WIDER), RELEASE)), ['session', 'body-too-long']);
   const plain = { setting: { small: false, wider: false } };
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM }, { ...plain, ...SCREEN }), RELEASE)), ['session', 'not-small']);
   assert.deepStrictEqual(said(verdict(issue({ labels: MEDIUM, parent: 3 }, { ...plain, setAside: true }), RELEASE)), ['session', 'not-small']);
+});
+
+// What each mark gives when it is the first present; factsWith(set, line) is base() with every named mark put on
+// (claim 'foreign'; granted false; blockedBy ['#5']; a body ending in MARKER; a given-back comment; size:medium for not-small and size;
+// setAside; subIssues 2; a body of LONG; the SCREEN card; OVER conventions), the setting line as given.
+const CARRY = {
+  claim: ['outside', 'claimed'], 'not-in-line': ['outside', 'not-in-line'], 'edit-left': ['waits', 'edit-left'],
+  blocked: { off: ['waits', 'blocked'], on: ['waits', 'part-not-merged'] },
+  'failing-base': ['session', 'failing-base'], 'given-back': ['session', 'given-back'], 'not-small': ['session', 'not-small'], 'set-aside': ['session', 'set-aside'],
+  'part-of-an-order': ['session', 'part-of-an-order'], 'body-too-long': ['session', 'body-too-long'],
+  paths: { off: ['session', 'screen-path'], on: ['session', 'no-write-path'] }, 'conventions-too-long': ['session', 'conventions-too-long'],
+  'too-long': ['session', 'body-too-long'], 'too-large': ['session', 'large'], size: { on: ['engine', 'medium'] },
+};
+// Behind the line a length mark and a medium-only mark cannot be on one issue (Plan review decision 1): the line-on walk runs once on
+// a size:low issue and once on a size:medium one (read with the medium stamp met), each skipping the other's marks. Taking the size mark off
+// relabels the issue size:low. too-large is put on as a key file of 180003 characters (60001 tokens, a build visit may be sent 60000).
+const ONLY = { 'too-long': 'small', 'too-large': 'medium', size: 'medium' };
+const relOf = (line) => (line === 'on' ? rel(MET) : RELEASE);
+const wantOf = (name, line) => (Array.isArray(CARRY[name]) ? CARRY[name] : CARRY[name][line]);
+const factsWith = (on, line) => {
+  const labels = on.has('not-small') || on.has('size') || on.has('too-large') ? MEDIUM : ['ready', 'size:low', 'auto:build'];
+  const body = `${on.has('body-too-long') || on.has('too-long') ? LONG : 'A body.'}\n${on.has('failing-base') ? `${MARKER}\n` : ''}`;
+  return base({
+    ...(on.has('paths') ? (line === 'on' ? { keyFiles: ['.claude/skills/x/SKILL.md'] } : SCREEN) : {}), ...(on.has('conventions-too-long') ? OVER : {}),
+    issue: { state: 'OPEN', labels, body, parent: null, subIssues: on.has('part-of-an-order') ? 2 : 0 },
+    ...(on.has('claim') ? { claim: 'foreign', claimDetail: 'claimed by run r-1' } : {}),
+    granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'), editLeft: on.has('edit-left'),
+    givenBack: on.has('given-back') ? { id: 100, body: 'given back' } : null,
+    setting: { small: line === 'on', wider: line === 'on' },
+    ...(line === 'on' && labels === MEDIUM ? { keyFileSizes: [{ path: 'src/a.js', chars: on.has('too-large') ? 180003 : 300 }] } : {}),
+  });
+};
+test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'on').map((m) => m.name),
+    ['claim', 'not-in-line', 'edit-left', 'blocked', 'failing-base', 'given-back', 'set-aside', 'part-of-an-order', 'paths', 'too-long', 'too-large', 'size']);
+  assert.deepStrictEqual(door.MARKS.filter((m) => !m.line || m.line === 'off').map((m) => m.name),
+    ['claim', 'not-in-line', 'edit-left', 'blocked', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'paths', 'conventions-too-long']);
+  // a size:low issue with a body of LONG and a screen-path key file: screen-path behind the line, body-too-long without it
+  const longScreen = (line) => issue({ body: LONG }, { ...SCREEN, setting: { small: line === 'on', wider: line === 'on' } });
+  assert.deepStrictEqual(said(verdict(longScreen('on'), RELEASE)), ['session', 'screen-path']);
+  assert.deepStrictEqual(said(verdict(longScreen('off'), RELEASE)), ['session', 'body-too-long']);
+  // a size:low issue with OVER conventions and a screen-path key file: screen-path either way (paths came first already)
+  for (const line of ['on', 'off']) assert.deepStrictEqual(said(verdict(base({ ...SCREEN, ...OVER, setting: { small: line === 'on', wider: line === 'on' } }), RELEASE)), ['session', 'screen-path'], line);
+  // behind the line a no-write path or a scored file also comes before the length checks, in the order screen path, no-write path, scored file (pathReason)
+  const pathsOn = (keyFile, o) => base({ keyFiles: [keyFile], setting: WIDER.setting, ...o });
+  assert.deepStrictEqual(said(verdict(issue({ body: LONG }, { keyFiles: ['.claude/skills/x/SKILL.md'], setting: WIDER.setting }), rel(STAMPED))), ['session', 'no-write-path']);
+  assert.deepStrictEqual(said(verdict(pathsOn('plugin/engine/process.json', OVER), rel(STAMPED))), ['session', 'scored-file']);
+  // behind the line the conventions limit is read after the body's, for a small item
+  assert.deepStrictEqual(said(verdict(base({ ...OVER, ...WIDER }), RELEASE)), ['session', 'conventions-too-long']);
+});
+test('MARKS: every mark has a CARRY row and every row a mark; the list and its entries are frozen', () => {
+  assert.deepStrictEqual(Object.keys(CARRY), door.MARKS.map((m) => m.name));
+  assert.ok(Object.isFrozen(door.MARKS) && door.MARKS.every((m) => Object.isFrozen(m) && typeof m.card === 'boolean' && typeof m.read === 'function'));
+});
+for (const line of ['off', 'on']) {
+  for (const route of line === 'off' ? ['all'] : ['small', 'medium']) {
+    test(`AC5.3 MARKS (line ${line}${route === 'all' ? '' : `, ${route} item`}): one issue carrying every mark gives each mark's verdict as the marks are removed one by one`, () => {
+      const marks = door.MARKS.filter((m) => (!m.line || m.line === line) && (!ONLY[m.name] || ONLY[m.name] === route)).map((m) => m.name);
+      const on = new Set(marks);
+      for (const name of marks) {
+        assert.deepStrictEqual(said(verdict(factsWith(on, line), relOf(line))), wantOf(name, line), name);
+        on.delete(name);
+      }
+      assert.deepStrictEqual(verdict(factsWith(on, line), relOf(line)), { verdict: 'engine', route: 'small' });
+    });
+  }
+}
+test('a card mark on facts with no card throws only when the walk reaches one; an early verdict needs no card', () => {
+  const noCard = { card: null, keyFiles: null, conventionChars: null };
+  assert.deepStrictEqual(said(verdict(base({ ...noCard, setAside: true }), RELEASE)), ['session', 'set-aside']);
+  for (const setting of [{ small: false, wider: false }, WIDER.setting]) assert.throws(() => verdict(base({ ...noCard, setting }), RELEASE), TypeError);
 });
 
 test('with the setting line on, a parent of an order keeps part-of-an-order, also when it has a parent', () => {
@@ -546,4 +634,184 @@ test('gatherDoor everything: true reads the card for a not-small item, which the
   assert.deepStrictEqual(all.facts.keyFiles, ['src/a.js']);
   const closed = withIssue(world(), { state: 'CLOSED' });
   assert.deepStrictEqual(door.gatherDoor({ github: closed.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, process: proc, everything: true }).facts.keyFiles, ['src/a.js'], 'a closed item too');
+});
+
+// ---- the medium route and the reason large (#7015) ----
+const MED = (o = {}) => issue({ labels: MEDIUM }, { ...WIDER, keyFileSizes: [{ path: 'src/a.js', chars: 300 }], ...o });
+const withBody = (f, body) => ({ ...f, issue: { ...f.issue, body } });
+const engineMedium = { verdict: 'engine', route: 'medium' };
+
+test('#7015 AC1.1 AC1.2: a medium item is the engine\'s on route medium only when the medium stamp met its bar', () => {
+  assert.deepStrictEqual(verdict(MED(), rel(MET)), engineMedium);
+  for (const s of [UNDER, NONE, { ok: false, error: 'x' }]) assert.deepStrictEqual(said(verdict(MED(), rel(s))), ['session', 'not-small']);
+  assert.deepStrictEqual(said(verdict(MED(), { process: proc, protectedNames: PROTECTED_NAMES })), ['session', 'not-small']);
+  assert.strictEqual(verdict(MED(), rel(UNDER)).text, 'acme/widgets#7 is labelled size:medium; the medium route of this release has not met its bar');
+});
+
+test('#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two releases differing only in the stamp', () => {
+  const f = MED();
+  const before = structuredClone(f);
+  assert.deepStrictEqual(verdict(f, rel(MET)), engineMedium);
+  assert.strictEqual(verdict(f, rel(UNDER)).reason, 'not-small');
+  assert.deepStrictEqual(verdict(f, rel(MET)), verdict(f, rel(MET)));
+  assert.deepStrictEqual(f, before);
+  assert.deepStrictEqual(Object.keys(rel(MET)), ['process', 'stamps', 'bar', 'protectedNames']);
+});
+
+test('#7015 AC4.1: one token over 60000 - F is large, one token under is the engine\'s', () => {
+  // F = 900 (brief) + 1000 (conventionChars 3000) = 1900; the body 'abc' is 1 token
+  const at = (keyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'src/a.js', chars: keyTokens * 3 }] }), 'abc');
+  const over = at(58100); // body + key file = 58101 = 60000 - F + 1
+  const under = at(58098); // body + key file = 58099 = 60000 - F - 1
+  assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
+  assert.match(verdict(over, rel(MET)).text, /plan visit would be sent 60001 tokens .*; it may be sent 60000$/);
+  assert.deepStrictEqual(verdict(under, rel(MET)), engineMedium);
+  assert.deepStrictEqual(verdict(at(58099), rel(MET)), engineMedium, 'exactly the limit fits');
+});
+
+test('#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large; the numbers come from the fixture', () => {
+  const p = structuredClone(proc);
+  p.stations.plan.find((s) => s.step === 'write').context = 400000; // the plan visit does not decide here
+  const one = (chars) => MED({ keyFileSizes: [{ path: 'big.js', chars }] });
+  assert.deepStrictEqual(said(verdict(one(180003), rel(MET, p))), ['session', 'large']);
+  assert.match(verdict(one(180003), rel(MET, p)).text, /names big\.js, 60001 tokens alone; a build visit may be sent 60000/);
+  assert.deepStrictEqual(verdict(one(179997), rel(MET, p)), engineMedium);
+  p.fit.charsPerToken = 4; // 45001 tokens: fits, so door.js holds neither 3 nor 180000
+  assert.strictEqual(verdict(one(180003), rel(MET, p)).verdict, 'engine');
+});
+
+test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {
+  const high = issue({ labels: ['ready', 'size:high', 'auto:build'] }, WIDER);
+  assert.deepStrictEqual(said(verdict(high, rel(MET))), ['session', 'large']);
+  assert.strictEqual(verdict(high, rel(MET)).text, 'acme/widgets#7 is labelled size:high');
+  const unsized = MED({ keyFileSizes: [{ path: 'big.js', chars: null }] });
+  assert.deepStrictEqual(said(verdict(unsized, rel(MET))), ['session', 'large']);
+  assert.strictEqual(verdict(unsized, rel(MET)).text, 'acme/widgets#7 names big.js, a file GitHub gives no size for');
+});
+
+test('#7015 plan review decision 1: a medium item is never refused for length, only for size', () => {
+  const long = MED({ conventionChars: MATERIAL.convention + 1 });
+  const body = withBody(long, LONG);
+  assert.deepStrictEqual(verdict(body, rel(MET)), engineMedium);
+  assert.deepStrictEqual(said(verdict(body, rel(UNDER))), ['session', 'not-small']);
+});
+
+test('#7015 AC8.1: a medium item naming no key files is the engine\'s when its body fits the plan visit', () => {
+  assert.deepStrictEqual(verdict(MED({ keyFiles: [], keyFileSizes: [] }), rel(MET)), engineMedium);
+});
+
+test('#7015 AC5.2: a screen path on a medium item is screen-path (mark 8 before mark 9)', () => {
+  assert.deepStrictEqual(said(verdict(MED(SCREEN), rel(MET))), ['session', 'screen-path']);
+});
+
+test('#7015: a medium item whose facts hold no key-file sizes throws when the walk reaches too-large', () => {
+  assert.throws(() => verdict(MED({ keyFileSizes: null }), rel(MET)), TypeError);
+  assert.deepStrictEqual(said(verdict(MED({ keyFileSizes: null }), rel(UNDER))), ['session', 'not-small'], 'a route that is not medium never reads them');
+});
+
+test('#7015 AC2.1: with the line absent this task\'s fixtures keep today\'s verdicts', () => {
+  const off = (f) => ({ ...f, setting: { small: true, wider: false } });
+  for (const f of [MED(), MED({ keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), issue({ labels: ['ready', 'size:high', 'auto:build'] })]) {
+    assert.deepStrictEqual(said(verdict(off(f), rel(MET))), ['session', 'not-small']);
+  }
+});
+
+const at = (paths, screens = []) => door.pathReason(paths, { card: { screens }, release: rel(STAMPED) });
+test('#7015 AC7.1 AC7.2: a protected path is no-write-path and a scored file is scored-file; near misses are no hit', () => {
+  assert.deepStrictEqual(at(['.claude/skills/x/SKILL.md']), { path: '.claude/skills/x/SKILL.md', reason: 'no-write-path' });
+  for (const p of ['sub/.git/config', '.vscode']) assert.strictEqual(at([p]).reason, 'no-write-path', p);
+  assert.deepStrictEqual(at(['plugin/engine/briefs/implement.md']), { path: 'plugin/engine/briefs/implement.md', reason: 'scored-file' });
+  for (const p of ['.claudex/a', 'a.git/b', 'docs/.claude', 'src/a.js']) assert.strictEqual(at([p]), null, p);
+  assert.deepStrictEqual(at(['plugin/engine/process.json', 'src/ui/x.js', '.git/HEAD'], ['src/ui/**']), { path: 'src/ui/x.js', reason: 'screen-path' });
+  assert.deepStrictEqual(at(['plugin/engine/process.json', '.git/HEAD']), { path: '.git/HEAD', reason: 'no-write-path' }, 'no-write path before scored file, whatever the path order');
+  assert.throws(() => door.pathReason(['.git/x'], { card: { screens: [] }, release: { process: proc } }), TypeError);
+  assert.throws(() => verdict(base({ setting: WIDER.setting }), null), TypeError, 'behind the line a null release fails loud at the paths mark');
+});
+test('#7015 AC7.1 AC7.2: behind the line the key files give no-write-path and scored-file; with the line absent the item is the engine\'s', () => {
+  const f = (k, wider = true) => base({ keyFiles: [k], setting: { small: true, wider } });
+  assert.deepStrictEqual(said(verdict(f('.claude/skills/x/SKILL.md'), rel(STAMPED))), ['session', 'no-write-path']);
+  assert.deepStrictEqual(said(verdict(f('plugin/engine/briefs/implement.md'), rel(STAMPED))), ['session', 'scored-file']);
+  assert.strictEqual(verdict(f('.claude/skills/x/SKILL.md'), rel(STAMPED)).text, 'acme/widgets#7 names .claude/skills/x/SKILL.md, a path no worker may write');
+  assert.strictEqual(verdict(f('plugin/engine/briefs/implement.md'), rel(STAMPED)).text, 'acme/widgets#7 names plugin/engine/briefs/implement.md, a scored file of this release');
+  for (const k of ['.claude/skills/x/SKILL.md', 'plugin/engine/briefs/implement.md']) assert.deepStrictEqual(verdict(f(k, false), rel(STAMPED)), { verdict: 'engine', route: 'small' });
+});
+test('#7015 AC5.1: set-aside comes before a screen path (mark 7 before mark 8)', () => {
+  assert.deepStrictEqual(said(verdict(base({ ...WIDER, ...SCREEN, setAside: true }), rel(STAMPED))), ['session', 'set-aside']);
+});
+test('#7015 AC7.3: a key file not on main counts 0 and is no hit', () => {
+  const w = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `gone.js`\n' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' }, release: rel(MET) });
+  assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'gone.js', chars: 0 }]);
+  assert.deepStrictEqual(verdict(g.facts, rel(MET)), engineMedium);
+});
+test('every reason has its words, and every door reason is a refused reason', () => {
+  assert.deepStrictEqual(Object.keys(REASON_WORDS).sort(), [...REASONS].sort());
+  for (const r of REASONS) assert.ok(shapes.REFUSED_REASONS.includes(r), r);
+  assert.deepStrictEqual(Object.keys(REASON_WORDS).slice(0, 4), ['screen-path', 'no-write-path', 'scored-file', 'large']);
+});
+
+test('large is a reason with words, a refused reason and a text of its own', () => {
+  assert.ok(REASONS.includes('large'));
+  assert.strictEqual(REASON_WORDS.large, 'large');
+  assert.ok(shapes.REFUSED_REASONS.includes('large'));
+});
+
+test('#7015 AC3.2 AC7.3: gatherDoor reads key-file sizes at main for a medium item behind the line, and only then', () => {
+  const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const gather = (w, policy) => door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy, release: rel(MET) });
+  const keyed = (labels) => {
+    const w = withIssue(world(), { labels, body: '### Key Files\n\n- `src/a.js`\n- `docs/x`\n- `gone.js`\n- `./y`\n' });
+    w.files.set('src/a.js', { text: 'a', sha7: 'aaaaaaa', size: 300 });
+    w.files.set('docs/x', { dir: true });
+    return w;
+  };
+  const w = keyed(MEDIUM);
+  const g = gather(w, ON);
+  assert.deepStrictEqual(Object.keys(g.facts).sort(), ['repo', 'number', 'issue', 'claim', 'claimDetail', 'granted', 'setAside', 'editLeft', 'blockedBy', 'card', 'keyFiles', 'keyFileSizes', 'conventionChars', 'setting', 'settingUnread', 'givenBack'].sort());
+  assert.deepStrictEqual(g.facts.keyFileSizes, [{ path: 'src/a.js', chars: 300 }, { path: 'docs/x', chars: 0 }, { path: 'gone.js', chars: 0 }, { path: './y', chars: 0 }]);
+  const text = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `src/a.js`\n' });
+  text.files.set('src/a.js', { text: 'héllo' });
+  assert.deepStrictEqual(gather(text, ON).facts.keyFileSizes, [{ path: 'src/a.js', chars: 6 }], 'no size of its own: the bytes of the text');
+  const unsized = keyed(MEDIUM);
+  unsized.files.set('src/a.js', { text: 'a', size: null });
+  assert.deepStrictEqual(gather(unsized, ON).facts.keyFileSizes[0], { path: 'src/a.js', chars: null });
+  const garbled = keyed(MEDIUM);
+  garbled.files.set('src/a.js', { text: 'a', garbled: true });
+  assert.throws(() => gather(garbled, ON), (e) => e instanceof GithubError && /not JSON/.test(e.message), 'an answer that is not JSON is a failed read, never 0 characters');
+  const down = keyed(MEDIUM);
+  down.files.set('src/a.js', { text: 'a', down: true });
+  assert.throws(() => gather(down, ON), (e) => e instanceof GithubError && e.failure === 'network-failure');
+  for (const [what, ww, policy] of [['size:low', keyed(['ready', 'size:low', 'auto:build']), ON], ['the line absent', keyed(MEDIUM), {}]]) {
+    const f = gather(ww, policy).facts;
+    assert.strictEqual(f.keyFileSizes, null, what);
+    assert.ok(!ww.reads.some((r) => r.startsWith('size ')), what + ': ' + ww.reads.join(', '));
+  }
+});
+
+test('#7015: behind the line a path mark decides before any convention document or size is read', () => {
+  const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const gather = (w) => door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: ON, release: rel(MET) });
+  for (const labels of [['ready', 'size:low', 'auto:build'], MEDIUM]) {
+    // plugin/skills/x/SKILL.md needs docs/workers/skill-text.md, which this world does not hold
+    const w = withIssue(world(), { labels, body: '### Key Files\n\n- `.claude/settings.json`\n- `plugin/skills/x/SKILL.md`\n' });
+    const g = gather(w);
+    assert.deepStrictEqual(said(verdict(g.facts, rel(MET))), ['session', 'no-write-path'], labels.join(' '));
+    assert.ok(!w.reads.some((r) => r.startsWith('file docs/workers') || r.startsWith('size ')), w.reads.join(', '));
+  }
+});
+
+test('#7015: behind the line a medium item whose route is closed reads no key-file size', () => {
+  const ON = { 'engine-takes-small': 'on', 'engine-takes-wider': 'on' };
+  const w = withIssue(world(), { labels: MEDIUM, body: '### Key Files\n\n- `src/a.js`\n- `src/b.js`\n' });
+  const g = door.gatherDoor({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW, policy: ON, release: rel(UNDER) });
+  assert.ok(!w.reads.some((r) => r.startsWith('size ')), w.reads.join(', '));
+  assert.deepStrictEqual(said(verdict(g.facts, rel(UNDER))), ['session', 'not-small']);
+});
+
+test('#7015: cachedFiles asks for a file size once per repository and path; a client with no size read stays without one', () => {
+  let n = 0;
+  const c = door.cachedFiles({ fileAtMain: () => null, fileSizeAtMain: () => { n++; return { size: 1 }; } });
+  c.fileSizeAtMain(SLUG, 'a'); c.fileSizeAtMain(SLUG, 'a'); c.fileSizeAtMain(SLUG, 'b');
+  assert.strictEqual(n, 2);
+  assert.strictEqual(door.cachedFiles({ fileAtMain: () => null }).fileSizeAtMain, undefined);
 });

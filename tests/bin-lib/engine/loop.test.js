@@ -142,7 +142,7 @@ const at = (hhmm) => `2026-12-01T${hhmm}:00Z`;
 
 // A fake GitHub as in check.test.js: `fileAtMain` from a map of cards (an Error is thrown), `api` answering the open-issues
 // query (filtered by the query's labels) and the `timelineItems` query from in-memory issues and label events per repository.
-function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {}, policies = {}, bodies = {}, merged = {}, failIssue = [] }) {
+function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], permissions = { maintainer: 'admin' }, failHistoryCalls = [], full = {}, policies = {}, bodies = {}, merged = {}, failIssue = [], sizes = {} }) {
   const calls = [];
   const permissionCalls = [];
   const timelineCalls = [];
@@ -165,6 +165,11 @@ function fakeGithub({ cards = {}, issues = {}, history = {}, failList = [], perm
       const c = cards[slug];
       if (c instanceof Error) throw c;
       return c === undefined ? null : { text: c, sha7: 'aaaaaaa' };
+    },
+    // the contents API size of a key file at main (the door's size reads, #7015): from `sizes`, else 100 bytes
+    fileSizeAtMain: (slug, p) => {
+      calls.push(['fileSizeAtMain', slug, p]);
+      return { size: sizes[p] === undefined ? 100 : sizes[p] };
     },
     // what the door reads of one issue (#7026): the issue itself, its claim (none), its events and the merged state of a blocking issue
     issue: (slug, n) => {
@@ -327,10 +332,10 @@ test('claimed, medium, unready, part-of-an-order issues are no candidates', (t) 
 const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
 const WHO = () => ({ host: 'machine-a', machine: 'machine-id-a', now: () => new Date('2026-12-02T10:00:00Z') });
 const PART = (n, extra = {}) => iss(n, SHAPED, { parent: 40, ...extra });
-const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [] }) => {
+const wideWorld = (t, { policy = WIDER, issues, bodies = {}, merged = {}, history = {}, failIssue = [], sizes = {}, card = CARD, failHistoryCalls = [] }) => {
   const A = 'acme/widgets';
   const dir = engineDir(t, [A]);
-  const f = fakeGithub({ cards: { [A]: CARD }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue });
+  const f = fakeGithub({ cards: { [A]: card }, issues: { [A]: issues }, policies: policy === null ? {} : { [A]: policy }, bodies, merged, history: { [A]: history }, failIssue, sizes, failHistoryCalls });
   return { A, dir, f, list: (extra = {}) => loop.listCandidates({ github: f.github, dir, doorWho: WHO, ...extra }) };
 };
 const BLOCKED = 'Blocked by #5\n';
@@ -340,6 +345,17 @@ test('with engine-takes-wider on, a small part whose blocking part is merged is 
   const r = w.list();
   assert.deepStrictEqual(r.items, [{ repo: w.A, number: 6, merge: false, grantedAt: at('00:00') }, { repo: w.A, number: 7, merge: false, grantedAt: at('00:00') }]);
   assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [6, 7]);
+});
+
+test('#7015: engineParts reads the door with doorWho().release', (t) => {
+  const shapes = require(path.join(LIB, 'engine', 'shapes'));
+  const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+  const { tinyIssueLimit } = require('./door-world');
+
+  const w = wideWorld(t, { issues: [PART(7)], bodies: { 'acme/widgets#7': 'x'.repeat(11) } });
+  assert.deepStrictEqual(keys(w.list().items), [`${w.A}#7 ${at('00:00')}`], 'the shipped limit takes it');
+  const r = w.list({ doorWho: () => ({ ...WHO(), release: loadRelease({ process: tinyIssueLimit }) }) });
+  assert.deepStrictEqual(r.items, []);
 });
 
 test('with engine-takes-wider on, a part carrying a merge grant is in the merge lane with its grant time, as a single issue is', (t) => {
@@ -381,8 +397,8 @@ test('with engine-takes-wider absent or off, a part is not listed and no door re
     assert.deepStrictEqual(keys(w.list().items), [`${w.A}#1 ${at('00:00')}`], String(policy));
     assert.ok(!w.f.calls.some((c) => c[0] === 'issue'), 'the door read no issue');
   }
-  // no part in the repository: the policy file is not read at all
-  const none = wideWorld(t, { issues: [iss(1, SHAPED)] });
+  // no part and no small or medium single in the repository: the policy file is not read at all
+  const none = wideWorld(t, { issues: [iss(1, ['ready', 'size:high', 'auto:build'])] });
   none.list();
   assert.ok(!none.f.calls.some((c) => c[0] === 'fileAtMain' && c[2] === '.claude-tweaks/policy.yml'));
 });
@@ -435,6 +451,142 @@ test('with engine-takes-wider on, two parts blocked on the same issue read its m
   assert.deepStrictEqual([mergedReads(), cardReads()], [1, 2], 'one merged-state read; the card once for the list and once for both parts');
   w.list();
   assert.deepStrictEqual([mergedReads(), cardReads()], [2, 4], 'a new pass reads them again');
+});
+
+// ---- engine-takes-wider (#7015): the small and medium singles, decided by the door ----
+const { loadRelease } = require(path.join(LIB, 'engine', 'release'));
+const { readStamps } = require(path.join(LIB, 'engine', 'stamps'));
+const MEDIUM_SINGLE = (n, extra = {}) => iss(n, ['ready', 'size:medium', 'auto:build'], extra);
+// the medium stamp that met its bar (door.test.js's MET and BAR): two medium runs of 10 and 11 against a small run of 2, the bar 9 of 12
+const MET_STAMPS = readStamps(JSON.stringify({ v: 2, routes: {
+  small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] },
+  medium: { hash: 'h', scored: [], files: {}, against: { route: 'small', hash: 'h', passes: 2 }, runs: [10, 11].map((p) => ({ date: '2026-12-12', items: 'medium', of: 12, passes: p, points: 1 })) },
+} }));
+const BAR = { v: 1, medium: { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 } };
+const metRelease = () => ({ ...loadRelease(), stamps: MET_STAMPS, bar: BAR });
+// a medium stamp that does not meet the bar: two medium runs of 5 and 6 against the same small run, the bar 9 of 12
+const UNMET_STAMPS = readStamps(JSON.stringify({ v: 2, routes: {
+  small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] },
+  medium: { hash: 'h', scored: [], files: {}, against: { route: 'small', hash: 'h', passes: 2 }, runs: [5, 6].map((p) => ({ date: '2026-12-12', items: 'medium', of: 12, passes: p, points: 1 })) },
+} }));
+const SCREENED_CARD = CARD.replace('screens: []', 'screens:\n  - src/ui/**');
+const metWho = () => ({ ...WHO(), release: metRelease() });
+const sizeReads = (w) => w.f.calls.filter((c) => c[0] === 'fileSizeAtMain');
+
+test('#7015 AC10.1: behind the line with a met medium stamp, a granted size:medium single is a candidate; one the door leaves to the session lane is not', (t) => {
+  // #4 is a size:low single naming a screen path: behind the line the door leaves it to the session lane, so it is not listed
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 }, card: SCREENED_CARD });
+  const r = w.list({ doorWho: metWho });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1, 2]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [1, 2]);
+});
+
+test('#7015 AC10.1: behind the line a size:medium single naming a scored file is not a candidate', (t) => {
+  const scored = readStamps(JSON.stringify({ v: 2, routes: { ...JSON.parse(JSON.stringify(MET_STAMPS.routes)), small: { hash: 'h', scored: ['plugin/engine/process.json'], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] } } }));
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)], bodies: { 'acme/widgets#2': '### Key Files\n\n- `plugin/engine/process.json`\n' } });
+  const r = w.list({ doorWho: () => ({ ...WHO(), release: { ...metRelease(), stamps: scored } }) });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+});
+
+test('#7015 AC10.2: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
+  for (const policy of [null, 'engine-takes-small: on\n']) {
+    const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 } });
+    const r = w.list({ doorWho: metWho });
+    assert.deepStrictEqual(r.items.map((i) => i.number), [1, 4], String(policy));
+    assert.strictEqual(r.lines.get(w.A).facts.larger, 2);
+    assert.ok(!w.f.calls.some((c) => c[0] === 'issue' || c[0] === 'fileSizeAtMain'), 'the door read nothing');
+  }
+});
+
+test('#7015: with the line on and no met medium stamp, a size:medium single is no candidate and a size:low one is listed as before', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)] });
+  assert.deepStrictEqual(w.list({ doorWho: () => ({ ...WHO(), release: { ...metRelease(), stamps: UNMET_STAMPS } }) }).items.map((i) => i.number), [1]);
+});
+
+test('#7015: a held size:medium single whose set-aside an admin put on is in facts.setAside with taken, read with no door', (t) => {
+  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2, { labels: ['ready', 'size:medium', 'auto:build', 'set-aside', 'bot:in-progress'] })], history: { 2: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const r = w.list({ doorWho: metWho, checkpointOf: (item) => (item === `${w.A}#2` ? { item, last: { station: 'build' } } : null) });
+  assert.deepStrictEqual(r.items, []);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.setAside.map((e) => [e.number, e.taken]), [[2, 'build']]);
+  assert.ok(!w.f.calls.some((c) => c[0] === 'issue' || c[0] === 'fileSizeAtMain'), 'no door read');
+});
+
+test('#7015: a claimed size:medium single, held or not, is no candidate, and the door is not read for it', (t) => {
+  const claimedLabels = ['ready', 'size:medium', 'auto:build', 'bot:in-progress'];
+  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2, { labels: claimedLabels }), MEDIUM_SINGLE(3, { labels: claimedLabels })] });
+  const r = w.list({ doorWho: metWho, checkpointOf: (item) => (item === `${w.A}#2` ? { item, last: null } : null) });
+  assert.deepStrictEqual(r.items, []); // claimed: dropped from the list as a candidate, as a held small single is today
+  assert.ok(!w.f.calls.some((c) => c[0] === 'issue' || c[0] === 'fileSizeAtMain'), 'no door read');
+});
+
+test('#7015: behind the line an ungranted size:low single and an unheld set-aside one are listed as waiting and set aside, as today', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), iss(2, ['ready', 'size:low']), iss(3, [...SHAPED, 'set-aside'])], history: { 3: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const r = w.list({ doorWho: metWho });
+  const facts = r.lines.get(w.A).facts;
+  assert.deepStrictEqual(r.items.map((i) => i.number), [1]);
+  assert.deepStrictEqual(facts.waiting.map((e) => e.number), [2]);
+  assert.deepStrictEqual(facts.setAside.map((e) => e.number), [3]);
+});
+
+test('#7015: behind the line a size:medium single the door took is not counted as larger; one it did not take is', (t) => {
+  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(5, ['ready', 'size:high', 'auto:build'])], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n' }, sizes: { 'big.js': 180003 } });
+  const r = w.list({ doorWho: metWho });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [2]);
+  assert.strictEqual(r.lines.get(w.A).facts.larger, 2); // #3 (the door left it) and #5
+});
+
+test('#7015: with the line absent a held size:medium single is asked (here set aside), not in no list', (t) => {
+  const w = wideWorld(t, { policy: null, issues: [MEDIUM_SINGLE(2, { labels: ['ready', 'size:medium', 'auto:build', 'set-aside', 'bot:in-progress'] })], history: { 2: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const r = w.list({ doorWho: metWho, checkpointOf: (item) => (item === `${w.A}#2` ? { item, last: { station: 'build' } } : null) });
+  const facts = r.lines.get(w.A).facts;
+  assert.deepStrictEqual(facts.setAside.map((e) => [e.number, e.taken]), [[2, 'build']]);
+  assert.strictEqual(facts.larger, 0);
+});
+
+test('#7015: a single whose door read fails is unread and the pass goes on', (t) => {
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)], failIssue: [1] });
+  const r = w.list({ doorWho: metWho });
+  assert.deepStrictEqual(r.items.map((i) => i.number), [2]);
+  assert.deepStrictEqual(r.lines.get(w.A).facts.unread, [1]);
+});
+
+test('#7015: a low single unread by the door and by its grant state is named once; an ungranted one unread by the door is not waiting', (t) => {
+  const both = wideWorld(t, { issues: [iss(1, SHAPED)], failIssue: [1], failHistoryCalls: [1] });
+  const r1 = both.list({ doorWho: metWho });
+  assert.deepStrictEqual(r1.lines.get(both.A).facts.unread, [1], 'a grant read that also fails does not add it twice');
+  const ungranted = wideWorld(t, { issues: [iss(1, ['ready', 'size:low'])], failIssue: [1] });
+  const r2 = ungranted.list({ doorWho: metWho });
+  const facts = r2.lines.get(ungranted.A).facts;
+  assert.deepStrictEqual([facts.unread, facts.waiting], [[1], []], 'unread, not also waiting');
+  assert.strictEqual(r2.unread.get(ungranted.A), `${ungranted.A}: could not read who granted #1; it is not taken this pass`);
+});
+
+test('#7015: a policy file that cannot be read leaves the size:low singles on the grant-state path, as today', (t) => {
+  const w = wideWorld(t, { policy: new GithubError('.claude-tweaks/policy.yml at acme/widgets', 'HTTP 502'), issues: [iss(1, SHAPED), MEDIUM_SINGLE(2)] });
+  assert.deepStrictEqual(w.list({ doorWho: metWho }).items.map((i) => i.number), [1]);
+});
+
+test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'s candidates', (t) => {
+  const door = require(path.join(LIB, 'engine', 'door'));
+  const bodies = { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' };
+  const issues = [
+    iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED),
+    iss(5, ['ready', 'size:high', 'auto:build']), iss(6, ['ready', 'auto:build']), iss(7, [...SHAPED, 'set-aside']),
+    iss(8, ['ready', 'size:low']), iss(9, [...SHAPED, 'bot:in-progress']), PART(10),
+  ];
+  const w = wideWorld(t, { issues, bodies, sizes: { 'big.js': 180003 }, card: SCREENED_CARD, history: { 7: [{ at: at('09:00'), name: 'set-aside' }] } });
+  // #9 carries a live claim of another run: the door waits for it
+  const api = w.f.github.api;
+  w.f.github.api = (args, call) => (/contents\/claims\/issue-9\.json/.test(String(args[0]))
+    ? { stdout: JSON.stringify({ content: JSON.stringify({ runId: '2026-12-13T090000-other-9', claimedAt: '2026-12-02T09:00:00Z', ttlHours: 8760, host: 'other-host' }), sha: 'abc' }), failure: null, status: null }
+    : api(args, call));
+  const release = metRelease();
+  const listed = w.list({ doorWho: metWho }).items.map((i) => i.number);
+  const given = issues.filter((i) => {
+    return door.verdict(door.readDoorFacts({ github: w.f.github, slug: w.A, number: i.number, permissions: new Map(), host: 'machine-a', machine: 'machine-id-a', now: WHO().now, process: release.process, release, policy: door.readSetting(w.f.github, w.A).flat, memo: new Map() }), release).verdict === 'engine';
+  }).map((i) => i.number);
+  assert.ok(given.length >= 3, `the door gives the engine some of these (${given})`);
+  for (const n of given) assert.ok(listed.includes(n), `#${n} is given to the engine and listed`);
 });
 
 test('AC13.1: candidatesOf never lists an engine-settings issue that also carries auto:build, ready and small', (t) => {
@@ -2636,7 +2788,7 @@ test('hub: GitHub refusing the token on the backlog read is one credential wait,
   refuse = false;
   writeComToken(dir, A, c.ms, { token: SECOND_HUB_TOKEN, expiresAt: new Date(c.ms + 2 * 60 * 60 * 1000).toISOString() });
   const third = pass();
-  assert.deepStrictEqual([third.list.items.map((i) => `${i.repo}#${i.number}`), [...third.skip], reads], [[`${A}#1`], [], 2]);
+  assert.deepStrictEqual([third.list.items.map((i) => `${i.repo}#${i.number}`), [...third.skip], reads], [[`${A}#1`], [], 3]); // the card, and the policy file the size:low single makes the pass read (#7015)
   assert.deepStrictEqual(eventsModule.readWaiting(dir), {}, 'another token ended the wait');
   assert.strictEqual(lines.length, 1, lines.join(' | '));
 });

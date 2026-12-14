@@ -1,7 +1,8 @@
 'use strict';
 // A give-back (#7017) is the one ending that is not this file's: run-item.js hands the resume of a checkpoint whose
 // `ending.reason` is 'given-back' to give-back.js, which uses `release`, `endWaits` and `ownRunId` from here. This file never
-// names give-back.js, so the two do not require each other; `endFor` is for the other reasons (WHY's keys).
+// names give-back.js at load, so the two do not require each other then; `endFor` is for the other reasons (WHY's keys). The one
+// exception is a stop that keeps `ready` (`ending.setAside`, #7015): its branch step requires give-back.js's `removeBranch` when it runs.
 //
 // Every end without a merge leaves the same things (storyboard 11, #6388): one `stopped` event, one closing comment naming
 // the kept branch and its last commit, the pull request closed when there is one, the claim released, the item's waits
@@ -34,7 +35,10 @@
 //     3. a pull request on the checkpoint is closed, before step 2's comment that says it is; a failure does nothing more
 //        (the claim, when the end still holds it, and the folder stay), and the next run repeats the end from here.
 //        A `stop` then removes `ready` (the item returns to Shape); a removal that fails is said, and the claim and the
-//        folder are kept, so the next run repeats the end from here.
+//        folder are kept, so the next run repeats the end from here. A stop with `ending.setAside` (#7015, the item was set
+//        aside by an admin) keeps `ready`, its one closing comment is SET_ASIDE_REPLY, and, unless superseded, its branch is
+//        deleted through give-back.js's `removeBranch` (recorded as `branchRemoved`; a branch already gone counts as deleted);
+//        a failure is said, and the claim and the folder are kept, so the next run removes the branch again.
 //     4. the claim is released (claim.releaseClaim never throws, except NoCredentialError). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
 //        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
@@ -82,6 +86,9 @@ const WHY = Object.freeze({
   stop: 'it was answered with `stop`, so `ready` is removed and it returns to Shape',
   'take-out': 'it was taken out at Accept',
 });
+// the clause a set-aside stop prints (its event reason is 'stop'); not in WHY, so endFor refuses 'set-aside' as a reason
+const SET_ASIDE_WHY = 'it was set aside by you, so it keeps `ready`';
+const SET_ASIDE_REPLY = 'Carried out: set aside by you. The item keeps `ready`.';
 const AGAIN = 'If it is admitted again, it starts on a fresh branch from main.';
 
 const lineOf = (why) => `stopped: ${why.replace(/`/g, '')}; nothing was merged`;
@@ -164,7 +171,11 @@ function postCard({ github, slug, number, itemDir, work, print, scrub, sayScrub 
   print(cardFailureLine(number, said, kept));
 }
 
+// A stop that keeps `ready`: the end of a `stop` whose ending was recorded as set aside.
+const setAsideEnd = (cp) => Boolean(cp && cp.ending && cp.ending.reason === 'stop' && cp.ending.setAside === true);
+
 function closingComment(cp, why) {
+  if (setAsideEnd(cp)) return SET_ASIDE_REPLY;
   if (takenOut(cp.ending.reason, cp)) {
     return [
       `The engine has taken this item out at Accept: pull request #${cp.takeOut.pr} reverted ${sha7(cp.mergeCommit)} and was merged as ${sha7(cp.takeOut.mergeCommit)}.`,
@@ -216,7 +227,8 @@ function endWaits({ dir, slug, number, now, account }) {
 
 function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, host, machine, reason, why, print, scrub = (t) => t, sayScrub = (t) => t, exec }) {
   let cp = checkpoint.readCheckpoint(itemDir);
-  const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(why);
+  const aside = setAsideEnd(cp);
+  const text = takenOut(reason, cp) ? takenOutLine(cp) : lineOf(aside ? SET_ASIDE_WHY : why);
   const retry = Boolean(cp && cp.ending);
   if (cp && (!cp.ending || cp.ending.eventDue === true)) {
     const begun = cp.ending ? Object.fromEntries(Object.entries(cp.ending).filter(([k]) => k !== 'eventDue')) : { reason, commented: false };
@@ -272,13 +284,22 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       print(`the closing comment could not be posted (${collapse(posted.detail, 200)}); the next run tries again`);
     }
   }
-  if (cp && reason === 'stop' && !superseded) { // an issue claimed again since is not this end's to take `ready` from
+  if (cp && reason === 'stop' && !aside && !superseded) { // an issue claimed again since is not this end's to take `ready` from
     const removed = pulls.removeLabel(github, slug, number, LABELS.READY);
     if (!removed.ok) {
       print(`${collapse(removed.detail, 200)}; the claim is kept, and the next run removes \`ready\` again`);
       print(text);
       return { end: 'stopped', reason, text };
     }
+  }
+  if (cp && aside && !superseded) { // a set-aside stop keeps `ready` and removes the branch (a branch already gone counts as deleted)
+    const removed = require('./give-back').removeBranch({ github, slug, itemDir, ctx: { now } }, cp);
+    if (!removed.ok) {
+      print(`${collapse(removed.detail, 200)}; the claim is kept, and the next run removes the branch again`);
+      print(text);
+      return { end: 'stopped', reason, text };
+    }
+    cp = removed.cp;
   }
   let runId = null;
   let unread = false;
@@ -351,4 +372,4 @@ const endFor = (s, reason) => {
   });
 };
 
-module.exports = { WHY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
+module.exports = { WHY, SET_ASIDE_WHY, SET_ASIDE_REPLY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };

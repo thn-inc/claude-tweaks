@@ -5,19 +5,13 @@
 //    claim, the grant and set-aside marks, its blockers, the project card, the convention documents, the setting line),
 //    and the caller's release (`release.process`, the process data whose limits it applies). Nothing else: no clock, no
 //    file, no environment.
-//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text }
-//    | { verdict: 'waits', reason: 'edit-left', text } | { verdict: 'waits', reason: 'blocked' | 'part-not-merged', on, text }
+//  - -> { verdict: 'engine', route: 'small' } | { verdict: 'session', reason, text } | { verdict: 'waits', reason:
+//    'edit-left', text } | { verdict: 'waits', reason: 'blocked' | 'part-not-merged', on, text }
 //    | { verdict: null, outside: 'claimed' | 'not-in-line', text }.
-//  - Reading order (a contract: the first match decides; siblings add their reasons in place, never reorder): a foreign
-//    claim (outside), closed / not ready / not granted (outside), the engine's edit-left (waits, read whatever the
-//    setting says), blocked (waits), the failing-base marker, given back (an engine comment ending in the give-back marker,
-//    read only when those did not decide; not behind the setting line), not small,
-//    set aside, a part of an order, a body over the limit (early marks, needing no card), then a screen path and
-//    conventions over the limit (late marks, needing the card). An own claim falls through like no claim.
-//    Behind the setting line (facts.setting.wider, #7026) the wait is `part-not-merged` (a blocking part is not merged, read by
-//    order.waitsOn), a part of an order goes on (only a parent of an order keeps part-of-an-order), and the later rows follow the
-//    table: the failing-base marker, given back, set aside, a parent of an order, a body over the limit, a screen path, conventions over the
-//    limit, then not small last (size is read after the card, so a missing or broken card waits on setup for a medium item). Without the line the order above is kept exactly.
+//  - Reading order (a contract): MARKS, below, is its one statement. The first match decides; siblings add their marks in place,
+//    never reorder. Each entry's `line` field says whether it is read with the setting line on (facts.setting.wider, #7026), off,
+//    or both; an own claim falls through like no claim. The `too-large` mark returns reason `large`, the same reason the `size`
+//    mark gives a `size:high` item.
 //  - Closed rule: the three verdicts and the two outside states are the complete set, and every reason is one of
 //    REASONS. A state the list leaves out is refused by the reader with a thrown GithubError, never given a verdict.
 //  - The plan's amendments: a project card at fault, or a convention document the item needs, is the repository's setup
@@ -25,20 +19,25 @@
 //    `now` and the `issue` / `policy` / `process` seams; `facts` carries `claimDetail`, and `card`, `keyFiles` and
 //    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
 //    `granted`, `setAside` and `editLeft` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
-//    body-too-long is an early mark (skipped when `release` is null).
+//    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
-const { routeWorkerSteps, parseProjectCard, validateProjectCard } = require('./shapes');
+const { routeWorkerSteps, routeSteps, parseProjectCard, validateProjectCard } = require('./shapes');
 const { matchesAny, conventionsFor } = require('./paths');
 const { oneLine } = require('./files');
 const { hasBaseFailedMarker } = require('./base-failed-marker');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
+const { routeVerdict } = require('./stamps');
+const { sizeVisit } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
-const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'conventions-too-long']);
+const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
 const REASON_WORDS = Object.freeze({
   'screen-path': 'a screen path',
+  'no-write-path': 'a path no worker may write',
+  'scored-file': 'a scored file',
+  large: 'large',
   'body-too-long': 'too long',
   'conventions-too-long': 'too long',
   'set-aside': 'set aside',
@@ -72,7 +71,6 @@ function lib() {
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
       comments: require('./pulls').comments,
-      engineMatcher: require('./pulls').engineMatcher,
       markerNeed: require('./given-back-marker').markerNeed,
       lastLine: require('./given-back-marker').lastLine,
       parseCrossRepoRef: refs.parseCrossRepoRef,
@@ -94,72 +92,193 @@ function limits(proc) {
   return step.material;
 }
 
+// The route the size label gives an item, read by the marks behind the setting line: 'small', 'medium' (size:medium, once the release's
+// medium stamp met its bar), or null. With the line absent every item is read on the small route. `release` null (no process) gives no medium.
+const MEDIUM_SIZE = `size:${TIERS[1]}`;
+const LARGE = `size:${TIERS[2]}`;
+function routeOf(facts, release) {
+  if (!facts.setting.wider) return 'small';
+  const { labels } = facts.issue;
+  if (labels.includes(SMALL)) return 'small';
+  if (labels.includes(MEDIUM_SIZE) && release && routeVerdict(release.stamps, release.bar, 'medium').verdict === 'met') return 'medium';
+  return null;
+}
+
 const session = (reason, text) => ({ verdict: 'session', reason, text });
+const notLabelledSmall = (ctx) => session('not-small', `${ctx.where} is not labelled ${SMALL}`); // the line-off mark and the size mark say it alike
 const outside = (state, text, why) => (why === undefined ? { verdict: null, outside: state, text } : { verdict: null, outside: state, text, why }); // `why`: which check refused a not-in-line item
 
-// Marks 1 to 5 (the claim, closed / not ready / not granted, blocked, the failing base): decided from what the issue and its
-// labels hold, before the comments are read. The first that matches decides, else null.
-function firstMarks(facts) {
-  const where = `${facts.repo}#${facts.number}`;
-  const { issue } = facts;
-  const labels = issue.labels;
-  if (facts.claim === 'foreign') return outside('claimed', `${where} is claimed: ${facts.claimDetail}`);
-  if (issue.state !== 'OPEN') return outside('not-in-line', `${where} is closed`, 'closed');
-  if (!labels.includes(LABELS.READY)) return outside('not-in-line', `${where} is not labelled ${LABELS.READY}`, 'not-ready');
-  if (!facts.granted) return outside('not-in-line', `${where} has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
-  if (facts.editLeft) return { verdict: 'waits', reason: 'edit-left', text: `${where} carries the engine's ${LABELS.EDIT_LEFT}: an edit on GitHub is left for the maintainer, who closes the issue once it is made` };
-  const wider = facts.setting.wider;
-  if (facts.blockedBy.length) {
-    const refs = facts.blockedBy.map(oneLine).join(', ');
-    return wider
-      ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${where} waits for ${refs}: a blocking issue is not merged` }
-      : { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${where} is blocked by ${refs}` };
+// The door's marks, in the order they are read (a contract: the first that matches decides; a sibling part adds its mark here and its
+// row to CARRY in tests/bin-lib/engine/door.test.js in the same change, never reorders). `line` ('on' | 'off') names the setting line
+// (facts.setting.wider) the mark is read under, absent for both; `card` marks need the project card and the convention documents,
+// the others are read before the card; `comments` marks need the issue's comments, read after the marks before them. read(facts, release, ctx) -> a verdict or null, with ctx = { where }.
+const outsideNot = (ctx, text, why) => outside('not-in-line', `${ctx.where} ${text}`, why);
+const MARKS = Object.freeze([
+  { name: 'claim', card: false, read: (facts, release, ctx) => (facts.claim === 'foreign' ? outside('claimed', `${ctx.where} is claimed: ${facts.claimDetail}`) : null) },
+  {
+    name: 'not-in-line', card: false,
+    read: (facts, release, ctx) => {
+      const { issue } = facts;
+      if (issue.state !== 'OPEN') return outsideNot(ctx, 'is closed', 'closed');
+      if (!issue.labels.includes(LABELS.READY)) return outsideNot(ctx, `is not labelled ${LABELS.READY}`, 'not-ready');
+      if (!facts.granted) return outsideNot(ctx, `has no ${LABELS.AUTO_BUILD} grant from an account with admin rights`, 'not-granted');
+      return null;
+    },
+  },
+  {
+    name: 'edit-left', card: false, // storyboard mark 3 (#7019): the engine's own label, read whatever the setting says
+    read: (facts, release, ctx) => (facts.editLeft ? { verdict: 'waits', reason: 'edit-left', text: `${ctx.where} carries the engine's ${LABELS.EDIT_LEFT}: an edit on GitHub is left for the maintainer, who closes the issue once it is made` } : null),
+  },
+  {
+    name: 'blocked', card: false,
+    read: (facts, release, ctx) => {
+      if (!facts.blockedBy.length) return null;
+      const refs = facts.blockedBy.map(oneLine).join(', ');
+      return facts.setting.wider
+        ? { verdict: 'waits', reason: 'part-not-merged', on: [...facts.blockedBy], text: `${ctx.where} waits for ${refs}: a blocking issue is not merged` }
+        : { verdict: 'waits', reason: 'blocked', on: [...facts.blockedBy], text: `${ctx.where} is blocked by ${refs}` };
+    },
+  },
+  {
+    name: 'failing-base', card: false,
+    read: (facts, release, ctx) => (hasBaseFailedMarker(facts.issue.body) ? session('failing-base', `${ctx.where} carries the engine's failing-base marker: it is the session lane's whatever its size`) : null),
+  },
+  // read only once the marks before it did not decide: the reader reads the issue's comments for it (`comments`), #7017
+  {
+    name: 'given-back', card: false, comments: true,
+    read: (facts, release, ctx) => (facts.givenBack ? session('given-back', `${ctx.where} was given back by the engine: it is the session lane's while that comment stands`) : null),
+  },
+  { name: 'not-small', line: 'off', card: false, read: (facts, release, ctx) => (facts.issue.labels.includes(SMALL) ? null : notLabelledSmall(ctx)) },
+  { name: 'set-aside', card: false, read: (facts, release, ctx) => (facts.setAside ? session('set-aside', `${ctx.where} is set aside: put it back to have it taken`) : null) },
+  {
+    name: 'part-of-an-order', card: false,
+    read: (facts, release, ctx) => {
+      const { issue } = facts;
+      if (facts.setting.wider) return issue.subIssues > 0 ? session('part-of-an-order', `${ctx.where} is the parent of ${issue.subIssues} part(s)`) : null;
+      if (issue.parent === null && !(issue.subIssues > 0)) return null;
+      return session('part-of-an-order', issue.parent !== null ? `${ctx.where} is a part of order #${issue.parent}` : `${ctx.where} is the parent of ${issue.subIssues} part(s)`);
+    },
+  },
+  { name: 'body-too-long', line: 'off', card: false, read: (facts, release, ctx) => (release === null ? null : bodyTooLong(facts, release, ctx)) },
+  {
+    name: 'paths', card: true,
+    read: (facts, release, ctx) => {
+      if (!facts.setting.wider) { // the line absent: today's screen check
+        for (const file of facts.keyFiles) {
+          if (matchesAny(file, facts.card.screens)) return session('screen-path', `${ctx.where} names ${oneLine(file)}, a screen path of the project card`);
+        }
+        return null;
+      }
+      const hit = pathReason(facts.keyFiles, { card: facts.card, release });
+      return hit === null ? null : session(hit.reason, `${ctx.where} names ${oneLine(hit.path)}, ${PATH_TEXT[hit.reason]}`);
+    },
+  },
+  { name: 'conventions-too-long', line: 'off', card: true, read: (facts, release, ctx) => conventionsTooLong(facts, release, ctx) },
+  // behind the line a length limit binds an item on the small route only (a medium item is read by `size`)
+  {
+    name: 'too-long', line: 'on', card: true,
+    read: (facts, release, ctx) => {
+      if (release === null || routeOf(facts, release) !== 'small') return null;
+      return bodyTooLong(facts, release, ctx) || conventionsTooLong(facts, release, ctx);
+    },
+  },
+  // the medium route's own limit (#7015): a key file, or the plan visit, too large to plan
+  { name: 'too-large', line: 'on', card: true, read: (facts, release, ctx) => (release === null || routeOf(facts, release) !== 'medium' ? null : tooLarge(facts, release, ctx)) },
+  {
+    name: 'size', line: 'on', card: true, // behind the setting line size is read last, and gives the route
+    read: (facts, release, ctx) => {
+      const route = routeOf(facts, release);
+      if (route !== null) return { verdict: 'engine', route };
+      const { labels } = facts.issue;
+      if (labels.includes(LARGE)) return session('large', `${ctx.where} is labelled ${LARGE}`);
+      if (labels.includes(MEDIUM_SIZE)) return session('not-small', `${ctx.where} is labelled ${MEDIUM_SIZE}; the medium route of this release has not met its bar`);
+      return notLabelledSmall(ctx);
+    },
+  },
+].map((m) => Object.freeze(m)));
+
+const PATH_TEXT = Object.freeze({ 'screen-path': 'a screen path of the project card', 'no-write-path': 'a path no worker may write', 'scored-file': 'a scored file of this release' });
+
+// Whether the `/`-separated segments of `name` appear as consecutive whole segments of `p`, at any depth (sandbox.js `anyDepth`).
+function hasSegments(p, name) {
+  const have = p.split('/');
+  const want = name.split('/');
+  for (let i = 0; i + want.length <= have.length; i++) if (want.every((s, k) => have[i + k] === s)) return true;
+  return false;
+}
+
+// The first key file the door cannot leave to the engine for its path: a reason is tried over every path before the next reason.
+// -> { path, reason } | null. `release.protectedNames` must be an array (TypeError); the scored lists count only when the stamp read.
+function pathReason(paths, { card, release }) {
+  if (!Array.isArray(release.protectedNames)) throw new TypeError('the release holds no protected names');
+  const screen = paths.find((p) => matchesAny(p, card.screens));
+  if (screen !== undefined) return { path: screen, reason: 'screen-path' };
+  const noWrite = paths.find((p) => release.protectedNames.some((n) => hasSegments(p, n)));
+  if (noWrite !== undefined) return { path: noWrite, reason: 'no-write-path' };
+  const { stamps } = release;
+  if (stamps && stamps.ok) {
+    const scored = new Set(Object.values(stamps.routes).flatMap((e) => e.scored));
+    const hit = paths.find((p) => scored.has(p));
+    if (hit !== undefined) return { path: hit, reason: 'scored-file' };
   }
-  if (hasBaseFailedMarker(issue.body)) return session('failing-base', `${where} carries the engine's failing-base marker: it is the session lane's whatever its size`);
   return null;
 }
 
-// Marks 6 to 10, after the comments are read: given back (not behind the setting line), not small, set aside, a part of an
-// order, a body over the limit. The first that matches decides, else null.
-function laterEarlyMarks(facts, release) {
-  const where = `${facts.repo}#${facts.number}`;
-  const { issue } = facts;
-  const labels = issue.labels;
-  if (facts.givenBack) return session('given-back', `${where} was given back by the engine: it is the session lane's while that comment stands`);
-  const wider = facts.setting.wider;
-  if (!wider && !labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`);
-  if (facts.setAside) return session('set-aside', `${where} is set aside: put it back to have it taken`);
-  if (wider) {
-    if (issue.subIssues > 0) return session('part-of-an-order', `${where} is the parent of ${issue.subIssues} part(s)`);
-  } else if (issue.parent !== null || issue.subIssues > 0) {
-    return session('part-of-an-order', issue.parent !== null ? `${where} is a part of order #${issue.parent}` : `${where} is the parent of ${issue.subIssues} part(s)`);
-  }
-  if (release !== null) {
-    const max = limits(release.process);
-    if (issue.body.length > max.issue) return session('body-too-long', `${where} has a body of ${issue.body.length} characters; the limit is ${max.issue}`);
-  }
-  return null;
-}
-
-// The marks that need no card: the first that matches decides, else null.
-const early = (facts, release) => firstMarks(facts) || laterEarlyMarks(facts, release);
-
-// The marks that need the card, read only when no early mark decided.
-function late(facts, release) {
-  if (facts.card === null) throw new TypeError('the facts hold no card: the reader stopped at an early mark');
-  const where = `${facts.repo}#${facts.number}`;
+function bodyTooLong(facts, release, ctx) {
   const max = limits(release.process);
-  for (const file of facts.keyFiles) {
-    if (matchesAny(file, facts.card.screens)) return session('screen-path', `${where} names ${oneLine(file)}, a screen path of the project card`);
-  }
-  if (facts.conventionChars > max.convention) {
-    return session('conventions-too-long', `${where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`);
-  }
-  if (facts.setting.wider && !facts.issue.labels.includes(SMALL)) return session('not-small', `${where} is not labelled ${SMALL}`); // behind the setting line size is read last
-  return { verdict: 'engine', route: 'small' };
+  return facts.issue.body.length > max.issue ? session('body-too-long', `${ctx.where} has a body of ${facts.issue.body.length} characters; the limit is ${max.issue}`) : null;
+}
+function conventionsTooLong(facts, release, ctx) {
+  const max = limits(release.process);
+  return facts.conventionChars > max.convention ? session('conventions-too-long', `${ctx.where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`) : null;
 }
 
-const verdict = (facts, release) => early(facts, release) || late(facts, release);
+// The medium route's limit: a key file alone is sent in a build visit, and the plan visit sends the brief, the conventions, the body and every key
+// file. Each is sized by visit-size from the process data, so no number lives here. A file GitHub gave no size for is too large as well.
+function tooLarge(facts, release, ctx) {
+  const sizes = facts.keyFileSizes;
+  if (!Array.isArray(sizes)) throw new TypeError('the facts hold no key-file sizes: the reader reads them for a medium item behind the setting line');
+  const proc = release.process;
+  for (const { path: file, chars } of sizes) {
+    if (chars === null) return session('large', `${ctx.where} names ${oneLine(file)}, a file GitHub gives no size for`);
+    const alone = sizeVisit({ proc, route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] });
+    if (!alone.fits) return session('large', `${ctx.where} names ${oneLine(file)}, ${alone.tokens} tokens alone; a build visit may be sent ${alone.may}`);
+  }
+  const brief = routeSteps(proc, 'medium').get('plan.write').brief;
+  const plan = sizeVisit({
+    proc, route: 'medium', step: 'plan.write',
+    parts: [
+      { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
+      { kind: 'issue', chars: facts.issue.body.length }, ...sizes.map((s) => ({ kind: 'key-file', chars: s.chars })),
+    ],
+  });
+  return plan.fits ? null : session('large', `${ctx.where}'s plan visit would be sent ${plan.tokens} tokens (the brief, the conventions, the body and ${sizes.length} key file(s)); it may be sent ${plan.may}`);
+}
+
+// Walk the marks read under the facts' setting line; the first that matches decides, else null. `stop` ('comments' | 'card' | null) stops
+// at the first mark needing the comments, or the card, unread.
+function walk(facts, release, stop) {
+  const line = facts.setting.wider ? 'on' : 'off';
+  const ctx = { where: `${facts.repo}#${facts.number}` };
+  for (const mark of MARKS) {
+    if (mark.line && mark.line !== line) continue;
+    if (mark.comments && stop === 'comments') return null;
+    if (mark.card) {
+      if (stop !== null) return null;
+      if (facts.card === null) throw new TypeError('the facts hold no card: the reader stopped at an early mark');
+    }
+    const v = mark.read(facts, release, ctx);
+    if (v !== null) return v;
+  }
+  return null;
+}
+
+// The verdict of the marks read before the issue's comments, else null (the reader's first stage).
+const beforeComments = (facts, release) => walk(facts, release, 'comments');
+// The verdict of the marks that need no card, else null (the reader's second stage).
+const early = (facts, release) => walk(facts, release, 'card');
+
+const verdict = (facts, release) => walk(facts, release, null) || { verdict: 'engine', route: 'small' };
 
 // One GraphQL `issue(number:)` read of another repository's issue, the shape dispatch asks: a pull request number
 // resolves to no issue (gh exits 1), so a closed pull request never reads CLOSED. -> 'OPEN' | 'CLOSED' | null (unreadable).
@@ -206,6 +325,20 @@ function readMain(github, slug, p) {
   const { GithubError } = lib();
   try { return { file: github.fileAtMain(slug, p) }; } catch (err) {
     if (err instanceof GithubError && err.status === null && err.failure === null) return { bad: oneLine(err.message) };
+    throw err;
+  }
+}
+
+// The size of a file at the head of main, in bytes (the contents API's size; a non-ASCII file over-counts, which errs toward large):
+// 0 for a file that is not there and for a path GitHub refuses as a path or as a file (readSizeAtMain's two refusals, marked
+// `refusal`), null when GitHub gives no size. Any other failed read throws, a garbled answer included.
+function sizeAtMain(github, slug, p) {
+  const { GithubError } = lib();
+  try {
+    const got = github.fileSizeAtMain(slug, p);
+    return got === null ? 0 : got.size;
+  } catch (err) {
+    if (err instanceof GithubError && err.refusal !== undefined) return 0;
     throw err;
   }
 }
@@ -311,7 +444,7 @@ function readGivenBackComment(github, slug, number) {
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
 // them decided) the project card and the convention documents. -> { facts, issue, grant, aside, card, cardSha7, conventions, policyRead }.
 // `memo` (a Map, optional): the pass's merged-state reads, handed to order.waitsOn so a blocker several parts wait on is read once.
-function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, everything = false, memo }) {
+function gatherDoor({ github, slug, number, permissions = new Map(), host, machine, now, issue: given, policy, process: proc, release, everything = false, memo }) {
   const { GithubError, readClaim, issueEvents, buildGrant, issueLabelState, engineLabelState, engineMatcher, unreadableError, waitsOn } = lib();
   const where = `${slug}#${number}`;
   const issue = given || github.issue(slug, number); // a GithubError (a 404 included) propagates
@@ -346,15 +479,16 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     issue: { state: issue.state, labels: [...issue.labels], body: issue.body, parent: issue.parent, subIssues: issue.subIssues },
     claim, claimDetail: claim === 'foreign' ? oneLine(seen.detail) : null,
     granted: grant.on, setAside: aside.on, editLeft, blockedBy,
-    card: null, keyFiles: null, conventionChars: null,
+    card: null, keyFiles: null, keyFileSizes: null, conventionChars: null,
     setting: setting.setting, settingUnread: setting.settingUnread,
     givenBack: null,
   };
   const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits };
-  const release = proc === undefined ? null : { process: proc };
-  if (!everything && firstMarks(facts) !== null) return out; // marks 1 to 5 decided: the comments are not read
+  let rel = release;
+  if (rel === undefined) rel = proc === undefined ? null : { process: proc };
+  if (!everything && beforeComments(facts, rel) !== null) return out; // marks before the given-back comment decided: the comments are not read
   facts.givenBack = readGivenBackComment(github, slug, number);
-  if (!everything && laterEarlyMarks(facts, release) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the comments and the card stage whatever the early marks say)
+  if (!everything && early(facts, rel) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the comments and the card stage whatever the early marks say)
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's
   const read = readMain(github, slug, CARD_PATH);
@@ -368,10 +502,12 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const keyFiles = keyFilesOf(issue);
   const conventions = [];
   let total = null;
-  // a screen path is refused before any convention document is read (a missing document is then no setup fault of this item)
+  // a path mark decides before any convention document or size is read (a missing document is then no setup fault of this item):
+  // a screen path always, and behind the setting line a no-write path or a scored file too (pathReason, as the paths mark reads it)
   const onScreen = keyFiles.some((f) => matchesAny(f, card.screens));
-  if (!onScreen) total = 0;
-  for (const c of onScreen ? [] : conventionsFor(keyFiles, card.conventions || [])) {
+  const pathDecided = onScreen || (setting.setting.wider && rel !== null && Array.isArray(rel.protectedNames) && pathReason(keyFiles, { card, release: rel }) !== null);
+  if (!pathDecided) total = 0;
+  for (const c of pathDecided ? [] : conventionsFor(keyFiles, card.conventions || [])) {
     const got = readMain(github, slug, c.read);
     if (got.bad) throw new DoorSetupError(`the convention document ${got.bad}`);
     const doc = got.file;
@@ -381,6 +517,8 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   }
   facts.card = { screens: [...card.screens], conventions: (card.conventions || []).map((c) => ({ paths: c.paths, read: c.read })) };
   facts.keyFiles = keyFiles;
+  // sizes are read only when the too-large mark can be reached: no path mark decided, and the medium route is open
+  if (!pathDecided && setting.setting.wider && routeOf(facts, rel) === 'medium') facts.keyFileSizes = keyFiles.map((p) => ({ path: p, chars: sizeAtMain(github, slug, p) }));
   facts.conventionChars = total;
   out.card = card;
   out.cardSha7 = found.sha7;
@@ -394,7 +532,11 @@ const readDoorFacts = (args) => gatherDoor(args).facts;
 // for every item of a call or a pass. A failed read throws and is not kept. A new call or pass wraps the client again.
 function cachedFiles(client) {
   const files = new Map();
-  return { ...client, fileAtMain: (slug, p) => { const key = `${slug}\0${p}`; if (!files.has(key)) files.set(key, client.fileAtMain(slug, p)); return files.get(key); } };
+  const sizes = new Map();
+  const cached = (map, read) => (slug, p) => { const key = `${slug}\0${p}`; if (!map.has(key)) map.set(key, read(slug, p)); return map.get(key); };
+  const out = { ...client, fileAtMain: cached(files, (slug, p) => client.fileAtMain(slug, p)) };
+  if (client.fileSizeAtMain) out.fileSizeAtMain = cached(sizes, (slug, p) => client.fileSizeAtMain(slug, p));
+  return out;
 }
 
-module.exports = { verdict, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
+module.exports = { verdict, pathReason, MARKS, REASONS, REASON_WORDS, SMALL, limits, gatherDoor, readDoorFacts, cachedFiles, DoorSetupError, keyFilesOf, blockers, readMain, readSetting, settingOf, CARD_PATH, POLICY_PATH };
