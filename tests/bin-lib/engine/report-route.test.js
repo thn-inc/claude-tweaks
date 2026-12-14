@@ -33,41 +33,69 @@ test('windowOf: 28 days when fewer than 20', () => {
   assert.strictEqual(w.open, false);
 });
 
-test('windowOf: a later removal of the line does not end it', () => {
-  const w = rr.windowOf({ merges: [{ repo: 'A', at: day(9) }, { repo: 'B', at: day(12) }], mediumLands: [], now: day(14) });
-  assert.strictEqual(w.state, 'on');
-  assert.strictEqual(w.open, true);
-});
-
 const text = (on) => (on ? 'engine-takes-wider: on\n' : 'engine-takes-small: on\n');
-const b64 = (s) => s; // the fake answers the already-decoded -q result
-function fake({ commits, files, fail }) {
+// commits: newest first, as GitHub answers; text null = the file is not there at that commit. pageSize splits them over pages.
+function fake({ commits, fail, pageSize = 100 }) {
   const calls = [];
   return {
     calls,
     api(args, call) {
-      calls.push(call);
+      calls.push({ args, call });
       if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
-      if (call === 'read the repository') return { stdout: 'main\n', failure: null, status: null };
-      if (call === 'read the history of a file on main') return { stdout: commits.map((c) => JSON.stringify(c)).join('\n'), failure: null, status: null };
-      if (call === 'read a file at a commit') {
-        const sha = /ref=(\w+)/.exec(args[0])[1];
-        return { stdout: JSON.stringify({ content: b64(files[sha]) }), failure: null, status: null };
-      }
-      throw new Error('unexpected call ' + call);
+      assert.strictEqual(call, 'read the history of a file on main');
+      const cur = args.find((a) => a.startsWith('endCursor='));
+      const from = cur ? Number(cur.slice('endCursor='.length)) : 0;
+      const slice = commits.slice(from, from + pageSize);
+      const more = from + pageSize < commits.length;
+      const nodes = slice.map((c) => ({ oid: c.sha, committedDate: c.at, file: c.text === null ? null : { object: { text: c.text } } }));
+      const history = { pageInfo: { hasNextPage: more, endCursor: String(from + pageSize) }, nodes };
+      return { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main', target: { history } } } } }), failure: null, status: null };
     },
   };
 }
 
 test('firstCommitHolding: oldest holding commit wins', () => {
-  const g = fake({ commits: [{ sha: 'c3', at: day(3) }, { sha: 'c2', at: day(2) }, { sha: 'c1', at: day(1) }], files: { c1: text(false), c2: text(true), c3: text(true) } });
+  const g = fake({ commits: [{ sha: 'c3', at: day(3), text: text(true) }, { sha: 'c2', at: day(2), text: text(true) }, { sha: 'c1', at: day(1), text: text(false) }] });
   assert.deepStrictEqual(rr.firstCommitHolding({ github: g, slug: 'a/b', path: rr.POLICY_PATH, holds: rr.settingHolds }), { at: day(2), sha: 'c2' });
+  assert.strictEqual(g.calls.length, 1); // one paged call for the lot
 });
 
-test('firstCommitHolding: null when none holds; fileHistory is oldest first', () => {
-  const g = fake({ commits: [{ sha: 'c2', at: day(2) }, { sha: 'c1', at: day(1) }], files: { c1: text(false), c2: text(false) } });
-  assert.strictEqual(rr.firstCommitHolding({ github: g, slug: 'a/b', path: 'p', holds: rr.settingHolds }), null);
-  assert.deepStrictEqual(rr.fileHistory({ github: g, slug: 'a/b', path: 'p' }).map((c) => c.sha), ['c1', 'c2']);
+test('firstCommitHolding: a later removal of the line does not end it', () => {
+  const g = fake({ commits: [{ sha: 'c3', at: day(3), text: text(false) }, { sha: 'c2', at: day(2), text: text(true) }, { sha: 'c1', at: day(1), text: text(false) }] });
+  assert.deepStrictEqual(rr.firstCommitHolding({ github: g, slug: 'a/b', path: 'p', holds: rr.settingHolds }), { at: day(2), sha: 'c2' });
+  const w = rr.readWindow({ githubFor: () => g, repos: ['a/b', 'c/d'], mediumLands: [], now: day(2) });
+  assert.strictEqual(w.state, 'on');
+  assert.strictEqual(w.start, '2027-01-02T10:00:00.000Z');
+});
+
+test('firstCommitHolding: a commit that deleted the file does not hold and does not make it unread', () => {
+  const g = fake({ commits: [{ sha: 'c3', at: day(3), text: null }, { sha: 'c2', at: day(2), text: text(true) }, { sha: 'c1', at: day(1), text: null }] });
+  assert.deepStrictEqual(rr.firstCommitHolding({ github: g, slug: 'a/b', path: 'p', holds: rr.settingHolds }), { at: day(2), sha: 'c2' });
+  const none = fake({ commits: [{ sha: 'c1', at: day(1), text: null }] });
+  assert.strictEqual(rr.firstCommitHolding({ github: none, slug: 'a/b', path: 'p', holds: rr.settingHolds }), null);
+});
+
+test('fileHistory: oldest first, across pages, with the cursor handed on', () => {
+  const g = fake({ commits: [{ sha: 'c3', at: day(3), text: 'x' }, { sha: 'c2', at: day(2), text: 'y' }, { sha: 'c1', at: day(1), text: null }], pageSize: 2 });
+  assert.deepStrictEqual(rr.fileHistory({ github: g, slug: 'a/b', path: 'p' }), [{ sha: 'c1', at: day(1), text: null }, { sha: 'c2', at: day(2), text: 'y' }, { sha: 'c3', at: day(3), text: 'x' }]);
+  assert.strictEqual(g.calls.length, 2);
+  assert.ok(g.calls[1].args.includes('endCursor=2'));
+});
+
+test('windowOf: a land before the earliest merge, or from a repository whose line is off, does not count', () => {
+  const merges = [{ repo: 'A', at: day(9) }, { repo: 'B', at: day(12) }, { repo: 'C', at: null }];
+  const before = lands('A', '2027-01-01T00:00:00Z', 19); // all before earliest
+  const off = lands('C', day(13), 19);
+  const one = [{ repo: 'A', at: day(13) }];
+  const w = rr.windowOf({ merges, mediumLands: [...before, ...off, ...one], now: day(14) });
+  assert.strictEqual(new Date(w.end).getTime(), Date.parse(day(12)) + 28 * 864e5); // 1 counted land, not 20
+  assert.deepStrictEqual(w.repos, ['A', 'B']);
+});
+
+test('windowOf: 20 lands between the merges is born closed', () => {
+  const w = rr.windowOf({ merges: [{ repo: 'A', at: day(9) }, { repo: 'B', at: day(12) }], mediumLands: lands('A', day(9), 20), now: day(12) });
+  assert.ok(Date.parse(w.end) < Date.parse(w.start));
+  assert.strictEqual(w.open, false);
 });
 
 test('settingHolds reads the flat line', () => {
@@ -77,14 +105,14 @@ test('settingHolds reads the flat line', () => {
 });
 
 test('readWindow: one repository unreadable is unread', () => {
-  const ok = fake({ commits: [{ sha: 'c1', at: day(9) }], files: { c1: text(true) } });
+  const ok = fake({ commits: [{ sha: 'c1', at: day(9), text: text(true) }] });
   const bad = fake({ fail: true });
   const w = rr.readWindow({ githubFor: (s) => (s === 'a/b' ? ok : bad), repos: ['a/b', 'c/d'], mediumLands: [], now: day(10) });
   assert.strictEqual(w.state, 'unread');
-  assert.match(w.reason, /HTTP 403/);
+  assert.strictEqual(w.reason, 'HTTP 403');
 });
 
 test('readWindow: both repositories read give the window', () => {
-  const g = fake({ commits: [{ sha: 'c1', at: day(9) }], files: { c1: text(true) } });
+  const g = fake({ commits: [{ sha: 'c1', at: day(9), text: text(true) }] });
   assert.strictEqual(rr.readWindow({ githubFor: () => g, repos: ['a/b', 'c/d'], mediumLands: [], now: day(10) }).state, 'on');
 });

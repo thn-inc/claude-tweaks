@@ -39,10 +39,14 @@ function client() {
   return { github, calls };
 }
 
-test('the file-history reads are contents read', () => {
-  for (const name of ['read the history of a file on main', 'read a file at a commit']) {
+test('the file-history read is contents read and the per-commit read is gone', () => {
+  for (const name of ['read the history of a file on main']) {
     assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'contents', level: 'read' }, name);
   }
+});
+
+test('the per-commit file read no longer has a name', () => {
+  assert.ok(!('read a file at a commit' in claim.CALL_PERMISSIONS));
 });
 
 test('a call under a name the table does not hold throws CallNameError', () => {

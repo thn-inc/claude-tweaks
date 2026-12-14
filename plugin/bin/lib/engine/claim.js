@@ -155,7 +155,6 @@ const CALL_PERMISSIONS = Object.freeze({
   'write the claim': entry('contents', 'write'),
   'read the claims branch': entry('contents', 'read'),
   'read the history of a file on main': entry('contents', 'read'),
-  'read a file at a commit': entry('contents', 'read'),
   'list releases': entry('contents', 'read'),
   'compare two commits': entry('contents', 'read'),
   'find the CI runs of a commit': entry('actions', 'read'),

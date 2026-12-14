@@ -3,7 +3,7 @@
 // `engine-takes-wider: on` is merged to main in every repository the engine serves: it starts at the later merge and
 // ends 28 days on, or at the 20th medium land counted from the first merge, whichever is first. Each reader asks GitHub
 // through `github.api(args, call)`; a failed read throws GithubError, and readWindow turns that into { state: 'unread' }.
-const { GithubError, NoCredentialError, checkSlug, encodePath, readDefaultBranch } = require('./claim');
+const { GithubError, NoCredentialError, checkSlug } = require('./claim');
 const pulls = require('./pulls');
 const { parseFlatLines } = require('../policy-schema');
 
@@ -16,26 +16,41 @@ function settingHolds(text) {
   return typeof text === 'string' && parseFlatLines(text)['engine-takes-wider'] === 'on';
 }
 
-// -> [{ sha, at }]: main's commits that touched `path`, oldest first (`at`: the committer date). Throws the client's error.
+const HISTORY_QUERY = 'query($owner:String!,$name:String!,$path:String!,$endCursor:String){ repository(owner:$owner,name:$name){ defaultBranchRef{ name target{ ... on Commit{ history(path:$path, first:100, after:$endCursor){ pageInfo{ hasNextPage endCursor } nodes{ oid committedDate file(path:$path){ object{ ... on Blob{ text } } } } } } } } } }';
+
+// -> [{ sha, at, text }]: main's commits that touched `path`, oldest first, one paged GraphQL query for the lot (`at`: the commit date;
+// `text`: the file as that commit left it, null where the commit deleted it or it is no text). Throws the client's error.
 function fileHistory({ github, slug, path }) {
   checkSlug(slug);
   const what = `the history of ${path} at ${slug}`;
-  const branch = readDefaultBranch((w, args) => pulls.must(github, w, args, 'read the repository'), new Map(), slug);
-  const out = pulls.must(github, what, [`repos/${slug}/commits?sha=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}&per_page=100`, '--paginate', '-q', '.[] | {sha: .sha, at: .commit.committer.date}'], 'read the history of a file on main');
-  const rows = String(out).split('\n').filter((l) => l.trim() !== '').map((l) => pulls.json(what, l));
-  for (const r of rows) {
-    if (!r || typeof r.sha !== 'string' || typeof r.at !== 'string') throw new GithubError(what, 'GitHub answered with a commit that has no sha or date');
+  const [owner, name] = slug.split('/');
+  const rows = [];
+  let cursor = null;
+  for (;;) {
+    const out = pulls.must(github, what, ['graphql', '-f', `query=${HISTORY_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `path=${path}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'read the history of a file on main');
+    const page = pulls.json(what, out);
+    const errors = page && Array.isArray(page.errors) ? page.errors : [];
+    if (errors.length) throw new GithubError(what, errors.map((e) => (e && e.message) || 'an error').join('; ').replace(/\s+/g, ' '));
+    const ref = page && page.data && page.data.repository && page.data.repository.defaultBranchRef;
+    const history = ref && ref.target && ref.target.history;
+    if (!history || !Array.isArray(history.nodes)) throw new GithubError(what, 'GitHub answered without the history');
+    for (const n of history.nodes) {
+      if (!n || typeof n.oid !== 'string' || typeof n.committedDate !== 'string') throw new GithubError(what, 'GitHub answered with a commit that has no sha or date');
+      const blob = n.file && n.file.object;
+      rows.push({ sha: n.oid, at: n.committedDate, text: blob && typeof blob.text === 'string' ? blob.text : null });
+    }
+    const info = history.pageInfo;
+    if (!info || info.hasNextPage !== true) break;
+    if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there is more history without a cursor to read it');
+    cursor = info.endCursor;
   }
   return rows.reverse();
 }
 
-// -> { at, sha } | null: the oldest commit of `path` on main whose text `holds`, null when none does. Throws the client's error.
+// -> { at, sha } | null: the oldest commit of `path` on main whose text `holds`, null when none does (a commit that deleted the file does not
+// hold). Throws the client's error.
 function firstCommitHolding({ github, slug, path, holds }) {
-  const what = `${path} at ${slug}`;
-  for (const c of fileHistory({ github, slug, path })) {
-    const read = pulls.json(what, pulls.must(github, what, [`repos/${slug}/contents/${encodePath(path)}?ref=${c.sha}`, '-q', '{content: (.content | @base64d)}'], 'read a file at a commit'));
-    if (read && typeof read.content === 'string' && holds(read.content)) return { at: c.at, sha: c.sha };
-  }
+  for (const c of fileHistory({ github, slug, path })) if (c.text !== null && holds(c.text)) return { at: c.at, sha: c.sha };
   return null;
 }
 
@@ -63,7 +78,7 @@ function readWindow({ githubFor, repos, mediumLands, now }) {
       const got = firstCommitHolding({ github: githubFor(repo), slug: repo, path: POLICY_PATH, holds: settingHolds });
       merges.push({ repo, at: got === null ? null : got.at });
     } catch (err) {
-      if (err instanceof GithubError || err instanceof NoCredentialError) return { state: 'unread', reason: err.message };
+      if (err instanceof GithubError || err instanceof NoCredentialError) return { state: 'unread', reason: err.status ? `HTTP ${err.status}` : err.message };
       throw err;
     }
   }
