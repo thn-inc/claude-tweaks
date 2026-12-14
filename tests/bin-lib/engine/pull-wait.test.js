@@ -97,6 +97,13 @@ test('the oldest: a tie on since goes to the lower issue number', () => {
   assert.equal(pw.oldestOf([{ number: 1, since: null }, { number: 7, since: t }]).number, 7);
 });
 
+test('a plan given back as large reads "given back at Plan"; the Build large form "given back at Build"', () => {
+  const planLarge = gb.givenBackComment({ where: 'plan', need: 'large', words: 'the plan needs more than 8 tasks', built: null, points: 0.5, repoName: 'claude-tweaks', number: 5302, release: '6.201.0' });
+  assert.equal(pw.reasonText({ reason: 'given-back', givenBack: planLarge }), 'given back at Plan');
+  const buildLarge = gb.givenBackComment({ where: 'build', need: 'large', built: 'half', points: 0.5, repoName: 'claude-tweaks', number: 5302, release: '6.201.0' });
+  assert.equal(pw.reasonText({ reason: 'given-back', givenBack: buildLarge }), 'given back at Build');
+});
+
 test('an item whose given-back comment no longer reads is "given back"', () => {
   assert.equal(pw.reasonText({ reason: 'given-back', givenBack: 'edited' }), 'given back');
   assert.equal(pw.reasonText({ reason: 'screen-path' }), 'a screen path');

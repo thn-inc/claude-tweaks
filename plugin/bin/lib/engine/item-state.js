@@ -368,6 +368,9 @@ function closePullIfOpen(s, number, where) {
   if (!closed.ok) throw new SetupFault(`the pull request could not be closed: ${closed.detail}`, where);
 }
 
+// A copy of `obj` (none reads as {}) without the keys `keys` names: the checkpoint's restart counts a move drops.
+const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
+
 // One line and a result. `stop` is true for a fault that ends the whole engine run, not only the item's (storyboard 13).
 function faulted(s, reason, text, { stop = false } = {}) {
   s.say(text);
@@ -377,5 +380,5 @@ function faulted(s, reason, text, { stop = false } = {}) {
 module.exports = {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
   scopeOf, endWaits, waitFor, waitSetup, allowanceGate, pickGate, peekPick, hold, postHold, withdrawAsking, closePullIfOpen, faulted, cutAtLine, HELD_EVENT_MAX, printLine,
-  pathScrubber,
+  pathScrubber, without,
 };
