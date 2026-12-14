@@ -28,7 +28,7 @@ test('AC2.1: the text up to the end of the plan\'s JSON is byte-identical across
   const planText = planOf(FIVE);
   const shared = sharedOf(planText);
   assert.ok(shared.endsWith(`${planText}\n\n`), 'the plan is last in the shared part, then one blank line');
-  const texts = FIVE.map((t, i) => task.taskInput({ proc: PROC, brief: BRIEF, shared, task: t, material: { card: i ? `card ${i}` : '', note: 'n'.repeat(i), 'key-file': keyFiles(t) } }).text);
+  const texts = FIVE.map((t, i) => task.taskInput({ proc: PROC, shared, task: t, material: { card: i ? `card ${i}` : '', note: 'n'.repeat(i), 'key-file': keyFiles(t) } }).text);
   for (const text of texts) assert.strictEqual(text.slice(0, shared.length), shared);
   assert.strictEqual(new Set(texts).size, 5, 'each task has its own part');
 });
@@ -59,7 +59,7 @@ test('AC3.2 (input order): on a trip the failing output and the card come before
   const shared = sharedOf(planOf(FIVE));
   const card = 'CARD 1\nItem: #7 Widgets\nSTATUS: partial';
   const t = FIVE[2];
-  const { text } = task.taskInput({ proc: PROC, brief: BRIEF, shared, task: t, material: { card, 'failing-output': 'failing-output section: 1 failed', 'key-file': keyFiles(t) } });
+  const { text } = task.taskInput({ proc: PROC, shared, task: t, material: { card, 'failing-output': 'failing-output section: 1 failed', 'key-file': keyFiles(t) } });
   const firstFile = text.indexOf('text of src/t3.js');
   assert.ok(firstFile > 0);
   assert.ok(text.indexOf('failing-output section') > shared.length && text.indexOf('failing-output section') < firstFile);
@@ -74,7 +74,7 @@ test('the task\'s own material is in its order; key files follow the plan\'s fil
     finding: 'FINDING', 'earlier-try': 'EARLIER', 'limit-note': 'LIMIT', note: 'NOTE', 'failing-output': 'FAILING',
     'key-file': [{ path: 'src/shared.js', text: 'SHARED-FILE' }],
   };
-  const r = task.taskInput({ proc: PROC, brief: BRIEF, shared, task: t, material });
+  const r = task.taskInput({ proc: PROC, shared, task: t, material });
   const own = r.text.slice(shared.length);
   const order = ['FAILING', 'NOTE', 'LIMIT', 'EARLIER', 'FINDING', '### key-file src/t1.js\n(not in the working copy)', '### key-file src/shared.js\nSHARED-FILE'].map((s) => own.indexOf(s));
   assert.ok(order.every((x) => x >= 0), JSON.stringify(order));
@@ -88,7 +88,7 @@ test('a convention beyond admit\'s goes in the task\'s part', () => {
   const planText = planOf(FIVE);
   const shared = sharedOf(planText);
   const t = FIVE[1];
-  const { text } = task.taskInput({ proc: PROC, brief: BRIEF, shared, task: t, material: { convention: [{ read: 'docs/extra.md', text: 'EXTRA-CONVENTION' }], 'key-file': keyFiles(t) } });
+  const { text } = task.taskInput({ proc: PROC, shared, task: t, material: { convention: [{ read: 'docs/extra.md', text: 'EXTRA-CONVENTION' }], 'key-file': keyFiles(t) } });
   const at = text.indexOf('EXTRA-CONVENTION');
   assert.ok(at > text.indexOf('## Your task'));
   assert.ok(at > text.indexOf(planText) + planText.length);
@@ -98,7 +98,7 @@ test('a convention beyond admit\'s goes in the task\'s part', () => {
 test('a kind over build.task\'s limit throws; a key file is sized, never refused', () => {
   const shared = sharedOf(planOf(FIVE));
   const lim = PROC.stations.build.find((s) => s.step === 'task').material;
-  assert.throws(() => task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { finding: 'f'.repeat(lim.finding + 1) } }), /finding is \d+ characters; the limit is 4000/);
+  assert.throws(() => task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { finding: 'f'.repeat(lim.finding + 1) } }), new RegExp(`finding is \\d+ characters; the limit is ${lim.finding}$`));
   const big = [{ path: 'src/t1.js', text: 'x'.repeat(lim['key-file'] + 1) }];
   assert.doesNotThrow(() => task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': big } }));
 });
@@ -149,10 +149,10 @@ function launchWorld() {
   return { ctx, seen, itemDir, workDir };
 }
 
-test('runTask launches build.task with the given input and name, counting the start before the launch', async () => {
+test('runTask launches build.task with the given input, named task-{item}-{task}-{starts} from the start it counts before the launch', async () => {
   const w = launchWorld();
   const input = { text: 'THE INPUT', parts: [] };
-  const r = await task.runTask({ ctx: w.ctx, input, name: 'task-7-3-5' });
+  const r = await task.runTask({ ctx: w.ctx, input, task: 3 });
   assert.strictEqual(w.seen.length, 1);
   const o = w.seen[0];
   assert.strictEqual(o.input, 'THE INPUT');
@@ -172,7 +172,7 @@ test('runTask under an aborted signal starts nothing and counts nothing', async 
   const w = launchWorld();
   const ac = new AbortController();
   ac.abort('pause');
-  const r = await task.runTask({ ctx: w.ctx, input: { text: 'x', parts: [] }, name: 'task-7-1-5', signal: ac.signal });
+  const r = await task.runTask({ ctx: w.ctx, input: { text: 'x', parts: [] }, task: 1, signal: ac.signal });
   assert.strictEqual(r.outcome, 'interrupted');
   assert.strictEqual(r.reason, 'pause');
   assert.strictEqual(w.seen.length, 0);

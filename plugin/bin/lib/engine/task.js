@@ -77,11 +77,12 @@ function taskInput({ proc, shared, task, material = {} }) {
 const sizeTaskVisit = ({ proc, input }) => sizeVisit({ proc, route: ROUTE, step: TASK_STEP, parts: input.parts });
 
 // One task visit's launch: build.runBuild's launch (the card file, the start counted, the launcher, the card kept) with
-// build.task's step, the input taskInput made, and the worker name the caller gives (task-{item}-{task}-{starts}).
-// ctx is runBuild's. -> runBuild's result.
-async function runTask({ ctx, input, name, signal }) {
+// build.task's step, the input taskInput made, and the worker named task-{item}-{task}-{starts} from the start it counts,
+// so the name never disagrees with the counter. ctx is runBuild's (ctx.number the item); `task` the task's number.
+// -> runBuild's result.
+async function runTask({ ctx, input, task, signal }) {
   if (signal && signal.aborted) return interruptedResult(signal, undefined);
-  return launchVisit({ ctx, step: taskStep(ctx.proc), tryNo: undefined, signal, inputOf: () => input.text, nameOf: () => name });
+  return launchVisit({ ctx, step: taskStep(ctx.proc), tryNo: undefined, signal, inputOf: () => input.text, nameOf: (starts) => `task-${ctx.number}-${task}-${starts}` });
 }
 
 module.exports = { taskStep, sharedPart, taskInput, sizeTaskVisit, runTask };
