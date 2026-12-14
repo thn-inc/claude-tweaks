@@ -1013,9 +1013,20 @@ test('#7023 AC13.2: with the branch already gone the medium stop completes with 
   const { w, s } = seeded(t, { extra: { route: 'medium' } });
   assert.strictEqual(w.remoteBranch('item/7-1'), null);
   assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.strictEqual(closing(w).length, 1);
+  assert.deepStrictEqual(w.lines.filter((l) => /branch|could not|next run/.test(l)), []);
   assert.strictEqual(readyRemovals(w).length, 1);
   assert.strictEqual(claimReleased(w), true);
   assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7023: a medium item ended by a removed grant keeps its branch and says it is kept', (t) => {
+  const { w, s } = seeded(t, { extra: { route: 'medium' } });
+  onRemote(w);
+  endFor(s, 'grant-removed');
+  assert.notStrictEqual(w.remoteBranch('item/7-1'), null);
+  assert.ok(closing(w)[0].body.includes('Its branch `item/7-1` is kept, at 4f2c9d1.'), closing(w)[0].body);
+  assert.ok(!closing(w)[0].body.includes('item/7-1` was removed'));
 });
 
 test('#7023 AC13.3: a small item answered stop keeps its branch', (t) => {
