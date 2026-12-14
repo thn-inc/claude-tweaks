@@ -37,11 +37,13 @@ function closeBuildPackages(s) {
   if (note) s.say(s.sayScrub(note));
 }
 
-// A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another.
+// A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another. On the medium route
+// it is a new visit of the task being built (#7023).
 function buildAgain(s, extra = {}) {
   closeBuildPackages(s);
   const cp = checkpoint.readCheckpoint(s.itemDir);
-  put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...STEPS.IMPLEMENT, try: 0 }, committing: null, worker: null, engine: null, ...extra });
+  const step = cp.route === 'medium' ? STEPS.TASK : STEPS.IMPLEMENT;
+  put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...step, try: 0 }, committing: null, worker: null, engine: null, ...extra });
 }
 
 // Build begins again at the checkpoint's commit: the edits since are gone, and the card that told of them with them.
