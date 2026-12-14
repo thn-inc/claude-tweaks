@@ -30,7 +30,7 @@ function workDir(files = ['tests/bin-lib/run-liveness.test.js', 'tests/bin-lib/p
 }
 const failing = (...ids) => ({ failure: 'tests', tests: ids.map((id, i) => 'not ok ' + (i + 1) + ' - ' + id) });
 const row = (extra) => ({ issue: 44, pr: 45, head: HEAD, outcome: 'failed', notRun: [], at: '2026-12-14T08:00:00.000Z', failing: [], n: 11, k: 0, install: false, detail: '', ...extra });
-const opts = { repoName: 'claude-tweaks' };
+const opts = { repoName: 'claude-tweaks', scrub: (text) => text };
 
 test('AC8.1: the command is tests.affected followed by the failing test files', () => {
   const dir = workDir();
@@ -94,9 +94,9 @@ test('AC2.1: some still fail: first line, one line per failing test with its fir
   const dir = scratch('fix-run-dir-');
   const home = os.homedir();
   const lines = Array.from({ length: 12 }, (_, i) => 'not ok ' + (i + 1) + ' - ' + (i === 0 ? dir + '/x' : i === 1 ? home + '/y' : 'tests/t' + i + '.test.js › c'));
-  const text = fixRun.commentOf(row({ failing: lines, k: 12 }), { ...opts, scrub: pathScrubber(dir) });
+  const text = fixRun.commentOf(row({ failing: lines, k: 12, n: 12 }), { ...opts, scrub: pathScrubber(dir) });
   const out = text.split('\n');
-  assert.strictEqual(out[0], 'On the engine\'s machine at 4be0c11: 12 of the 11 tests still fail');
+  assert.strictEqual(out[0], 'On the engine\'s machine at 4be0c11: 12 of the 12 tests still fail');
   assert.strictEqual(out.filter((l) => l.startsWith('  `')).length, 10);
   assert.strictEqual(out[11], '  ... 2 more');
   assert.ok(text.includes('<engine folder>'));
@@ -151,4 +151,39 @@ test('countAgain counts each issue id once, whatever the runner\'s marker and du
   const run = ['✖ tests/a.test.js › x (0.5ms)', 'not ok 7 - tests/a.test.js › x', 'not ok 8 - tests/b.test.js › y # TODO later', 'not ok 9 - tests/other.test.js › w'];
   assert.strictEqual(fixRun.countAgain(issue, run), 2);
   assert.strictEqual(fixRun.countAgain(issue, []), 0);
+});
+
+test('a comment cannot be composed without a scrubber', () => {
+  assert.throws(() => fixRun.commentOf(row({ outcome: 'passed' }), { repoName: 'claude-tweaks' }), TypeError);
+  assert.throws(() => fixRun.commentOf(row({ outcome: 'passed' }), { repoName: 'claude-tweaks', scrub: 'no' }), TypeError);
+});
+
+test('a file under a directory that links outside the checkout is not passed and is listed as not run', () => {
+  const dir = workDir();
+  const outside = scratch('fix-run-out-');
+  fs.writeFileSync(path.join(outside, 'x.test.js'), '');
+  fs.symlinkSync(outside, path.join(dir, 'tests', 'linkdir'));
+  const r = fixRun.commandFor(CARD, failing('tests/linkdir/x.test.js › a', 'tests/bin-lib/ps-tree.test.js › b'), dir);
+  assert.ok(r.command.endsWith(' tests/bin-lib/ps-tree.test.js'));
+  assert.deepStrictEqual(r.notRun, ['tests/linkdir/x.test.js']);
+});
+
+test('one long failing line is cut so it cannot inflate the comment', () => {
+  const sep = ' '.repeat(8);
+  const text = fixRun.commentOf(row({ failing: ['not ok 1 - tests/a.test.js › x' + sep + 'z'.repeat(2000)], k: 1 }), opts);
+  assert.ok(text.split('\n')[1].length <= 310);
+  assert.ok(text.split('\n')[1].includes('...'));
+});
+
+test('--exclude-from=path is read like --exclude-from path', () => {
+  const dir = workDir(['tests/bin-lib/ps-refused.test.js', 'tests/bin-lib/ps-tree.test.js']);
+  const card = { tests: { affected: 'npm test -- --exclude-from=tests/sandbox-refused-suites.txt' } };
+  assert.deepStrictEqual([...fixRun.excludedFiles(card, dir)], ['tests/bin-lib/ps-refused.test.js']);
+  const r = fixRun.commandFor(card, failing('tests/bin-lib/ps-refused.test.js › a', 'tests/bin-lib/ps-tree.test.js › b'), dir);
+  assert.deepStrictEqual(r.notRun, ['tests/bin-lib/ps-refused.test.js']);
+  assert.throws(() => fixRun.excludedFiles({ tests: { affected: 'x --exclude-from=tests/none.txt' } }, dir), /cannot be read/);
+});
+
+test('base-issue exports nameOf', () => {
+  assert.strictEqual(require(path.join(engine, 'base-issue')).nameOf('thn-inc/claude-tweaks'), 'claude-tweaks');
 });

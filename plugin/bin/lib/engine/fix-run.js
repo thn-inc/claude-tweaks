@@ -7,7 +7,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { lstatType } = require('../path-guard');
+const { lstatType, resolveWithin } = require('../path-guard');
 const { isPathContained } = require('../shared-primitives');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { collapse, codeSpan } = require('./files');
@@ -18,7 +18,6 @@ const { testIdOf, idSet, failingCount } = require('./base-verdict');
 const LIST_MAX = 10;
 const DETAIL_MAX = 300;
 const OPERAND_RE = /^[A-Za-z0-9_./-]+$/;
-const identity = (text) => text;
 const sha7 = (sha) => String(sha).slice(0, 7);
 
 // Every file a `--exclude-from <list>` in the card's tests.affected names, each list read from workDir: one path a line, blank
@@ -28,8 +27,9 @@ function excludedFiles(card, workDir) {
   const words = affected.split(/\s+/).filter(Boolean);
   const excluded = new Set();
   words.forEach((word, i) => {
-    if (word !== '--exclude-from') return;
-    const list = words[i + 1];
+    const joined = word.startsWith('--exclude-from=');
+    if (word !== '--exclude-from' && !joined) return;
+    const list = joined ? word.slice('--exclude-from='.length) : words[i + 1];
     const unreadable = new Error('the exclude list ' + list + ' cannot be read');
     if (!list) throw unreadable;
     const file = path.resolve(workDir, list);
@@ -52,7 +52,10 @@ function excludedFiles(card, workDir) {
 function runnable(file, workDir, excluded) {
   if (!OPERAND_RE.test(file) || file.startsWith('-') || file.split('/').includes('..')) return false;
   if (excluded.has(path.posix.normalize(file))) return false;
-  try { return lstatType(path.join(workDir, file)).type === 'file'; } catch { return false; }
+  const full = path.join(workDir, file);
+  try {
+    return lstatType(full).type === 'file' && resolveWithin(full, workDir) !== null;
+  } catch { return false; }
 }
 
 // The issue's key files split into those the run is given and those it is not.
@@ -97,13 +100,14 @@ function leadOf(row) {
 
 // The failing tests as listLines cuts them (ten, then "... m more"), each in a code span.
 function failingBlock(row, scrub) {
-  const lines = listLines({ failure: 'tests', tests: row.failing || [] }, scrub);
+  const lines = listLines({ failure: 'tests', tests: row.failing || [] }, scrub, { lineMax: DETAIL_MAX });
   const more = failingCount(row.failing || []) > LIST_MAX;
   return lines.map((line, i) => '  ' + (more && i === lines.length - 1 ? line : codeSpan(line)));
 }
 
 // The pull request comment for a finished row: its first line, what the form adds, the files left out, then the marker.
-function commentOf(row, { repoName, scrub = identity } = {}) {
+function commentOf(row, { repoName, scrub } = {}) {
+  if (typeof scrub !== 'function') throw new TypeError('commentOf: scrub is required, the comment leaves the machine');
   if (row.outcome === 'running') throw new TypeError('commentOf: a run still going has no comment');
   const lines = [leadOf(row)];
   const installFailed = row.install && row.outcome === 'failed' && Boolean(row.detail);
