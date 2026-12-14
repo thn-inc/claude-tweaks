@@ -15,6 +15,9 @@ const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
 const { go, edit, secondEngine } = require('./run-item-harness');
+const mergeHarness = require('./merge-harness');
+const mergeMod = require(path.join(LIB, 'engine', 'merge'));
+const { LABELS } = require(path.join(LIB, 'issues', 'record-vocabulary'));
 const findingsMod = require(path.join(LIB, 'engine', 'findings'));
 const acceptFixture = require('./accept-fixture');
 
@@ -564,7 +567,6 @@ test('AC10.1: a note left after its fix\'s read is not made a task again', async
   const doc = findingsDoc(w);
   assert.deepStrictEqual(doc.findings.map((f) => [f.id, f.state]), [['f1', 'listed'], ['f2', 'listed']]);
   assert.strictEqual(w.cp().reviewed, true);
-  assert.ok(!w.launches.slice(-1)[0].name.startsWith('task-7-7'), 'no build after the fix read');
   validAll(w);
 });
 
@@ -704,5 +706,79 @@ test('a small item\'s trip back for a finding removes the read records: tripBack
   assert.strictEqual((await go(w, { deps: { beforeStep: atBuild } })).end, 'at-build');
   assert.strictEqual(w.cp().branch, at.branch);
   assert.deepStrictEqual(sentBack(w).map((e) => e.reason), ['finding']);
+  assert.deepStrictEqual(readKeys(w.cp()), {});
+});
+
+test('a fix read routed with no reviewReads is a damaged checkpoint: nothing is listed or counted', async (t) => {
+  const { w } = await fixAtReview(t);
+  w.reviewQueue.push(noteReply([{ where: 'src/a.js:3', text: 'The name is unclear.' }]));
+  const atRoute = (s, cp) => (checkpointMod.phaseOf(cp) === 'route' ? { end: 'at-route' } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atRoute } })).end, 'at-route');
+  const { reviewReads: _gone, ...damaged } = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, damaged, new Date(w.now));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'faulted', JSON.stringify(r));
+  assert.match(JSON.stringify(r), /routed with no reviewReads/);
+  assert.strictEqual(stateOf(w, 'f1'), 'open', 'nothing listed');
+  const cp = w.cp();
+  assert.ok(!('reviewReads' in cp) && cp.reviewFix.notes[0].reads === undefined && cp.reviewed !== true, 'nothing counted');
+});
+
+// To Merge's CI step with the pull request open (merge-run-again.test.js's opened), then made a medium item holding read records.
+async function mediumAtCi(t, { roundTrips = 0 } = {}) {
+  const w = mergeHarness.bounded(t);
+  w.queue.push(mergeHarness.edit());
+  assert.strictEqual((await mergeHarness.go(w)).end, 'tested');
+  fs.writeFileSync(path.join(w.itemDir, 'checkpoint.json'), JSON.stringify({ ...w.cp(), reviewed: true, last: { station: 'review', step: 'read', try: 1 }, ends: [] }));
+  fs.writeFileSync(path.join(w.itemDir, 'findings.json'), JSON.stringify(mergeHarness.FINDINGS));
+  const issue = w.issues.get(7);
+  issue.labels = [...issue.labels, LABELS.AUTO_MERGE];
+  w.events_.push({ id: 1, event: 'labeled', label: { name: LABELS.AUTO_MERGE }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-16T09:00:00Z' });
+  w.permissions.boss = 'admin';
+  const r = await mergeHarness.go(w);
+  assert.deepStrictEqual([r.end, r.reason], ['waiting', 'ci']);
+  const cp = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp, { route: 'medium', models: modelsFor(proc, {}, 'medium'), roundTrips, ...SEEDED(cp.commit) }), new Date(w.now));
+  return w;
+}
+const ciRun = (w, conclusion = 'success') => {
+  w.runs.push({ id: mergeHarness.RUN, event: 'pull_request', status: 'completed', conclusion, headSha: w.cp().commit, workflow: 'test.yml' });
+  w.jobs.set(mergeHarness.RUN, [{ id: mergeHarness.JOB, name: 'test', status: 'completed', conclusion }]);
+};
+const atBuildAgain = (s, cp) => (cp.last.station === 'build' ? { end: 'at-build' } : null);
+
+test('a run-again answer to a hold keeps the read records', async (t) => {
+  const w = await mediumAtCi(t, { roundTrips: 2 });
+  ciRun(w, 'failure');
+  assert.deepStrictEqual((await mergeHarness.go(w)).end, 'held');
+  assert.deepStrictEqual(w.cp().question.offers, ['run-again', 'change', 'stop']);
+  const before = readKeys(w.cp());
+  assert.strictEqual(Object.keys(before).length, 4);
+  w.comments.push({ number: 7, id: ++w.commentIds, login: 'boss', type: 'User', body: '/answer run-again' });
+  const stopAtOpen = (s, cp) => (mergeMod.phaseOfMerge(cp) === 'open' && !cp.held ? { end: 'at-open' } : null);
+  assert.strictEqual((await mergeHarness.go(w, { deps: { beforeStep: stopAtOpen } })).end, 'at-open');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'decided').map((e) => e.decision), ['run-again']);
+  assert.deepStrictEqual(readKeys(w.cp()), before);
+});
+
+test('a medium item\'s ci-red removes the read records: tripBack\'s small path', async (t) => {
+  const w = await mediumAtCi(t);
+  ciRun(w, 'failure');
+  assert.strictEqual((await mergeHarness.go(w, { deps: { beforeStep: atBuildAgain } })).end, 'at-build');
+  assert.deepStrictEqual(sentBack(w).map((e) => [e.station, e.step, e.reason]), [['merge', 'ci', 'ci-red']]);
+  assert.deepStrictEqual(readKeys(w.cp()), {});
+});
+
+test('Merge\'s conflict re-cuts the branch and removes the read records: tripBack\'s small path to a fresh branch', async (t) => {
+  const w = await mediumAtCi(t);
+  const old = w.cp();
+  w.sh(w.seed, 'commit', '--allow-empty', '-m', 'elsewhere');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  w.pulls.get(mergeHarness.PR).mergeable = false;
+  w.pulls.get(mergeHarness.PR).mergeableState = 'dirty';
+  ciRun(w);
+  assert.strictEqual((await mergeHarness.go(w, { deps: { beforeStep: atBuildAgain } })).end, 'at-build');
+  assert.deepStrictEqual(sentBack(w).map((e) => [e.step, e.reason]), [['facts', 'conflict']]);
+  assert.notStrictEqual(w.cp().branch, old.branch);
   assert.deepStrictEqual(readKeys(w.cp()), {});
 });

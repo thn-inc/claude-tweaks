@@ -1378,13 +1378,15 @@ async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }
 // puts `last` at the read too); before it, review · read with no try, so the next note's fix is read. Repeated after a kill
 // between findings.json and the checkpoint, it lists nothing new and counts once.
 function fixRouted(s, cp, doc, note, { unread = {} } = {}) {
+  // noteTrips writes reviewReads with reviewFix: a fix routed without it is a damaged checkpoint, never counted from a default
+  if (!cp.reviewReads) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id}'s fix read is routed with no reviewReads`);
   const { fixReads } = s.proc.limits.medium;
   const waiting = new Set(cp.reviewFix.notes.filter((x) => x.id !== note.id && (x.reads || 0) < fixReads).map((x) => x.id));
   const left = doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id));
   for (const f of left) f.state = 'listed';
   if (left.length > 0) findings.writeFindings(s.itemDir, doc);
   const reviewFix = withNote(cp.reviewFix, note.id, { reads: (note.reads || 0) + 1 });
-  const reads = cp.reviewReads || { change: 1, fix: 0 };
+  const reads = cp.reviewReads;
   const done = fixDue(s, { reviewFix }) === null;
   put(s, { reviewFix, reviewReads: { ...reads, fix: reads.fix + 1 }, ...(done ? { reviewed: true, ...unread } : { last: { ...READ, try: 0 }, ends: [] }) });
   s.say(`${stepColumn(READ)}the fix of task ${note.n} read${left.length > 0 ? ` · ${left.length} note${left.length === 1 ? '' : 's'} left as is` : ''}${done ? ' · passed' : ''}`);
