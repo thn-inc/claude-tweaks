@@ -1768,6 +1768,15 @@ test("a note whose task is split is read from the files of every part: the fix r
   assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
 });
 
+test('limits.medium.reviewReads above 1 is not scored half: the run stops before any worker', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.reviewReads = 2;
+  const l = reviewing(taskLauncher(), () => EMPTY_REPLY);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner: fakeRunner(), route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.match(r.notRun, /limits\.medium\.reviewReads above 1 is not mirrored/);
+  assert.strictEqual(l.reviews.length, 0);
+});
+
 test('a task whose worker ends done with no change commits nothing and goes to its own Test', async () => {
   const l = taskLauncher({ taskEnd: (n) => (n === 2 ? { edit: false } : {}) });
   const runner = fakeRunner();

@@ -549,7 +549,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     const open = findings.openFindings(doc);
     if (tasks.itemTrips + open.length > tripsPerItem) {
       // the engine's third-trip-back hold, cause finding (noteTrips): its found line, which the item's held words carry
-      return `${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you (${tasks.itemTrips} of ${tripsPerItem} trips back used)`;
+      return `${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`;
     }
     const made = open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i }));
     const list = [...plan.tasks];
@@ -853,6 +853,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const planPairs = () => [...(planned ? [[planBlocks(), models.write.model]] : []), ...(splitTokens ? [[splitBlocks(), models.split.model]] : [])];
   if (route === 'medium') {
     if (!models.write) stop('the models hold no write tier for the medium route');
+    // reviewPhase reads the change again while reviewReads.change < limits.medium.reviewReads, and routePhase sends the open findings
+    // after a note wave through tripBack('finding'); neither is mirrored, so a figure above 1 is not scored half
+    if (proc.limits.medium.reviewReads > 1) stop('limits.medium.reviewReads above 1 is not mirrored');
     if (!models.task) stop('the models hold no task tier for the medium route');
     planned = await planTries({
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
