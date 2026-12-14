@@ -261,8 +261,8 @@ async function runBaseAt(ctx, { repo, commit, card, baseRef, command }) {
   if (typeof command === 'string') toRun = command;
   else if (typeof command === 'function') {
     try { toRun = command(copy.workDir); } catch (err) { return unrunnable(files.faultText(err)); }
-    if (typeof toRun !== 'string' || toRun === '') return unrunnable('no test command to run');
   }
+  if (command !== undefined && (typeof toRun !== 'string' || toRun === '')) return unrunnable('no test command to run');
   const run = await runTest({
     ctx: { dir: ctx.dir, exec: ctx.exec, github: ctx.github, proc: ctx.proc, workDir: copy.workDir, projectCard: card, itemDir: baseDir, outDir: baseDir },
     tree: copy.tree, command: toRun, signal: ctx.signal,

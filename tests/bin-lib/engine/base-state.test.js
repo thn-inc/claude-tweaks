@@ -1272,3 +1272,11 @@ test('dropFixRun deletes the issue key once no rows remain', () => {
   assert.strictEqual(bs.dropFixRun(dir, REPO, { issue: 7000, pr: 71, head: 'h1' }), true);
   assert.deepStrictEqual(bs.readBases(dir).repos[REPO].fixRuns, {});
 });
+
+test('runBaseAt with an empty string command runs nothing and answers unrunnable', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: '' });
+  assert.deepStrictEqual([r.outcome, r.detail], ['unrunnable', 'no test command to run']);
+  assert.deepStrictEqual(w.runs, []);
+});
