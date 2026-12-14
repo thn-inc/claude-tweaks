@@ -75,7 +75,7 @@ files:
 - **Should feel:** confirmed in two places. The event says `orderBy: priority` and lists `line` in the new order; the report says when it changed.
 - **Should understand:**
   - With the switch off, the event carries `wouldBe` and `moved`: the order the repository would have with priority first, and how many places differ. That tells the maintainer what switching on would change before doing it.
-  - `larger` counts the ready medium and large items, which the engine does not take; `unread` lists a small item whose label history could not be read this pass.
+  - `larger` counts the ready medium and large items the engine does not take (behind `engine-takes-wider`, a medium item the door gives to the engine is in `line` instead); `unread` lists a small item whose label history could not be read this pass.
   - `engine report` prints one line per change of a repository's order: `{owner/repo}: the line takes priority first since {date}`, and after `off`, `{owner/repo}: the line takes the oldest grant first again since {date}`.
 - **Red flags:**
   - An order change with no new `line` event.
@@ -101,3 +101,4 @@ files:
 ## Origin
 - Created during the build of #6816 (run `2026-12-08T064654-spec-6816`): the `set-aside` label, the `/set priority-first` order switch, the `line` event, and `engine report`'s order lines.
 - Updated during the build of #7015 (run `2026-12-13T170928-spec-7015`): step 1 says the label acts on a held item where the setting line is on; step 6 is the stop that keeps `ready`, with the hold question's three lines. `files:` adds `answers.js`, `end.js` and `holds.js`.
+- Updated at wrap-up of #7015 (run `2026-12-13T170928-spec-7015`): step 5 says a medium item the door gives the engine behind the setting line is listed in `line`, not counted in `larger`.

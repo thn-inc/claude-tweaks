@@ -39,7 +39,7 @@ files:
 - **Action:** run it and find one item per reason.
 - **Should feel:** traceable. One row per item, the reason in words, the number that opens the issue.
 - **Should understand:**
-  - The door reads the marks in one order and the first that matches decides: a claim, closed or not granted, `edit-left`, a blocker not yet merged, the failing-base marker, a given-back comment, `set-aside`, then the key files and lengths (a screen path, a path no worker may write, a scored file, too long, too large to plan), then the size label.
+  - The door reads the marks in one order and the first that matches decides: a claim, closed or not granted, `edit-left`, a blocker not yet merged, the failing-base marker, a given-back comment, `set-aside`, the parent of an order (`a part of an order`), then the key files and lengths (a screen path, a path no worker may write, a scored file, too long, too large to plan), then the size label.
   - A path no worker may write is one the engine's sandbox never lets a worker write (a `.claude/skills` or `.git` path at any depth); a scored file is one under the engine's scored files (the process data, the briefs, the worker conventions), whose change needs a score only the maintainer starts.
   - `set aside` is the maintainer's own label; an item with both `set-aside` and a screen path reads `set aside`.
   - Without `engine-takes-wider` the reasons are today's, and the new ones do not appear.
@@ -52,7 +52,7 @@ files:
 - **Action:** name an item the door left to a session and read the one `refused` event.
 - **Should feel:** answered once, in words the operator can act on.
 - **Should understand:**
-  - The reason is one of `large`, `no-write-path`, `scored-file` or an earlier one; the event's text names the path, or the size and what a visit may be sent.
+  - The reason is one of `large`, `no-write-path`, `scored-file` or an earlier one. The refusal line names the path, or the size and what a visit may be sent; of the `refused` events only a `large` one carries that text, the others carry the reason alone.
   - A refusal at admit claims nothing.
   - A large item, or one naming a path no worker may write, goes to a session; to give it to the engine, the operator narrows the key files, splits the item, or changes the label.
 - **Red flags:**
@@ -62,3 +62,4 @@ files:
 ## Origin
 
 - Created during the build of #7015 (run `2026-12-13T170928-spec-7015`): the door's reasons behind `engine-takes-wider`: medium items on the medium route once scored, `large`, `no-write-path`, `scored-file`, the `set-aside` stop, and the status words.
+- Updated at wrap-up of #7015 (run `2026-12-13T170928-spec-7015`): step 2's reading order names the parent of an order between `set-aside` and the key files; step 3 says only a `large` `refused` event carries the refusal's text.
