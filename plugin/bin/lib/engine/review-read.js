@@ -20,7 +20,8 @@ class SizingError extends Error {
 
 // The pieces of the change `base`..`commit`, one a file, in the diff's order. A diff git cannot hand back in one piece is read
 // file by file (changedFiles, then fileDiff each); from the first file whose own diff is too large for git's buffer, every file
-// is `over`: it never fits. `paths` (a fix read's files) limits the change to those files, read file by file in path order.
+// is `over`: it never fits. `paths` (a fix read's files) limits the change to those files, read file by file in path order; a
+// path whose diff is empty is left out of the pieces and of `files`.
 // `where` is { exec?, github, workDir }. -> { pieces: [{ path, text }], over: [path], files }
 function changePieces(where, { base, commit, paths = null }) {
   if (paths === null) {
@@ -33,13 +34,18 @@ function changePieces(where, { base, commit, paths = null }) {
   }
   const files = paths === null ? workspace.changedFiles({ ...where, base, tree: commit }) : [...paths].sort();
   const pieces = [];
+  let unchanged = 0;
   for (const [i, file] of files.entries()) {
-    try { pieces.push({ path: file, text: workspace.fileDiff({ ...where, base, commit, path: file }) }); } catch (err) {
+    let text;
+    try { text = workspace.fileDiff({ ...where, base, commit, path: file }); } catch (err) {
       if (!(err && err.code === 'too-large')) throw err;
-      return { pieces, over: files.slice(i), files: files.length };
+      return { pieces, over: files.slice(i), files: files.length - unchanged };
     }
+    // a path the range does not change (a fix's file a later commit of the range changed back) is no piece and no file
+    if (text === '') unchanged += 1;
+    else pieces.push({ path: file, text });
   }
-  return { pieces, over: [], files: files.length };
+  return { pieces, over: [], files: files.length - unchanged };
 }
 
 // The read of `change` (changePieces' result) sized beside the brief filled, the card's slot (`slot`, the card or the

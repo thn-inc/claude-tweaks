@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const shapes = require(path.join(LIB, 'shapes'));
-const { sizeRead, SizingError } = require(path.join(LIB, 'review-read'));
+const { sizeRead, SizingError, changePieces } = require(path.join(LIB, 'review-read'));
 
 const proc = shapes.loadProcess();
 const change = { pieces: [{ path: 'a.js', text: 'diff --git a/a.js b/a.js\n' }], over: [], files: 1 };
@@ -23,4 +23,29 @@ test('a thrown value that is not an object is a SizingError too, never propagate
   try {
     assert.throws(() => sizeRead({ proc, plan: '{}', slot: '#1 t', change }), (err) => err instanceof SizingError && err.message === 'plain string' && err.cause === 'plain string');
   } finally { fs.readFileSync = real; }
+});
+
+test('a fix read\'s path that the range does not change is no piece and no file, so "k of n files" counts changed files only', () => {
+  const workDir = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'review-read-')), 'work');
+  fs.mkdirSync(workDir);
+  try {
+    // git as a fake: a.js and c.js have a diff in the range, b.js none
+    const asked = [];
+    const exec = (cmd, argv) => {
+      const file = argv[argv.length - 1].replace(':(literal)', '');
+      asked.push(file);
+      return { code: 0, stdout: file === 'b.js' ? '' : `diff --git a/${file} b/${file}\n` };
+    };
+    const got = changePieces({ exec, github: { gitEnv: () => ({}) }, workDir }, { base: 'a'.repeat(40), commit: 'b'.repeat(40), paths: ['c.js', 'b.js', 'a.js'] });
+    assert.deepStrictEqual(asked, ['a.js', 'b.js', 'c.js'], 'every path is asked, in path order');
+    assert.deepStrictEqual(got.pieces.map((p) => p.path), ['a.js', 'c.js']);
+    assert.deepStrictEqual([got.over, got.files], [[], 2]);
+    // an unchanged path before the first file git cannot hand back: not counted; every path from that file on is left, counted
+    const over = (cmd, argv) => {
+      const file = argv[argv.length - 1].replace(':(literal)', '');
+      return file === 'c.js' ? { code: null, error: 'ENOBUFS', stdout: '' } : { code: 0, stdout: file === 'b.js' ? '' : `diff --git a/${file} b/${file}\n` };
+    };
+    const cut = changePieces({ exec: over, github: { gitEnv: () => ({}) }, workDir }, { base: 'a'.repeat(40), commit: 'b'.repeat(40), paths: ['a.js', 'b.js', 'c.js', 'd.js'] });
+    assert.deepStrictEqual([cut.pieces.map((p) => p.path), cut.over, cut.files], [['a.js'], ['c.js', 'd.js'], 3]);
+  } finally { fs.rmSync(path.dirname(workDir), { recursive: true, force: true }); }
 });
