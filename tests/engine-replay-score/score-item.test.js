@@ -16,7 +16,7 @@ const { scoreItem, scrubOf, passOf, STATIONS, unreplayable } = require('../../to
 
 const PROC = loadProcess();
 const MODELS = { implement: { model: 'sonnet', effort: 'medium' }, read: { model: 'opus', effort: 'medium' } };
-const CARD = { tests: { affected: 'node --test current', full: 'ci' }, conventions: [] };
+const CARD = { tests: { affected: 'node --test current', full: 'ci' }, conventions: [], screens: [] };
 const BASE_CARD = 'card: 1\ntests:\n  affected: npm test\n  full: ci\n';
 const TOKENS = { input: 10, output: 2, cacheWrite: 3, cacheRead: 4 };
 const NOW = () => new Date('2026-12-01T12:00:00Z');
@@ -1195,16 +1195,19 @@ const MEDIUM_MODELS = Object.fromEntries(Object.entries({ ...admitMod.modelsFor(
   .map(([step, v]) => { const [model, effort = null] = v.split('/'); return [step, { model, effort }]; }));
 const PLAN = { v: 1, tasks: [{ n: 1, title: 'Edit a', files: ['src/a.js'], doneWhen: [], tests: [], after: [], needs: [] }] };
 // A launcher in which a plan worker's try n ends as plan(n) over a stream whose reply is reply(n), and every other worker as the fake's.
-function planLauncher({ plan = () => ({}), reply = () => JSON.stringify(PLAN), ...rest } = {}) {
+// A `split-` worker's try n ends as split(n) over a stream whose reply is splitReply(n) (the tasks that replace the split task).
+function planLauncher({ plan = () => ({}), reply = () => JSON.stringify(PLAN), split = () => ({}), splitReply = () => JSON.stringify({ v: 1, tasks: PLAN.tasks }), ...rest } = {}) {
   const inner = fakeLauncher(rest);
   let plans = 0;
+  let splits = 0;
   const fn = async (opts) => {
-    if (!opts.name.startsWith('plan-')) return inner(opts);
-    plans += 1;
+    const isSplit = opts.name.startsWith('split-');
+    if (!opts.name.startsWith('plan-') && !isSplit) return inner(opts);
+    if (isSplit) splits += 1; else plans += 1;
     fn.calls.push(opts);
     const outputFile = path.join(opts.outDir, `${opts.name}.out.jsonl`);
-    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: reply(plans) })}\n`);
-    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...plan(plans) };
+    fs.writeFileSync(outputFile, `${JSON.stringify({ type: 'result', result: isSplit ? splitReply(splits) : reply(plans) })}\n`);
+    return { outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile, tallyFile: path.join(opts.outDir, `${opts.name}.tally.json`), ...(isSplit ? split(splits) : plan(plans)) };
   };
   fn.calls = [];
   fn.inner = inner;
@@ -1326,6 +1329,101 @@ test('a convention over the plan step\'s limit is not run; any other throw while
     const bad = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS });
     assert.strictEqual(bad.r.notRun, 'the scoring threw: boom');
   } finally { planMod.planVisit = real; }
+});
+
+// ---- the plan check and the planner split on the medium route (#7022) ----
+
+const splitsOf = (l) => l.calls.filter((c) => c.name.startsWith('split-'));
+const planCheckMod = require('../../plugin/bin/lib/engine/plan-check');
+const planMod = require('../../plugin/bin/lib/engine/plan');
+// An item whose one task names three 56000-character files and a 15000-character convention (the plan visit refuses one over 16000) they map to: its build visit (the conventions, the
+// issue, the plan, the task and its files) does not fit, the split visit (no conventions, no issue) does.
+const BIG = `${'x'.repeat(79)}\n`.repeat(700); // 56000 characters in short lines, so Build's appended line makes a small diff
+const BIG_ISSUE = '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n';
+const BIG_CARD = { ...CARD, conventions: [{ paths: ['src/a.js'], read: 'docs/conv.md' }] };
+const bigFixture = () => fixture({ files: { 'src/b.js': BIG, 'src/c.js': BIG, 'src/a.js': BIG, 'docs/conv.md': 'c'.repeat(15000) } });
+const BIG_PLAN = { v: 1, tasks: [{ n: 1, title: 'Edit all', files: ['src/a.js', 'src/b.js', 'src/c.js'], doneWhen: [], tests: [], after: [], needs: [] }] };
+const task = (n, files) => ({ n, title: `Edit ${n}`, files, doneWhen: [], tests: [], after: [], needs: [] });
+
+test('AC15.1: a medium run whose scripted plan has a task that does not fit runs the plan check and one split for that item', async () => {
+  const fx = bigFixture();
+  // both preconditions, from the engine's own sizing: the build visit does not fit, the split visit does
+  const issue = '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n';
+  const sizeOf = planCheckMod.sizeOfTaskFor({ proc: PROC, issue, card: BIG_CARD, workDir: fx.root });
+  assert.strictEqual(sizeOf(BIG_PLAN.tasks[0], BIG_PLAN).fits, false, 'build.task does not fit');
+  assert.strictEqual(planMod.splitVisit({ proc: PROC, plan: BIG_PLAN, n: 1, doneWhen: [], workDir: fx.root }).fits, true, 'plan.split fits');
+  const l = planLauncher({
+    reply: () => JSON.stringify(BIG_PLAN),
+    splitReply: () => JSON.stringify({ v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/b.js']), task(3, ['src/c.js'])] }),
+  });
+  const { r, scratch } = await score({ fx, launcher: l, route: 'medium', models: MEDIUM_MODELS, issue, card: BIG_CARD });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 1);
+  assert.strictEqual(l.calls.filter((c) => c.name.startsWith('plan-')).length, 1);
+  assert.strictEqual(r.line.planState, 'written');
+  assert.ok(builds(l).length >= 1, 'Build ran after the check');
+  assert.strictEqual(JSON.parse(fs.readFileSync(planPath(scratch), 'utf8')).tasks.length, 3, 'the changed plan is the one on disk');
+  assert.deepStrictEqual(r.line.tokens, { input: 10 * 4, output: 2 * 4, cacheWrite: 3 * 4, cacheRead: 4 * 4 }, 'the plan try, the split, Build and Review each count');
+});
+
+test('AC15.2: a run without --route medium does not run the plan check or a split', async () => {
+  const fx = bigFixture();
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
+  const { r } = await score({ fx, launcher: l, models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(l.calls.length, 0);
+  assert.strictEqual(splitsOf(l).length, 0);
+  assert.ok(!('planState' in r.line));
+});
+
+test('a medium plan naming a network need is given back at Plan: givenBack network, failed given back, no Build', async () => {
+  const plan = { v: 1, tasks: [{ ...PLAN.tasks[0], needs: [{ word: 'network', words: 'fetches a page', doneWhen: [] }] }] };
+  const l = planLauncher({ reply: () => JSON.stringify(plan) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.line.givenBack, 'network', JSON.stringify(r.line));
+  assert.strictEqual(r.line.pass, false);
+  assert.strictEqual(r.line.failed, 'given back');
+  assert.strictEqual(builds(l).length, 0);
+  assert.strictEqual(l.inner.calls.length, 0, 'no later station ran');
+  assert.deepStrictEqual(r.line.tokens, TOKENS);
+});
+
+test('the planner split: two invalid replies hold the item no-valid-card; a ceiling or a visit too large gives it back as large', async () => {
+  const issue = BIG_ISSUE;
+  const bad = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), splitReply: () => 'not json' });
+  const a = await score({ fx: bigFixture(), launcher: bad, route: 'medium', models: MEDIUM_MODELS, issue, card: BIG_CARD });
+  assert.strictEqual(splitsOf(bad).length, 2);
+  assert.match(a.r.line.held, /no usable split in 2 tries/);
+  assert.strictEqual(builds(bad).length, 0);
+  const ceil = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), split: () => ({ outcome: 'ceiling', reason: 'turns' }) });
+  const b = await score({ fx: bigFixture(), launcher: ceil, route: 'medium', models: MEDIUM_MODELS, issue, card: BIG_CARD });
+  assert.strictEqual(b.r.line.givenBack, 'large');
+  assert.strictEqual(splitsOf(ceil).length, 1, 'a ceiling is final');
+  assert.strictEqual(builds(ceil).length, 0);
+});
+
+test('the planner split: a split that leaves the task too big again is given back as large once limits.medium.splits are used', async () => {
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), splitReply: () => JSON.stringify({ v: 1, tasks: [task(1, ['src/a.js', 'src/b.js', 'src/c.js'])] }) });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(splitsOf(l).length, PROC.limits.medium.splits);
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(r.line.failed, 'given back');
+  assert.strictEqual(builds(l).length, 0);
+});
+
+test('a plan that leaves a task with no file is replanned, with the missing text, and counts against plan.write tries', async () => {
+  const noFile = { v: 1, tasks: [{ ...PLAN.tasks[0], files: [] }] };
+  const l = planLauncher({ reply: (n) => JSON.stringify(n === 1 ? noFile : PLAN) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(l.calls.length, 2);
+  assert.match(l.calls[1].input, /## What the last plan missed\n.*Task 1 names no files\./s);
+  assert.doesNotMatch(l.calls[0].input, /What the last plan missed/);
+  assert.strictEqual(r.line.planState, 'written');
+  assert.ok(builds(l).length >= 1);
+  // a second plan with no file too: the step's two tries are spent, the item is held
+  const never = planLauncher({ reply: () => JSON.stringify(noFile) });
+  const b = await score({ launcher: never, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(never.calls.length, 2);
+  assert.match(b.r.line.held, /no usable plan in 2 tries/);
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----
