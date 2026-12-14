@@ -1574,7 +1574,7 @@ async function reviewPhase(s, cp) {
       put(s, { reviewLeft: read.left, reviewFiles: read.files });
       return noRoomRead(s, { doc, left: read.left, files: read.files, tryNo, ends });
     }
-    const cutLine = read.left.length > 0 ? collapse(`${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400) : null;
+    const cutLine = read.left.length > 0 ? leftLine(s, `${stepColumn(READ)}${read.files - read.left.length} of ${read.files} files read in one read; not read: `, read.left) : null;
     // the read's records ride on the started move: a whole read clears an earlier cut's `reviewLeft`
     const extra = { reviewFiles: read.files, reviewLeft: read.left.length > 0 ? read.left : undefined };
     return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds, card, route: 'medium', extra, left: read.left, line: cutLine });
@@ -1636,10 +1636,10 @@ async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }
   // what the read leaves unread rides on the note (readFiles, readLeft), so Accept names it; a whole read clears an earlier try's
   const left = read.left.length > 0 ? { readFiles: read.files, readLeft: read.left } : { readFiles: undefined, readLeft: undefined };
   if (read.none) {
-    s.say(collapse(`${stepColumn(READ)}${named}: no room beside the brief, card, plan and finding for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
+    s.say(leftLine(s, `${stepColumn(READ)}${named}: no room beside the brief, card, plan and finding for the first file: 0 of ${read.files} files read; not read: `, read.left));
     return fixRouted(s, cp, doc, note, { unread: { last: { ...READ, try: tryNo }, ends }, unreadFiles: left });
   }
-  const cutLine = read.left.length > 0 ? collapse(`${stepColumn(READ)}${named}: ${read.files - read.left.length} of ${read.files} files read in one read; not read: ${read.left.join(', ')}`, 400) : null;
+  const cutLine = read.left.length > 0 ? leftLine(s, `${stepColumn(READ)}${named}: ${read.files - read.left.length} of ${read.files} files read in one read; not read: `, read.left) : null;
   const extra = { reviewFix: withNote(cp.reviewFix, note.id, left) };
   return launchRead(s, cp, { tryNo, step, ends, pick, material: read.material, openIds: [note.id], card, route: 'medium', extra, left: read.left, line: cutLine });
 }
@@ -1674,9 +1674,13 @@ function noRoomRead(s, { doc, left, files, tryNo, ends }) {
   for (const f of findings.openFindings(unread)) f.state = 'listed';
   try { findings.writeFindings(s.itemDir, unread); } catch (err) { throw new SetupFault(messageOf(err), READ); }
   put(s, { reviewReads: { change: 1, fix: 0 }, reviewed: true, last: { ...READ, try: tryNo }, ends });
-  s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${files} files read; not read: ${left.join(', ')}`, 400));
+  s.say(leftLine(s, `${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${files} files read; not read: `, left));
   return null;
 }
+
+// A line naming the files a read left: `lead` whole, the list cut to the room s.say's 300 leaves after it (end.js's detailRoom), so
+// a long list ends in the `...` mark rather than losing its tail unmarked.
+const leftLine = (s, lead, left) => `${lead}${collapse(left.join(', '), endMod.detailRoom(s.number, lead))}`;
 
 // The open findings over what a worker can be handed: one question (holds.js), at review · read.
 async function findingsOver(s, size, limit) {
