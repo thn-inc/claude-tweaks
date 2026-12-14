@@ -563,6 +563,25 @@ test('AC6.1: a given-back comment of the engine is the session lane\'s, with the
   assert.deepStrictEqual([f.givenBack.id, verdict(f, RELEASE).text], [100, "acme/widgets#7 was given back by the engine: it is the session lane's while that comment stands"]);
 });
 
+test('gatherDoor hands back the events it read, and null for an issue not in line', () => {
+  const args = (w) => ({ github: w.github, slug: SLUG, number: 7, host: HOST, now: () => NOW });
+  const eventReads = (w) => { const calls = []; const api = w.github.api; w.github.api = (a, c) => { calls.push(a[0]); return api(a, c); }; return () => calls.filter((p) => /\/issues\/7\/events$/.test(p)).length; };
+  const w = world({ events: [asideEvent] });
+  const count = eventReads(w);
+  const out = door.gatherDoor(args(w));
+  assert.ok(Array.isArray(out.events));
+  assert.deepStrictEqual(out.events.map((e) => [e.event, e.label, e.createdAt]), [['labeled', 'auto:build', '2026-12-01T09:00:00Z'], ['labeled', 'set-aside', '2026-12-04T09:00:00Z']]);
+  assert.strictEqual(count(), 1);
+  const idle = withIssue(world(), { labels: ['size:low'] });
+  const idleCount = eventReads(idle);
+  assert.strictEqual(door.gatherDoor(args(idle)).events, null);
+  assert.strictEqual(idleCount(), 0);
+});
+
+test('a given-back comment carries its posting time', () => {
+  assert.strictEqual(read(note(world(), GB())).givenBack.at, '2026-12-05T09:00:00Z');
+});
+
 test('AC6.2: the same marker by another login is no match', () => {
   const w = note(world(), GB(), { login: 'a-person' });
   assert.strictEqual(read(w).givenBack, null);

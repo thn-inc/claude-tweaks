@@ -386,6 +386,7 @@ test('the working, waiting-for-tokens and waiting-for-you sections show each ite
     'claimed by the engine, with no checkpoint on this machine',
     '  (none)',
     '', 'not with the engine · acme/widgets', "  the session lane's, by the door's reason   none",
+    PULL_NONE, '', ...PULL_NONE_BLOCK,
     '', 'yours to do · none of these is a question', '  an edit left at Accept                     none',
   ]);
 });
@@ -1193,6 +1194,10 @@ const door = require(path.join(LIB, 'engine', 'door'));
 const MARKER = '<!-- engine-base-failed claude-tweaks a0f99e6 main -->';
 const blockOf = (lines, repo) => { const i = lines.indexOf(`not with the engine · ${repo}`); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i, end < 0 ? undefined : end); };
 const NONE_LINE = "  the session lane's, by the door's reason   none";
+const PULL_LEAD = "  waits for the session lane's next pull".padEnd(45);
+const PULL_NONE = `${PULL_LEAD}none`;
+const PULL_NONE_BLOCK = ["waits for the session lane's next pull · acme/widgets   none"];
+const NO_CLAIM = 'no session claim here in the last 7 days';
 
 test('AC12: the count line orders reasons by count, then by REASON_WORDS, counts both too-long reasons as one and wraps at 120 characters', () => {
   const items = [...Array(14).fill('screen-path'), 'body-too-long', 'body-too-long', 'conventions-too-long', 'set-aside', 'set-aside', 'not-small', 'part-of-an-order', 'failing-base'].map((reason, i) => ({ number: i + 1, reason }));
@@ -1233,7 +1238,7 @@ test('AC12: engine status prints a block per listed repository counting the sess
   w.issues.set(11, goodIssue({ number: 11, labels: [] }));
   const f = fake(w);
   const r = ask(w, { github: f.github });
-  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1", '                                             · a failing base 1          list them: engine status --not-taken']);
+  assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', "  the session lane's, by the door's reason   not small 1", '                                             · a failing base 1          list them: engine status --not-taken', `${PULL_LEAD}2 · the oldest #8, 0 min · ${NO_CLAIM}`]);
   assert.ok(f.calls.some((a) => a[0] === 'graphql' && a.some((x) => x.includes('labels:["auto:build"]'))), 'the list asks for auto:build; the ready check runs in the engine');
   assert.strictEqual(r.code, 0);
   assert.strictEqual(door.REASON_WORDS['not-small'], 'not small');
@@ -1249,7 +1254,7 @@ test('AC12: a repository whose reads fail prints could not be read in its block 
   const r = ask(w, { github });
   assert.strictEqual(r.code, 1);
   assert.deepStrictEqual(blockOf(r.lines, SLUG), ['not with the engine · acme/widgets', '  (could not be read: open issues of acme/widgets: boom)']);
-  assert.deepStrictEqual(blockOf(r.lines, 'acme/gadgets'), ['not with the engine · acme/gadgets', NONE_LINE]);
+  assert.deepStrictEqual(blockOf(r.lines, 'acme/gadgets'), ['not with the engine · acme/gadgets', NONE_LINE, PULL_NONE]);
 });
 
 test('AC12: a repository with no token gets no block and no read', (t) => {
@@ -1295,7 +1300,7 @@ test('#7015: doorRows hands the door the release it is given', (t) => {
   const github = anyLabelList(w).github;
   const args = { github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() };
   assert.deepStrictEqual(status.doorRows(args)[0].items, [], 'the shipped process data takes the world\'s ready item');
-  assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long', givenBack: undefined }]);
+  assert.deepStrictEqual(status.doorRows({ ...args, release: loadRelease({ process: tinyIssueLimit }) })[0].items, [{ number: 7, reason: 'body-too-long', givenBack: undefined, since: '2026-12-01T09:00:00.000Z' }]); // since: the build grant (#7028)
   assert.deepStrictEqual(status.notTakenLines({ ...args, release: loadRelease({ process: tinyIssueLimit }) }).lines, ['  acme/widgets #7   too long']);
 });
 
@@ -1649,13 +1654,14 @@ test('AC8.1: one given-back line per item in the not-with-the-engine block, as d
     'not with the engine · acme/widgets',
     "  the session lane's, by the door's reason   given back 1          list them: engine status --not-taken",
     `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`, // holds.quiet turns the backtick into an apostrophe
+    `${PULL_LEAD}1 · the oldest #5302, 0 min · ${NO_CLAIM}`,
   ]);
   assert.strictEqual(GIVEN_LEAD.length, 45);
 });
 
 test('AC8.1: words withheld from the comment print one pair of parentheses', (t) => {
   const w = givenWorld(t, [[5302, [gbBody(5302, { words: '#12' })]]]);
-  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  at Plan · needs the network (${holds.NO_READING}) · 0.08 points`]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  at Plan · needs the network (${holds.NO_READING}) · 0.08 points`]);
 });
 
 test('AC8.1: an item proved large reads at Build, proved large; the newest of two comments is the one shown', (t) => {
@@ -1664,7 +1670,7 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
     [5303, [gbBody(5303, { points: 0.11 }), gbBody(5303, { where: 'build', need: 'tool', words: 'jq', points: 0.2 })]],
   ]);
   const lines = blockOf(ask(w).lines, SLUG);
-  assert.deepStrictEqual(lines.slice(2), [
+  assert.deepStrictEqual(lines.slice(2, -1), [
     `${GIVEN_LEAD}#5302  at Build · proved large · 0.50 points`,
     `${GIVEN_LEAD}#5303  at Build · needs a tool that is not there (jq) · 0.20 points`,
   ]);
@@ -1673,7 +1679,134 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
 
 test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
   const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
-  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
+});
+
+// ---- #7028: what waits for the session lane's next pull ----
+const pullWaitModule = require(path.join(LIB, 'engine', 'pull-wait'));
+const pullBlockOf = (lines, repo) => { const i = lines.findIndex((l) => l.startsWith(`${pullWaitModule.HEADING} · ${repo}`)); if (i < 0) return null; const end = lines.indexOf('', i); return lines.slice(i, end < 0 ? undefined : end); };
+function plantSessionClaim(w, { issue = 9, hoursAgo = 31, release = '6.0.0' } = {}) {
+  const claimedAt = new Date(w.now - hoursAgo * 3600e3).toISOString();
+  w.claimCommits.push({ sha: `commit-s${issue}`, blobSha: `blob-s${issue}`, message: `Claim issue #${issue}`, date: claimedAt, path: `claims/issue-${issue}.json`, content: JSON.stringify({ runId: `2026-11-29T000000-session-${issue}`, claimedAt, release }) });
+  return claimedAt;
+}
+const twoWaiting = (t) => givenWorld(t, [[5302, [gbBody(5302)]], [5303, [gbBody(5303)]]]);
+
+test('AC1.1 (status): engine status prints the pull block after the not-with-the-engine block', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  w.files.set('.claude-tweaks/project-card.yml', { text: readText(path.join(ROOT, 'plugin', 'engine', 'examples', 'project-card.yml')).replace('screens: []', 'screens:\n  - src/ui/**'), sha7: '3fa9c02' });
+  w.issues.set(5303, goodIssue({ number: 5303, labels: ['ready', 'size:low', 'auto:build'], body: 'A screen.\n\n### Key Files\n\n- `src/ui/page.js`\n' }));
+  // #5302 is the oldest: granted 30 h back, put on ready 28 h back, given back 26 h back (the latest of the three); #5303 was granted 10 h back
+  const at26 = new Date(w.now - 26 * HOUR_MS).toISOString();
+  const at28 = new Date(w.now - 28 * HOUR_MS).toISOString();
+  const at30 = new Date(w.now - 30 * HOUR_MS).toISOString();
+  const at10 = new Date(w.now - 10 * HOUR_MS).toISOString();
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: at28, number: 5302 });
+  w.events_.push({ id: 901, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at30, number: 5302 }, { id: 902, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: at10, number: 5303 });
+  w.grants = { 5302: [{ at: at30, name: 'auto:build', by: 'build-admin' }], 5303: [{ at: at10, name: 'auto:build', by: 'build-admin' }] };
+  w.comments[0].createdAt = at26;
+  plantSessionClaim(w);
+  const r = ask(w);
+  const i = r.lines.indexOf(`not with the engine · ${SLUG}`);
+  assert.deepStrictEqual(r.lines.slice(r.lines.indexOf('', i) + 1), [
+    `waits for the session lane's next pull · ${SLUG}`,
+    '  2 items · the oldest: #5302, given back at Plan, 26 h ago',
+    `  the session lane last claimed an item here 31 h ago: #9, from plugin 6.0.0, older than this engine's ${VERSION}`,
+    "  A session on that release leaves these. The engine starts no session: a pull is yours to start, or your routine's.",
+    '', 'yours to do · none of these is a question', '  an edit left at Accept                     none',
+  ]);
+  assert.strictEqual(r.code, 0);
+});
+
+test('AC12 (status): a list that stopped at the cap ends the pull block with the same line, and a complete list does not', (t) => {
+  const w = twoWaiting(t);
+  plantSessionClaim(w);
+  const MORE = `  the list stopped at ${resolveValue('backlog-fetch-limit', undefined)} issues; later ones are not counted`;
+  const whole = pullBlockOf(ask(w).lines, SLUG);
+  assert.ok(!whole.includes(MORE));
+  const real = issuesModule.listOpenIssues;
+  issuesModule.listOpenIssues = (...a) => ({ ...real(...a), more: true });
+  t.after(() => { issuesModule.listOpenIssues = real; });
+  const cut = pullBlockOf(ask(w).lines, SLUG);
+  assert.deepStrictEqual(cut, [...whole, MORE]);
+});
+
+test('AC6.1 (status): the not-with-the-engine block ends with the summary line', (t) => {
+  const w = twoWaiting(t);
+  plantSessionClaim(w);
+  const block = blockOf(ask(w).lines, SLUG);
+  const summary = block[block.length - 1];
+  assert.ok(summary.startsWith(`${pullWaitModule.LEAD}2 · the oldest #5302`), block.join('\n'));
+  assert.ok(summary.endsWith('· the last session claim here 31 h ago'), summary);
+});
+
+test('AC5.1 (status): no item: the block is one line, and no claim is read', (t) => {
+  const w = world(t);
+  paths_add(w);
+  plantSessionClaim(w);
+  const f = fake(w);
+  const r = ask(w, { github: f.github });
+  assert.deepStrictEqual(pullBlockOf(r.lines, SLUG), PULL_NONE_BLOCK);
+  assert.ok(!f.calls.some((a) => a.some((x) => typeof x === 'string' && x.includes('/commits?'))), 'no claims read');
+});
+
+test('AC9.1: a claims read that fails prints (could not be read: …) in place of the block\'s lines and exits 1', (t) => {
+  const w = twoWaiting(t);
+  w.claimCommitsDown = true;
+  const r = ask(w);
+  const pull = pullBlockOf(r.lines, SLUG);
+  assert.strictEqual(pull.length, 2);
+  assert.ok(pull[1].startsWith('  (could not be read: ') && pull[1].endsWith(')'), pull.join('\n'));
+  const block = blockOf(r.lines, SLUG);
+  assert.ok(block[block.length - 1].endsWith(' · the last session claim here could not be read'), block[block.length - 1]);
+  assert.ok(block[block.length - 1].includes('2 · the oldest #5302'));
+  assert.strictEqual(r.code, 1);
+});
+
+test('a repository with no claims-registry branch yet reads as no session claim, not as a failed read', (t) => {
+  const w = twoWaiting(t);
+  w.claimCommitsMissing = true;
+  const r = ask(w);
+  const pull = pullBlockOf(r.lines, SLUG);
+  assert.ok(pull.includes('  no session has claimed an item here in the last 7 days'), pull.join('\n'));
+  assert.ok(!pull.some((l) => l.includes('could not be read')));
+  assert.strictEqual(r.code, 0);
+});
+
+test('AC9.2: nothing is waited for', (t) => {
+  const w = twoWaiting(t);
+  w.claimCommitsDown = true;
+  const before = snapshot(w.dir);
+  const r = ask(w);
+  assert.ok(Array.isArray(r.lines)); // a synchronous return, not a promise
+  assert.deepStrictEqual(snapshot(w.dir), before);
+});
+
+test('AC9.1: an issues read that fails prints the pull block\'s could-not-be-read line and exits 1', (t) => {
+  const w = world(t);
+  paths_add(w);
+  const f = fake(w);
+  const github = { ...f.github, api: (args, call) => (args[0] === 'graphql' && args.some((a) => a.includes('labels:["auto:build"')) ? { stdout: null, failure: 'network-failure', status: null, error: 'boom' } : f.github.api(args, call)) };
+  const r = ask(w, { github });
+  assert.strictEqual(r.code, 1);
+  assert.deepStrictEqual(pullBlockOf(r.lines, SLUG), [`${pullWaitModule.HEADING} · ${SLUG}`, '  (could not be read: open issues of acme/widgets: boom)']);
+});
+
+test('AC7.1 (status): an item\'s age is its latest of the ready put-on, the grant and the given-back comment', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-12-20T08:00:00Z', number: 5302 });
+  const items = status.doorRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() })[0].items;
+  assert.strictEqual(items[0].since, '2026-12-20T08:00:00.000Z');
+});
+
+test('AC7.1 (status): an item the door leaves for another reason is dated by its grant, not by a given-back comment on it', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302)]]]);
+  w.issues.get(5302).body += `\n\n${MARKER}`; // the door's reason is the failing base, whatever comment stands
+  w.events_.push({ id: 900, event: 'labeled', label: { name: 'ready' }, actor: { login: 'boss', type: 'User' }, created_at: '2026-11-20T08:00:00Z', number: 5302 });
+  const items = status.doorRows({ github: fake(w).github, dir: w.dir, repos: [SLUG], now: now(w), machine: MACHINE, proc: shapes.loadProcess() })[0].items;
+  assert.strictEqual(items[0].reason, 'failing-base');
+  assert.strictEqual(items[0].givenBack, undefined); // marks 1 to 5 decide before the comments are read (door.js:348), so the door never pairs another reason with a comment
+  assert.strictEqual(items[0].since, '2026-12-01T09:00:00.000Z'); // the grant, not the newer given-back comment
 });
 
 test('#7015 AC15: a --not-taken row for a scored-file item reads a scored file', (t) => {
@@ -1829,7 +1962,7 @@ test('with the setting line absent no waits section is printed', (t) => {
   const w = walkWorld(t, { wider: false });
   const r = ask(w);
   assert.strictEqual(r.lines.indexOf(WAITS_HEADING), -1);
-  assert.ok(!r.lines.some((l) => l.includes(' waits for ')), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes(' waits for ') && !l.includes("next pull")), r.lines.join('\n'));
 });
 
 test('an engine claim of this machine with no checkpoint here is with the engine on this machine', (t) => {
