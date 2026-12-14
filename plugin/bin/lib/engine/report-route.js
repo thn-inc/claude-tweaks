@@ -13,6 +13,7 @@ const { isReleaseVersion } = require('../plugin-version');
 const { markerNeed, lastLine } = require('./given-back-marker');
 const { parseBaseFailedMarker } = require('./base-failed-marker');
 const baseState = require('./base-state');
+const { engineLabelState } = require('./admin-labels');
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 const MEDIUM_LANDS = 20;
@@ -572,9 +573,11 @@ function readEditLeft({ githubFor, repos }) {
   for (const repo of repos) {
     try {
       const github = githubFor(repo);
-      for (const i of issues.listOpenIssues(github, repo, { labels: ['edit-left'] }).issues.filter((x) => x.labels.includes('edit-left'))) {
-        const at = pulls.issueEvents(github, repo, i.number).filter((e) => e.event === 'labeled' && e.label === 'edit-left' && typeof e.createdAt === 'string').map((e) => e.createdAt).sort().pop();
-        out.push({ repo, number: i.number, since: at === undefined ? null : at });
+      let isMine = null; // the matcher reads the login and identity source once: a repository with none listed needs neither
+      for (const i of issues.listOpenIssues(github, repo, { labels: ['edit-left'] }).issues) {
+        if (isMine === null) isMine = pulls.engineMatcher(github, repo);
+        const state = engineLabelState(pulls.issueEvents(github, repo, i.number), 'edit-left', isMine); // the engine's own label, as status.js reads it
+        if (state.on) out.push({ repo, number: i.number, since: state.at });
       }
     } catch (err) {
       if (isReadFault(err)) return notReadOf(err);

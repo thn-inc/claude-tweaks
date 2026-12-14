@@ -737,12 +737,12 @@ test('readSessionClaims: key, claimedAt and release per claim; a failed read is 
 
 function issuesGithub({ byRepo, fail }) {
   const calls = [];
-  return { calls, api(args, call) {
+  return { calls, engineMatcher: () => (login) => login === 'engine', api(args, call) {
     calls.push({ args, call });
-    if (call === 'read the history of an issue') return { stdout: '', failure: null, status: null };
+    if (call === 'read the history of an issue') return { stdout: JSON.stringify({ id: 1, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'engine' }, created_at: '2027-01-18T00:00:00Z' }), failure: null, status: null };
     assert.strictEqual(call, 'list open issues');
     if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
-    const nodes = byRepo.map((labels, i) => ({ number: i + 1, title: 't', labels: { nodes: labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } }));
+    const nodes = byRepo.map((labels, i) => ({ number: i + 1, title: 't', labels: { nodes: labels.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 } })).filter((n) => n.labels.nodes.some((l) => l.name === 'edit-left')); // the list asks GitHub for the label
     return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), failure: null, status: null };
   } };
 }
@@ -1047,9 +1047,9 @@ test('the check\'s runs read failing is not read, and a window that is not on is
 });
 
 test('readEditLeft: number and the time of the last edit-left label per open issue; a failed read is notRead', () => {
-  const g = { api(args, call) {
+  const g = { engineMatcher: () => (login) => login === 'engine', api(args, call) {
     if (call === 'list open issues') return { stdout: JSON.stringify({ data: { repository: { issues: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ number: 3, title: 't', labels: { nodes: [{ name: 'edit-left' }] }, parent: null, subIssues: { totalCount: 0 } }] } } } }), failure: null, status: null };
-    return { stdout: [{ id: 1, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'x' }, created_at: '2027-01-18T00:00:00Z' }].map((e) => JSON.stringify(e)).join('\n'), failure: null, status: null };
+    return { stdout: [{ id: 1, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'engine' }, created_at: '2027-01-18T00:00:00Z' }].map((e) => JSON.stringify(e)).join('\n'), failure: null, status: null };
   } };
   assert.deepStrictEqual(rr.readEditLeft({ githubFor: () => g, repos: ['a/b'] }), [{ repo: 'a/b', number: 3, since: '2027-01-18T00:00:00Z' }]);
   assert.deepStrictEqual(rr.readEditLeft({ githubFor: () => issuesGithub({ byRepo: [], fail: true }), repos: ['a/b'] }), { notRead: 'HTTP 403' });

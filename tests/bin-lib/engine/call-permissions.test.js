@@ -355,7 +355,7 @@ test('a comment counts as edited when its update time differs from its creation 
 
 test('#7029: the sandbox check\'s runs read is actions read', () => {
   assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS['list the runs of a workflow'] }, { permission: 'actions', level: 'read' });
-  assert.ok(fs.readFileSync(path.join(LIB, 'engine', 'report-route.js'), 'utf8').includes("'list the runs of a workflow'"));
+  assert.ok(readText(path.join(LIB, 'engine', 'report-route.js')).includes("'list the runs of a workflow'"));
 });
 
 test('#7027: every call the order closer makes is held at its permission', () => {

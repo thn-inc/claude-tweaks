@@ -5,8 +5,8 @@
 // mediumBaselineWeights, checkRunsFail, extra (events appended to the events file), fixRows (the fix runs' extra fields, one row each), extraScore
 // (one more medium run of that many points), now (a later time to print at).
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { scratchDir } = require('../../../helpers/tmp-dir');
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const ENGINE = path.join(ROOT, 'plugin', 'engine');
@@ -199,7 +199,7 @@ function build(opts = {}) {
   for (const e of opts.extra || []) events.push({ v: 2, key: 'k' + (seq += 1), order: null, account: 'a1', ...e });
 
   // ---- the engine folder ----
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'route-walk5-'));
+  const root = scratchDir('route-walk5-');
   const dir = path.join(root, 'engine');
   const engineDir = path.join(root, 'plugin-engine');
   fs.mkdirSync(dir);
@@ -240,7 +240,7 @@ function build(opts = {}) {
   const claimsOf = (repo) => lane.filter((e) => e.repo === repo);
   const issueEvents = (n) => {
     if (n === 6990) return [{ id: 1, event: 'labeled', label: { name: 'ready' }, actor: { login: 'x' }, created_at: iso(episode + 40 * 60000) }];
-    if (n === 5120) return [{ id: 2, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'x' }, created_at: iso(END - 2 * D) }];
+    if (n === 5120) return [{ id: 2, event: 'labeled', label: { name: 'edit-left' }, actor: { login: 'engine' }, created_at: iso(END - 2 * D) }];
     return [];
   };
   function api(repo) {
