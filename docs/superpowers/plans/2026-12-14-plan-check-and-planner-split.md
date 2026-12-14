@@ -33,10 +33,14 @@
 
 ## Settled gaps in the record (also stated in the PR body)
 
-1. **AC4's "card's `guarded` list".** The door's `pathReason` refuses `release.protectedNames` (`sandbox.PROTECTED_NAMES`, "a path no worker may write") and scored files, never the project card's `guarded` list, which is the Merge hold's. The Technical Approach and the Gotchas require one rule shared with the door. AC4 therefore reads: a file under a protected name, or a scored file, returns `give-back-path` with the door's reason for it. The record body is corrected to match.
+1. **AC4's "card's `guarded` list"** (plan review decision 1, final: Reading B). The door's `pathReason` refuses `release.protectedNames` (`sandbox.PROTECTED_NAMES`, "a path no worker may write") and scored files, never the project card's `guarded` list, which is the Merge hold's. The Technical Approach and the Gotchas require one rule shared with the door. AC4 therefore reads: a file under a protected name, or a scored file, returns `give-back-path` with the door's reason for it. The record body is corrected to match.
 2. **The `replan` outcome.** The Deliverables list only `passed`, `split` and `given-back` as outcomes of the `plan.check` event, but `replan` is a verdict of the closed rule and a check of its own. Its event is `finished` at `plan.check` with outcome `replan`. The `outcome` field has no closed vocabulary, so it validates.
 3. **The large give-back at Plan.** `give-back.js`'s large form prints only the Build reason. The record hands the act the Plan causes as `words`, so the act's large form prints `words` as its reason when `where` is `plan` (Task 4). Its first line keeps no " at Plan", so `given-back-marker.js`'s `readGivenBack` still reads it as large.
 4. **What a replan is sent.** "Sent what is missing" needs a material kind. `plan.write` gains `missing` (2000 characters) in `process.json`, rendered under `## What the last plan missed`.
+5. **The need of a path give-back** (plan review decision 2, final: Reading A). A path give-back at Plan calls the act with `need: 'protected'` for every path reason (screen path, protected name, scored file), with `words` `'{file}: {the door's reason}'`, so the comment names the file and the door's actual reason.
+6. **No split left at Plan** (plan review decision 3, final: Reading B). At Plan the large cause `no-split-left` reads "a task does not fit a visit and the planner has no split left"; the Build sentence ("a build visit ended at the ceiling and the planner has no split left") stays for One task a visit's call of `splitTask`.
+
+Decisions 1-3 were asked at plan review and answered by the orchestrating session that runs this order for the owner (hub item 1503); the answers are final.
 
 ---
 
@@ -60,7 +64,7 @@
     - `{ kind: 'give-back-need', task, word, words }`
     - `{ kind: 'replan', missing: { doneWhen: number[], noFiles: number[] } }`
     - `plan` may be `null` when `planState` is not `'written'`. `pathReason` is called as `pathReason(task.files, { card, release })`. `sizeOfTask(task, plan)` returns `sizeVisit`'s `{ tokens, byPart, holds, may, fits }`, and only `fits` is read.
-  - `LARGE_WORDS`: `{ 'over-tasks': 'the plan needs more than 8 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling', 'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a build visit ended at the ceiling and the planner has no split left' }`. The 8 is rendered from `proc.limits.medium.tasks`, so export `largeWords(cause, proc)` instead of a frozen string.
+  - `LARGE_WORDS`: `{ 'over-tasks': 'the plan needs more than 8 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling', 'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a task does not fit a visit and the planner has no split left' }`. The 8 is rendered from `proc.limits.medium.tasks`, so export `largeWords(cause, proc, where = 'plan')` instead of a frozen string. `no-split-left` has two sentences (plan review decision 3): at `where: 'plan'` (the plan check's third split) it is 'a task does not fit a visit and the planner has no split left'; at `where: 'build'` (One task a visit calling `splitTask` after a build visit ended at the ceiling) it is the Build sentence 'a build visit ended at the ceiling and the planner has no split left'. The other causes are Plan causes and ignore `where`.
   - `taskVisitParts({ proc, plan, task, issue, card, workDir })` -> `parts` for `sizeVisit` on `build.task`. The shared part, in this order: `convention` (the texts, read from `workDir`, of `conventionsFor(task.files, card.conventions)`), `issue` (the item's body), `plan` (`JSON.stringify(plan)`); the plan comes last in the shared part (storyboard walk 1). The task's own part: `task` (`JSON.stringify(task)`), then one `key-file` part per file (its text from `workDir`, 0 characters when absent).
   - `sizeOfTaskFor({ proc, issue, card, workDir })` -> `(task, plan) => sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts(...) })`.
 
@@ -70,6 +74,7 @@
   - `AC3.1: done-when line 3 held by no task is a replan naming it`: tasks hold lines [1], [2], [4] of 4 -> `{ kind: 'replan', missing: { doneWhen: [3], noFiles: [] } }`. `AC3.2: a task with files [] is a replan naming the task` -> `noFiles: [2]`.
   - `AC4.1: a screen path gives back with the reason a screen path`: use the real `door.pathReason`, `card = { screens: ['src/ui/**'], conventions: [] }` and `release = { protectedNames: ['.github/workflows'], stamps: { ok: false } }`. Expect `kind: 'give-back-path'`, `file`, `reason: 'screen-path'` and `words: 'a screen path'`.
   - `AC4.2: a protected name or a scored file gives back with the door's reason`: a task file `.github/workflows/ci.yml` -> `no-write-path` / `'a path no worker may write'`; with `stamps: { ok: true, routes: { small: { scored: ['plugin/engine/briefs/plan.md'] } } }`, a task naming that file -> `scored-file` / `'a scored file'`.
+  - `largeWords: no-split-left names the Plan sentence at plan and the Build sentence at build; over-tasks renders limits.medium.tasks` (plan review decision 3).
   - `AC5.1: needs network gives back` -> `{ kind: 'give-back-need', task: 1, word: 'network', words: 'to add the package yaml' }`.
   - `AC5.2: needs github with empty doneWhen passes`.
   - `AC5.3: github with doneWhen [2] gives back`.
@@ -114,7 +119,7 @@ git commit -m "Add the plan check's closed verdict — checkPlan over the plan, 
 - Consumes: Task 1's module. From `plan.js`: `planStep`, `keyFileTexts`, `launchReadOnly`, `launchResult` and `replyText` (from `review.js`), `judgeTry.launchEnd`.
 - Produces:
   - `SPLIT_STEP = 'plan.split'` and `splitStep(proc)`.
-  - `splitInput({ proc, brief, plan, n, doneWhen, files })` -> `{ text, parts, sha256 }`. `files` are `keyFileTexts` output for task `n`'s files. The parts, in order: `brief` (the plan brief, filled as `planInput` fills it), `done-when`, `plan` (`## The plan\n` + JSON), `task` (`## The task to split\nTask {n}`), then `key-file` parts as in `planInput`. `checkLimits` covers `plan` and `key-file` against `plan.split`'s material, and over the limit it throws `PLAN_MATERIAL_OVER`.
+  - `splitInput({ proc, brief, plan, n, doneWhen, files })` -> `{ text, parts, sha256 }`. `files` are `keyFileTexts` output for task `n`'s files. The parts, in order: `brief` (the plan brief, filled as `planInput` fills it), `done-when`, `plan` (`## The plan\n` + JSON), `task` (`## The task to split\nTask {n}`), then `key-file` parts as in `planInput`. `checkLimits` covers only `plan` against `plan.split`'s material, and over the limit it throws `PLAN_MATERIAL_OVER`. Key files are not refused here, as in `planInput` (plan.js: "the issue and the key files are not refused here, the visit's size says whether they fit"): a task that does not fit a build visit because of its files would otherwise always throw, and `splitVisit`'s size decides instead (plan review, cross-task contract).
   - `splitVisit({ proc, plan, n, doneWhen, workDir })` -> `{ input, fits, size }`, sized with `sizeVisit({ proc, route: 'medium', step: 'plan.split', parts })`, with `size` shaped as `sizePlanVisit`'s.
   - `runSplit({ ctx, try, input, plan, n, doneWhen, signal })`: as `runPlan`, but for `splitStep`, prefix `split`, and a reply parsed by `parseSplit`.
   - `splitEnd(r)`: the same shape as `planEnd`.
@@ -153,6 +158,7 @@ git commit -m "Add the planner split visit and its reply — splitInput, runSpli
 ### Task 3: Checkpoint keys and the phases after the plan
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/checkpoint.js`: the additive keys `splits`, `splitting` and `planEnds`; `phaseOf` for `plan.check` and `plan.split`; the header comment
@@ -209,9 +215,11 @@ git commit -m "Add the plan check's checkpoint keys and phases — splits, split
   - The second line is `  Nothing was built.`
   - The last sentence is the Plan one: "Otherwise the planner gives\n  it back again, for the price of another plan."
   - `where: 'build'` large keeps today's text, byte for byte.
+  - `lineOfResult(where, need)` names the station for a large give-back too: `'given back at Plan: large'` when `where` is `plan`, today's `'given back at Build: proved large'` when it is `build` (plan review, undecided behaviour: AC8's run result must not name Build for a Plan give-back).
 
 - [ ] **Step 1: Write the failing tests**
   - `the Plan large form names its cause, keeps the Build large form, and reads back as large`: assert the first line for `words: 'the plan needs more than 8 tasks'`. Assert that `readGivenBack(comment).need === 'large'`. Assert that the Build large comment is unchanged against its existing pinned text.
+  - `a large give-back at Plan ends the run with given back at Plan: large; at Build it stays given back at Build: proved large`.
 
 - [ ] **Step 2: Run it and see it fail**
 
@@ -258,7 +266,7 @@ git commit -m "Name the Plan cause in the give-back act's large form — a plan 
 |---|---|---|
 | `passed` | `mv(s, { last: { station: 'plan', step: 'check', try: 1 }, planEnds: undefined }, F('passed'))` | `null`. The next phase is `task`, still unknown to this engine, so the loop's checkpoint fault for it stays until One task a visit. |
 | `split` | if `(cp.splits \|\| 0) >= limits.medium.splits`, as give-back-large `no-split-left`; else `startSplit(s, cp, tasks[0], { event: F('split') })` | `null` |
-| `give-back-large` | `mv(s, {}, F('given-back'))` | `giveBack(... need: 'large', words: largeWords(cause, s.proc))` |
+| `give-back-large` | `mv(s, {}, F('given-back'))` | `giveBack(... need: 'large', words: largeWords(cause, s.proc, 'plan'))` |
 | `give-back-path` | `mv(s, {}, F('given-back'))` | `giveBack(... need: 'protected', words: \`${file}: ${words}\`)` |
 | `give-back-need` | `mv(s, {}, F('given-back'))` | `giveBack(... need: word, words: \`${words} (task ${task})\`)` |
 | `replan` | write `material.json` `{ ...readMaterial, missing }`, then `mv(s, { ends: [...prior, { outcome: 'ended', reason: 'replan', card: 'invalid' }], last: { ...PLAN_WRITE, try: prior.length + 1 }, planState: undefined, planInput: undefined, planSize: undefined, planEnds: undefined }, F('replan'))` | `null`. `planPhase` then runs the next try, or the `no-valid-card` hold. |
@@ -266,7 +274,7 @@ git commit -m "Name the Plan cause in the give-back act's large form — a plan 
     - For `replan`, `prior` is `cp.ends` when `last` is `plan.write`, else `cp.planEnds || []`.
     - The `missing` text is one line per gap: "The last plan left done-when line {n} to no task." and "Task {n} names no files."
   - `startSplit(s, cp, n, { event })`: one move (`mv` with `event`, or `put` when `event` is absent) to `{ last: { ...PLAN_SPLIT, try: 0 }, ends: [], splitting: n, planEnds: <cp.ends when last is plan.write, else cp.planEnds>, restarts: without(cp.restarts, ['plan.split', 'silences']) }`.
-  - `splitTask(s, cp, n)` -> `{ kind: 'give-back-large', cause: 'no-split-left' }` when `(cp.splits || 0) >= s.proc.limits.medium.splits`, with no move and no launch; else `startSplit(s, cp, n)` and `null`.
+  - `splitTask(s, cp, n)` -> `{ kind: 'give-back-large', cause: 'no-split-left' }` when `(cp.splits || 0) >= s.proc.limits.medium.splits`, with no move and no launch; else `startSplit(s, cp, n)` and `null`. Its caller (One task a visit, at Build) words the give-back with `largeWords('no-split-left', proc, 'build')`, the Build sentence; the plan check's own third split uses the Plan sentence (plan review decision 3).
 
 - [ ] **Step 1: Write the failing tests** in `run-item-plan.test.js`. Use its `mediumAt`, `reply` and `go` and a `w.deps.release` stub `{ protectedNames: ['.github/workflows'], stamps: { ok: false } }`. Change the existing tests' `unknownStep` helper to accept the step named by the new phase (`plan · check`) wherever a plan now passes the check. Note any expected-text edit in the commit message.
   - `AC1.1 run: a 9-task plan gives the item back as large at Plan, with one finished plan.check event and no build.task visit`.
@@ -362,6 +370,7 @@ git commit -m "Run the planner split in the step machine — up to two splits an
 ### Task 7: The replay score tool runs the plan check on the medium route
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score/score-item.js`: a `planCheckTries` that mirrors `planCheckPhase` and `splitPhase`, called after `planTries` writes a plan
@@ -381,7 +390,7 @@ git commit -m "Run the planner split in the step machine — up to two splits an
   - The split's tokens join the plan's in `tokens` and `points` (the write model).
 
 - [ ] **Step 1: Write the failing tests** with the file's `planLauncher`, extended so a `split-` worker replies with a scripted split:
-  - `AC15.1: a medium run whose scripted plan has a task that does not fit runs the plan check and one split for that item`. The fake plan has one task naming a key file larger than `build.task`'s share: write a file of `(60000 * 3) + 3000` characters in the fixture's base. Assert one `split-` launch, `r.line.planState === 'written'`, and that Build ran.
+  - `AC15.1: a medium run whose scripted plan has a task that does not fit runs the plan check and one split for that item`. The fake plan has one task whose `build.task` visit does not fit while its `plan.split` visit does: the build visit also carries the conventions the files map to and the issue, the split visit does not. Give the fixture a convention mapped to the task's files and several medium files (for example three files of 55000 characters and a 20000-character convention), and assert both preconditions in the test with `sizeOfTaskFor(...)` (`fits: false`) and `splitVisit(...)` (`fits: true`) before asserting the launch. Assert one `split-` launch, `r.line.planState === 'written'`, and that Build ran.
   - `AC15.2: a run without --route medium does not`: no `split-` launch and no check.
   - `a medium plan naming a network need is given back at Plan: givenBack network, failed given back, no Build`.
 
