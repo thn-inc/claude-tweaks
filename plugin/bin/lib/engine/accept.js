@@ -43,7 +43,7 @@ const question = require('./question');
 const workspace = require('./workspace');
 const report = require('./report');
 const planModule = require('./plan');
-const { WITHHELD_TEXT } = require('../walkthrough/redact');
+const { redactOrWithhold, WITHHELD_TEXT } = require('../walkthrough/redact');
 const claim = require('./claim');
 const standInModule = require('./stand-in');
 const settingsModule = require('./settings');
@@ -267,8 +267,9 @@ function planTitles(s) {
   const plan = planModule.readPlan(s.itemDir, { doneWhenCount: planModule.doneWhenLines(admitted.issue.body).length });
   if (plan === null) return null;
   return plan.tasks.map((t) => {
-    const words = holds.publicWords(s.scrub, t.title);
-    return files.collapse(words === null || words === WITHHELD_TEXT ? planModule.CANNOT_SHOW : words, 80);
+    const raw = redactOrWithhold(s.scrub(t.title)).text; // withheld is read off the raw redaction, as plan.js and findings.js read it
+    const words = raw === WITHHELD_TEXT ? null : holds.modelWords(raw);
+    return files.collapse(words === null ? planModule.CANNOT_SHOW : words, 80);
   });
 }
 

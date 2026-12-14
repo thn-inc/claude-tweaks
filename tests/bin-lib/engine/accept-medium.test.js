@@ -9,6 +9,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engi
 const accept = require(path.join(LIB, 'accept'));
 const report = require(path.join(LIB, 'report'));
 const { CANNOT_SHOW } = require(path.join(LIB, 'plan'));
+const files = require(path.join(LIB, 'files'));
 const { routeLine, planLines } = accept;
 
 const ev = (kind, f = {}) => ({ kind, repo: 'acme/widgets', item: 7, ...f });
@@ -41,6 +42,8 @@ test('medium route line: T is the latest task.of, a note\'s task included', () =
   const events = [planned('medium', ['plan', 'accept']), worker({ task: { n: 1, of: 5 } }), ev('note', { task: { n: 1, of: 6 } })];
   assert.ok(routeLine(events, 'medium', { points: 1 }).includes(' 6 tasks,'));
   assert.ok(routeLine([planned('medium', ['plan', 'accept'])], 'medium', { points: 1 }).includes(' 0 tasks,'));
+  const skipped = [planned('medium', ['plan', 'accept']), worker({ task: { n: 1, of: 5 } }), worker({ task: { n: 1, of: '5' } }), worker({ task: null })];
+  assert.ok(routeLine(skipped, 'medium', { points: 1 }).includes(' 5 tasks,'));
 });
 
 test('small route line is unchanged and ignores points', () => {
@@ -83,7 +86,7 @@ const TITLES = ["the filter's parser", 'the report reads it', 'the summary line'
 const tokened = (f = {}) => worker({ worker: { model: 'sonnet', tokens: { input: 1000000, output: 100000 } }, ...f });
 const made = [];
 test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
-function fixture({ events, titles = TITLES, weights = true, plan } = {}) {
+function fixture({ events, titles = TITLES, weights = true, plan, admit = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'accept-medium-'));
   made.push(root);
   const dir = path.join(root, 'engine');
@@ -92,7 +95,7 @@ function fixture({ events, titles = TITLES, weights = true, plan } = {}) {
   fs.mkdirSync(itemDir);
   fs.writeFileSync(path.join(dir, 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
   if (weights) fs.writeFileSync(path.join(dir, 'weights.json'), WEIGHTS);
-  fs.writeFileSync(path.join(itemDir, 'admit.json'), JSON.stringify({ issue: { body: '## Acceptance Criteria\n\n- [ ] it works\n' } }));
+  if (admit) fs.writeFileSync(path.join(itemDir, 'admit.json'), JSON.stringify({ issue: { body: '## Acceptance Criteria\n\n- [ ] it works\n' } }));
   const doc = plan !== undefined ? plan : titles === null ? null : { v: 1, tasks: titles.map((title, i) => ({ n: i + 1, title, files: ['a.js'], doneWhen: [1], tests: [], after: [], needs: [] })) };
   if (doc !== null) fs.writeFileSync(path.join(itemDir, 'plan.json'), JSON.stringify(doc));
   const s = { dir, itemDir, slug: 'acme/widgets', number: 7, github: { host: 'github.test' }, scrub: (x) => x };
@@ -160,6 +163,13 @@ test('a title over 80 characters is cut', () => {
   const long = 'x'.repeat(100);
   const f = fixture({ events: full(), titles: [long] });
   assert.ok(!f.body.join('\n').includes(long));
+  assert.ok(f.body.find((l) => l.startsWith('The plan:')).includes(`1 ${files.collapse(long, 80)}`));
+});
+
+test('no admit.json: no plan line, no throw, the route line still shows the task count', () => {
+  const f = fixture({ events: full(), admit: false });
+  assert.ok(!f.body.some((l) => l.startsWith('The plan:')));
+  assert.ok(f.body.some((l) => l.includes(' 5 tasks,')));
 });
 
 test("the stand-in's comment prints the same route, points and plan lines", () => {
