@@ -1721,3 +1721,18 @@ test('#7024: gather builds the medium read from the checkpoint and counts the fi
   const whole = { ...cp, reviewLeft: undefined, reviewFix: undefined };
   assert.deepStrictEqual(accept.gather(stateOf(w), whole, 1).reviewRead, { of: 4, left: [], fixed: 0 });
 });
+
+test('#7024: gather scrubs and collapses the paths the change read left unread', async (t) => {
+  const { w } = await toAccept(t);
+  const s = stateOf(w);
+  const inside = `${w.dir}/src/inside.js`;
+  const long = `src/${'x'.repeat(300)}.js`;
+  assert.notStrictEqual(s.scrub(inside), inside, 'the scrubber changes a path under the run folder');
+  const cp = { ...w.cp(), route: 'medium', reviewFiles: 3, reviewLeft: [inside, long], reviewFix: undefined };
+  const { reviewRead } = accept.gather(s, cp, 1);
+  assert.deepStrictEqual(reviewRead.left, [s.scrub(inside), `${long.slice(0, 197)}...`]);
+  assert.ok(!reviewRead.left[0].includes(w.dir), reviewRead.left[0]);
+  assert.strictEqual(reviewRead.left[1].length, 200);
+  const line = accept.questionText({ ...accept.gather(s, cp, 1), mark: undefined }).split('\n').find((l) => l.startsWith('Review:'));
+  assert.ok(line.startsWith(`Review: 1 of 3 files read in one read; not read: ${s.scrub(inside)}, src/xxx`), line);
+});
