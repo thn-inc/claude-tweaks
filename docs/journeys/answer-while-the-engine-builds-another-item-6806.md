@@ -51,7 +51,8 @@ files:
 - **Should understand:**
   - The item's `decided` event carries `behind: '{owner}/{repo}#{m}'`. That is a fact about the moment of pickup only. The next `started` event says when its Build began.
   - A run-again on a hold at Test goes the same way: it is carried out (reply, hold cleared, branch brought up to date with main), and the line says `waits for Test behind {owner}/{repo}#{m}`; its `decided` event carries `behind` too. A run-again at CI carries none, since the item is left at a step the read runs.
-  - A step that needs a worker or a test command (Build, Test, Review) always waits for the main flow. The half-minute read only runs the steps in `READ_PHASES`: route, open, ci, facts, land, clean-up and accept.
+  - On the medium route a change to an item held at Plan (the planner's `no-valid-card` hold at `plan · write`, or at `plan · split` since #7022) goes back to Plan, never Build: the planner runs again with the note, and the line reads `waits for Plan behind {owner}/{repo}#{m}`.
+  - A step that needs a worker or a test command (Plan, Build, Test, Review) always waits for the main flow. The half-minute read only runs the steps in `READ_PHASES`: route, open, ci, facts, land, clean-up and accept.
 - **Red flags:**
   - More than one `waits for Build behind` line for the item.
   - A Build for the changed item starting before the running item's turn ends.
@@ -79,4 +80,5 @@ files:
 
 ## Origin
 - Created during the build of #6806 (run `2026-12-07T150639-spec-6806`), which added the half-minute read (`answer-read.js`), `READ_PHASES`, and the pickup fields on `decided`.
+- Updated at wrap-up of #7022 (run `2026-12-14T082322-spec-7022`): step 3 says a change to an item held at Plan waits for Plan, not Build, and counts Plan among the steps that wait for the main flow.
 - Related: #6386 (the Merge station and `/answer`), #6387 (the acceptance question), #6807 (the engine's word), #6809 (the run-again answer, carried out by the half-minute read too).
