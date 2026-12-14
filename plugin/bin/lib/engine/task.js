@@ -1,0 +1,88 @@
+'use strict';
+// One task of a checked plan a visit (#7023): the task worker's input, its size and its launch. Pure but for runTask.
+//
+// The input is a shared part, the same bytes for every task of the item, then the task's own part. The shared part is
+// the filled brief (build.briefHead: the brief, the needs fragment, the convention map), then `## Conventions` (admit's
+// documents, as kept in admit.json, in their stored order: fixed for the run, never recomputed from the plan), then
+// `## The item` (the issue), then `## The plan` with the text of plan.json as it is on disk (never re-stringified) last,
+// so a changed plan (a split, a note's task) changes only the end of the shared part. Build it once per item and reuse it.
+//
+// The task's own part, in this order: `## Your task` (its plan entry), `## Task so far` (the handoff card of its earlier
+// try or trip, empty when none), then failing-output, note, limit-note, earlier-try and finding when present, then the
+// task's own convention documents beyond admit's, then one key-file section per file of the task, in the plan's order.
+// So on a trip back the failing output and the card come before any file.
+//
+// Limits are build.task's. A key file is not limited: it is sized (sizeTaskVisit), and a visit that does not fit is split,
+// as plan.js sizes the planner's key files rather than refusing them. The card is the handoff card, bounded where it is read.
+const { briefHead, launchVisit, interruptedResult } = require('./build');
+const { checkLimits, materialSections, isEmpty } = require('./worker-material');
+const { sizeVisit } = require('./visit-size');
+const { workerSteps, STEPS } = require('./shapes');
+const { printable } = require('./files');
+
+const TASK_STEP = `${STEPS.TASK.station}.${STEPS.TASK.step}`; // 'build.task'
+const ROUTE = 'medium';
+const MATERIAL_ORDER = Object.freeze(['failing-output', 'note', 'limit-note', 'earlier-try', 'finding', 'convention']);
+const NOT_THERE = '(not in the working copy)';
+
+function taskStep(proc) {
+  const step = workerSteps(proc).get(TASK_STEP);
+  if (!step) throw new Error(`the process data has no ${TASK_STEP} worker step`);
+  return step;
+}
+
+// -> the shared part, ending in the plan's text and exactly one blank line.
+function sharedPart({ proc, brief, projectCard, needs, conventions, issue, planText }) {
+  const head = briefHead({ proc, step: taskStep(proc), brief, projectCard, needs });
+  const docs = Array.isArray(conventions) ? conventions : [];
+  const parts = [head];
+  if (docs.length > 0) parts.push(`## Conventions\n${docs.map((d) => `#### ${printable(d.read)}\n${d.text}`).join('\n\n')}`);
+  parts.push(`## The item\n${issue}`, `## The plan\n${planText}`);
+  return `${parts.join('\n\n')}\n\n`;
+}
+
+// -> { text, sizes: { shared, task, card, material: { kind: size }, total }, parts: [{ kind, chars }] } for sizeVisit, the
+// chars of the parts adding up to the text's length. The brief is in `shared`. Throws when a kind that is not cut is over build.task's limit.
+function taskInput({ proc, shared, task, material = {} }) {
+  const step = taskStep(proc);
+  const { card, 'key-file': keyFiles, ...rest } = material;
+  const entry = JSON.stringify(task);
+  const verdict = checkLimits({ ...rest, task: entry }, step.material);
+  if (!verdict.ok) {
+    const o = verdict.over[0];
+    throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
+  }
+  const slot = String(card === undefined || card === null ? '' : card);
+  const pieces = [{ kind: 'task', text: `## Your task\n${entry}` }, { kind: 'card', text: `## Task so far\n${slot}` }];
+  const sizes = { shared: shared.length, task: entry.length, card: slot.length, material: {} };
+  for (const kind of MATERIAL_ORDER) {
+    if (isEmpty(rest[kind])) continue;
+    const { sections, sizes: got } = materialSections({ limits: { [kind]: step.material[kind] }, material: { [kind]: rest[kind] } });
+    pieces.push({ kind, text: sections[0] });
+    sizes.material[kind] = got[kind];
+  }
+  const held = new Map((Array.isArray(keyFiles) ? keyFiles : []).map((f) => [f.path, f.text]));
+  for (const file of Array.isArray(task.files) ? task.files : []) {
+    const text = held.get(file);
+    const body = typeof text === 'string' ? text : NOT_THERE;
+    pieces.push({ kind: 'key-file', text: `### key-file ${printable(file)}\n${body}` });
+    sizes.material['key-file'] = (sizes.material['key-file'] || 0) + body.length;
+  }
+  sizes.total = sizes.shared + sizes.task + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
+  const own = pieces.map((p, i) => ({ kind: p.kind, text: `${p.text}${i === pieces.length - 1 ? '\n' : '\n\n'}` }));
+  const parts = [{ kind: 'shared', chars: shared.length }, ...own.map((p) => ({ kind: p.kind, chars: p.text.length }))];
+  return { text: shared + own.map((p) => p.text).join(''), sizes, parts };
+}
+
+const sizeTaskVisit = ({ proc, input }) => sizeVisit({ proc, route: ROUTE, step: TASK_STEP, parts: input.parts });
+
+// One task visit's launch: build.runBuild's launch (the card file, the start counted, the launcher, the card kept) with
+// build.task's step, the input taskInput made, and the worker named task-{item}-{task}-{starts} from the start it counts,
+// so the name never disagrees with the counter. ctx is runBuild's (ctx.number the item); `task` the task's number.
+// -> runBuild's result.
+async function runTask({ ctx, input, task, signal }) {
+  if (signal && signal.aborted) return interruptedResult(signal, undefined);
+  return launchVisit({ ctx, step: taskStep(ctx.proc), tryNo: undefined, signal, inputOf: () => input.text, nameOf: (starts) => `task-${ctx.number}-${task}-${starts}` });
+}
+
+module.exports = { taskStep, sharedPart, taskInput, sizeTaskVisit, runTask };

@@ -293,6 +293,8 @@ A `change` answer to a hold at `plan.write` starts the plan visit again, never B
 
 The checkpoint carries three additive keys for the plan station: `planState` (`written`, `ceiling` or `too-large`), `planInput` (the sha256 of the planner visit's input text, so a resume can tell the visit is the same) and `planSize` (the visit's size part by part: `{ tokens, may, parts: [{ kind, name?, tokens }] }`, so a hold or a give-back can name the large part).
 
+The medium route's build adds a fourth, `tasks` (#7023): `{ current, built, trips, itemTrips, from, split? }` — the task a visit is on, the tasks built, the trips back per task and for the item, the commit the visit started from, and a split in progress as `{ n, of }`. A checkpoint with no `tasks` reads as nothing built and nothing spent (`tasksOf`); a split renumbers `built` and `trips` (`renumberAfterSplit`).
+
 The plan brief, `plugin/engine/briefs/plan.md`, has five tokens, filled by `plan.js`: `{turns}` (the step's), `{tasks}` and `{planChars}` (the medium route's `limits.tasks` and `limits.plan`), `{titleMax}` (120) and `{wordsMax}` (300).
 
 Whether a later `task.of` equals the latest `tasks` is the engine's to keep, not the validator's. Both fields only gain meaning and never change shape. The example lines are item 7010's in `plugin/engine/examples/events.jsonl`.

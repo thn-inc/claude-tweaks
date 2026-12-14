@@ -37,11 +37,13 @@ function closeBuildPackages(s) {
   if (note) s.say(s.sayScrub(note));
 }
 
-// A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another.
+// A new visit of Build: no trip counted, both tries, the recorded start kept unless `extra` names another. On the medium route
+// it is a new visit of the task being built (#7023).
 function buildAgain(s, extra = {}) {
   closeBuildPackages(s);
   const cp = checkpoint.readCheckpoint(s.itemDir);
-  put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...STEPS.IMPLEMENT, try: 0 }, committing: null, worker: null, engine: null, ...extra });
+  const step = cp.route === 'medium' ? STEPS.TASK : STEPS.IMPLEMENT;
+  put(s, { visit: (cp.visit || 1) + 1, ends: [], restarts: {}, last: { ...step, try: 0 }, committing: null, worker: null, engine: null, ...extra });
 }
 
 // Build begins again at the checkpoint's commit: the edits since are gone, and the card that told of them with them.
@@ -49,14 +51,15 @@ function newStart(s) {
   buildAgain(s, { startTree: workspace.headTree(at(s)), startCard: null });
 }
 
-function noCardFile(s) {
+// `where`: the Build step the fault is at (the medium route's build · task, #7023).
+function noCardFile(s, where = STEPS.IMPLEMENT) {
   const stuck = removeCardFile(s.workDir);
-  if (stuck) throw new SetupFault(stuck, STEPS.IMPLEMENT);
+  if (stuck) throw new SetupFault(stuck, where);
 }
 
 // The edits and the card an ended worker left, as the start of the next try. The card's file is never part of a tree.
-function takeStart(s) {
-  noCardFile(s);
+function takeStart(s, where = STEPS.IMPLEMENT) {
+  noCardFile(s, where);
   return { startTree: workspace.stageTree(at(s)), startCard: checkpoint.readCard(s.itemDir) };
 }
 
@@ -77,9 +80,9 @@ function ensureCopy(s, cp, { routine = false } = {}) {
 }
 
 // -> true when the item stands at its start; false when the start was gone and Build begins again (read the checkpoint).
-function establish(s, cp) {
+function establish(s, cp, where = STEPS.IMPLEMENT) {
   ensureCopy(s, cp);
-  noCardFile(s);
+  noCardFile(s, where);
   if (!workspace.hasTree({ ...at(s), tree: cp.startTree })) {
     newStart(s);
     s.say('the edits since the last commit are gone with the working copy: build starts again, no trip and no try counted');
@@ -127,6 +130,19 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
   if (r.state === 'conflict') return { state: 'conflict', files: r.files };
   if (r.pushed !== true) return { state: 'push-refused', detail: r.detail || null };
   return { ...merged(r.commit), fetched: true };
+}
+
+// A merge from main into a medium item's branch while a task is current (#7023): the task's change is read from `tasks.from`,
+// so `from` moves to the merge `commit` (main's files are never the task's), and what the task had changed before it, from
+// its old `from` to the checkpoint's commit, is kept in `tasks.kept`: a task's change is `kept` and `from` to its tree. Every
+// update of the branch (a visit's, a red base's, a run-again's) writes this patch in the move that records the merge. -> a
+// checkpoint patch, {} when no task is current (the small route, the whole change's Test, Merge).
+function reanchorPatch(s, cp, commit) {
+  if (!cp || cp.route !== 'medium') return {};
+  const t = checkpoint.tasksOf(cp);
+  if (t.current === null) return {};
+  const own = workspace.changedFiles({ ...at(s), base: t.from || cp.base, tree: cp.commit });
+  return { tasks: { ...t, from: commit, kept: [...new Set([...(t.kept || []), ...own])].sort() } };
 }
 
 // Whether the item's branch holds main before a worker's visit (#6957), and, with the setting on (`on`), the update that brings it
@@ -189,7 +205,7 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   if (r.state === 'merged') {
     // Outside the act's try, after the push: a failed checkpoint write is a fault that throws, not a failure of the act (the merge
     // went out). `cp.updating`, recorded before the push, lets the next pass settle it above.
-    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit } });
+    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit }, ...reanchorPatch(s, cp, r.commit) });
     s.say(`${column}${cp.branch} brought up to date with main at ${r.commit.slice(0, 7)}; no visit added`);
     return { branchState: 'brought-up-to-date' };
   }
@@ -201,4 +217,4 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   return failed('error');
 }
 
-module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages };
+module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages, reanchorPatch };
