@@ -448,6 +448,12 @@ test('a medium plan over limits.medium.plan is refused; a small read refuses any
   assert.ok(w.launches[0].input.includes('### plan\nP'));
 });
 
+test('a medium read of a process with no limits.medium.plan throws a named error; a small read does not need it', () => {
+  const noMedium = { ...RV_PROC, limits: {} };
+  assert.throws(() => review.reviewInput({ proc: noMedium, brief: 'B', card: 'c', material: {}, route: 'medium' }), /no limits\.medium\.plan/);
+  assert.doesNotThrow(() => review.reviewInput({ proc: noMedium, brief: 'B', card: 'c', material: {} }));
+});
+
 test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit and Write denied; no Bash rule; no test command', async () => {
   const w = rvWorld();
   await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { diff: 'D' } });

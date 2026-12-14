@@ -26,8 +26,11 @@ function readStep(proc) {
 // `plan` kind is checked against limits.medium.plan; its sections go diff, plan, finding, earlier-try.
 function limitsFor(proc, step, route) {
   if (route !== 'medium') return step.material;
-  const { diff, ...rest } = step.material;
-  return { diff: Infinity, plan: proc.limits.medium.plan, ...rest };
+  const plan = proc.limits && proc.limits.medium && proc.limits.medium.plan;
+  if (!Number.isInteger(plan)) throw new Error('the process data has no limits.medium.plan; a medium read cannot check its plan');
+  // The key order here is the section order (diff, plan, then the step's own); plan and diff never come from the step.
+  const { diff, plan: stepPlan, ...rest } = step.material;
+  return { diff: Infinity, plan, ...rest };
 }
 
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
