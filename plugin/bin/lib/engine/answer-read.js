@@ -25,7 +25,7 @@ const MAX_SKIP = 8;
 // The station named in the line printed when the read stops a turn: the step that needs a worker or a test command. A phase
 // this table does not know, `unknown` and any phase added later included, names Review, the station whose turn reads the
 // checkpoint again (#6806's spec, The turn).
-const STATION = { workspace: 'Build', implement: 'Build', checks: 'Build', test: 'Test', review: 'Review', unknown: 'Review' };
+const STATION = { workspace: 'Build', plan: 'Plan', 'plan-check': 'Plan', implement: 'Build', checks: 'Build', test: 'Test', review: 'Review', unknown: 'Review' };
 const stationOf = (phase) => STATION[phase] || 'Review';
 const known = (err) => Boolean(err) && (err.name === 'GithubError' || err.name === 'NoCredentialError');
 const limited = (err) => err.status === 403 || err.status === 429;

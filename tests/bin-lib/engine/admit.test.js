@@ -813,3 +813,13 @@ test('AC5: with the setting line on, a part\'s plan carries its order; a single 
   assert.deepStrictEqual([parent.ok, parent.refused, parent.plan], [false, 'part-of-an-order', undefined], 'a parent that has sub-issues of its own is no part: refused, so no plan carries an order');
   assert.strictEqual(run(withIssue(world(), { parent: 3 }), { policy: WIDER_POLICY }).plan.order, null, 'the read gave no order');
 });
+
+test('#7021 AC13: modelsFor names the medium route\'s worker steps, and the planned event validates', () => {
+  const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {}, 'medium')).sort(), ['read', 'split', 'task', 'write']);
+  assert.deepStrictEqual(Object.keys(modelsFor(proc, {})).sort(), ['implement', 'read']);
+  const { plan } = run(world());
+  const medium = { ...plan, route: 'medium', stations: [...proc.routes.medium], models: modelsFor(proc, {}, 'medium') };
+  const ev = events.completeEvent({ event: plannedEvent({ plan: medium, slug: SLUG, number: 7 }), now: NOW, account: 'primary' });
+  assert.deepStrictEqual(shapes.validateEvent(ev), { ok: true, errors: [] });
+});
