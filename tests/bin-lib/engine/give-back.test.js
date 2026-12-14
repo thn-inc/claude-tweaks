@@ -64,9 +64,12 @@ test('the Plan large form names its cause, keeps the Build large form, and reads
   assert.strictEqual(lines[2], '  Spent 0.50 points. The engine has released its claim.');
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-given-back r#9 large -->');
   assert.ok(c.includes('Otherwise the planner gives\n  it back again, for the price of another plan.'));
-  assert.strictEqual(mk.readGivenBack(c).need, 'large');
+  assert.deepStrictEqual(mk.readGivenBack(c), { station: 'Plan', need: 'large', words: null, points: '0.50' }, 'a plan given back as large reads back at Plan');
   const build = gb.givenBackComment({ where: 'build', need: 'large', words: 'ignored', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });
   assert.strictEqual(build.split('\n')[0], 'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.');
+  assert.deepStrictEqual(mk.readGivenBack(build), { station: 'Build', need: 'large', words: null, points: '1.00' });
+  const nothingBuilt = gb.givenBackComment({ where: 'build', need: 'large', built: null, points: 1, repoName: 'r', number: 9, release: '1.0.0' });
+  assert.strictEqual(mk.readGivenBack(nothingBuilt).station, 'Build', 'nothing built at Build is still the Build form');
 });
 
 test('a large give-back at Plan ends the run with given back at Plan: large; at Build it stays given back at Build: proved large', (t) => {

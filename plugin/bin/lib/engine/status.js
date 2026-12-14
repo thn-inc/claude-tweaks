@@ -322,7 +322,7 @@ function givenBackLines(items) {
     const read = readGivenBack(it.givenBack);
     let detail = 'given back (its comment no longer reads as written)';
     if (read) {
-      let needs = 'proved large';
+      let needs = read.station === 'Plan' ? 'large' : 'proved large'; // a plan given back as large proved nothing at Build
       if (read.need !== 'large') {
         let words = '';
         if (read.words !== null) words = read.words === `(${NO_READING})` ? ` ${read.words}` : ` (${read.words})`;

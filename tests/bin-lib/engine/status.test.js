@@ -1677,6 +1677,11 @@ test('AC8.1: an item proved large reads at Build, proved large; the newest of tw
   assert.ok(lines[1].includes('given back 2'));
 });
 
+test('a plan given back as large reads at Plan · large, never proved large', (t) => {
+  const w = givenWorld(t, [[5302, [gbBody(5302, { need: 'large', where: 'plan', words: 'the plan needs more than 8 tasks', points: 0.5 })]]]);
+  assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  at Plan · large · 0.50 points`]);
+});
+
 test('AC8.1: a comment that no longer reads as written prints the fallback', (t) => {
   const w = givenWorld(t, [[5302, [`The engine gives this item back.\n\n<!-- engine-given-back widgets#5302 network -->`]]]);
   assert.deepStrictEqual(blockOf(ask(w).lines, SLUG).slice(2, -1), [`${GIVEN_LEAD}#5302  given back (its comment no longer reads as written)`]);
