@@ -301,7 +301,8 @@ Moves: a task visit starts at `last: build.task try 0` with `ends: []`; a per-ta
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/status.js`
-- Test: `tests/bin-lib/engine/status.test.js`
+- Modify: `plugin/bin/lib/engine/answer-read.js` (its `STATION` table: `task`, `task-checks` → Build; `task-test`, `whole-test` → Test, so a medium item's wait line names the right station; found at Task 3's review)
+- Test: `tests/bin-lib/engine/status.test.js`, and `answer-read`'s test file for the four phases
 
 **Interfaces:**
 - Produces: a medium item at phase `task`, `task-checks` or `task-test` shows `build · task {n} of {of}` (`n` = `tasks.current`, else the next unbuilt task; `of` from `plan.json`; an unreadable plan shows `build · task`); `whole-test` shows `test · affected`. `NEXT_STEP` gains the four phases.
