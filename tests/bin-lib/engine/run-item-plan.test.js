@@ -224,14 +224,16 @@ test('AC11: planState written with a valid plan.json reaches the unknown-step fa
 test('AC12: the plan is written scrubbed: a home path reads ~, a withheld title reads as a text that cannot be shown', async (t) => {
   const w = await mediumAt(t);
   const plan = aPlan(2);
-  plan.tasks[0].title = `edit ${path.join(os.homedir(), 'notes', 'x.md')}`;
+  // The home path rides in a need's words (300 characters), not a title (120): the engine's Test step runs this suite with
+  // HOME under its temporary folder, long enough to push a title past validatePlan's limit and refuse the reply.
+  plan.tasks[0].needs = [{ word: 'other', words: `edit ${path.join(os.homedir(), 'notes', 'x.md')}`, doneWhen: [1] }];
   plan.tasks[1].title = 'password="two words';
   w.queue.push(reply(plan));
   await go(w);
   assert.strictEqual(w.launches.length, 1);
   assert.strictEqual(w.cp().planState, 'written');
   const written = JSON.parse(fs.readFileSync(planFile(w), 'utf8'));
-  assert.strictEqual(written.tasks[0].title, `edit ${path.join('~', 'notes', 'x.md')}`);
+  assert.strictEqual(written.tasks[0].needs[0].words, `edit ${path.join('~', 'notes', 'x.md')}`);
   assert.strictEqual(written.tasks[1].title, 'a text that cannot be shown');
 });
 
