@@ -209,13 +209,15 @@ function world(t, opts = {}) {
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');
       }
-      // a file of the default branch or of a branch (realReads), and its write on a branch (a PUT with the file's blob sha)
-      // a file at a commit sha (pulls.fileAtCommit): w.filesAt maps `${sha}\0${path}` to the text; no entry is a 404
+      // a file at a commit sha (pulls.fileAtCommit): w.filesAt maps `${sha}\0${path}` to the text. A sha with no entry is a 404, except
+      // under realReads, where it falls through to the route below and is read from the bare repository (git show)
       m = /^repos\/[^/]+\/[^/]+\/contents\/([^?]+)\?ref=([0-9a-f]{40})$/.exec(p);
-      if (m && method === 'GET' && (w.filesAt.has(`${m[2]}\0${m[1].split('/').map(decodeURIComponent).join('/')}`) || !w.realReads)) {
-        const text = w.filesAt.get(`${m[2]}\0${m[1].split('/').map(decodeURIComponent).join('/')}`);
+      const atKey = m && `${m[2]}\0${m[1].split('/').map(decodeURIComponent).join('/')}`;
+      if (m && method === 'GET' && (w.filesAt.has(atKey) || !w.realReads)) {
+        const text = w.filesAt.get(atKey);
         return text === undefined ? bad('gh: Not Found (HTTP 404)') : ok(JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64'), sha: blobSha(text) }));
       }
+      // a file of the default branch or of a branch (realReads), and its write on a branch (a PUT with the file's blob sha)
       m = /^repos\/[^/]+\/[^/]+\/contents\/([^?]+)(?:\?ref=(.*))?$/.exec(p);
       if (m && w.realReads) {
         const file = m[1].split('/').map(decodeURIComponent).join('/');
