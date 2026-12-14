@@ -109,13 +109,12 @@ function waitOf(events, i, nowMs) {
 
 // One route's column: `items` are the facts taken on the route inside the window; `laneIn` the session lane's entries of the
 // route inside it (null when the lane was not read); `base` the route's baseline median or null.
-function columnOf({ route, items, laneIn, base, valueOf, totalOf, workerEvents, nowMs }) {
+function columnOf({ route, items, laneIn, laneGiven, base, valueOf, totalOf, workerEvents, nowMs }) {
   const merged = items.filter((f) => f.merged);
   const spend = sum(items.map(totalOf));
   const spendPerMerged = ratio(spend, merged.length);
   const bar = base === null ? null : base / 5;
-  const laneOwn = laneIn === null ? null : laneIn.filter((x) => !x.givenBack);
-  const laneMerged = laneOwn === null ? null : laneOwn.filter((x) => !x.olderRelease).length;
+  const laneMerged = laneIn === null ? null : laneIn.length;
   const both = laneMerged === null || base === null ? null : ratio(spend + base * laneMerged, merged.length + laneMerged);
   const givenBack = items.filter((f) => f.events.some((e) => e.kind === 'given-back'));
   const stopped = items.filter((f) => f.stopped);
@@ -154,8 +153,8 @@ function columnOf({ route, items, laneIn, base, valueOf, totalOf, workerEvents, 
   return {
     engineMerged: merged.length,
     laneMerged,
-    laneOlder: laneOwn === null ? null : laneOwn.filter((x) => x.olderRelease).length,
-    laneGivenBack: laneIn === null ? null : laneIn.filter((x) => x.givenBack).length,
+    laneOlder: laneIn === null ? null : laneIn.filter((x) => x.olderRelease === true).length,
+    laneGivenBack: laneGiven,
     medianPoints: baseline.median(merged.map(totalOf)),
     spendPerMerged, baseline: base, bar,
     barVerdict: bar === null || spendPerMerged === null ? null : (spendPerMerged <= bar ? 'met' : 'missed'),
@@ -200,7 +199,13 @@ function routeFigures({ facts, window, valueOf, totalOf, workerEvents, small, me
     });
   };
   const baseOf = (b) => (b && typeof b.median === 'number' ? b.median : null);
-  const column = (route, base) => columnOf({ route, items: inRoute(route), laneIn: laneIn(route), base: baseOf(base), valueOf, totalOf, workerEvents, nowMs });
+  // lane.givenBack: the items the engine gave back, merged by the session lane or still open; they belong to the route the engine took them on
+  const givenIn = (route) => {
+    if (!lane || lane.notRead !== undefined) return null;
+    const keys = new Set(inRoute(route).map((f) => f.key));
+    return (lane.givenBack || []).filter((x) => keys.has(x.key)).length;
+  };
+  const column = (route, base) => columnOf({ route, items: inRoute(route), laneIn: laneIn(route), laneGiven: givenIn(route), base: baseOf(base), valueOf, totalOf, workerEvents, nowMs });
   const parts = new Set([...inRoute('small'), ...inRoute('medium')].filter(isPart).map((f) => f.key)).size;
   return { small: column('small', small), medium: column('medium', medium), parts };
 }

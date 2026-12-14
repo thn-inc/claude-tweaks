@@ -210,12 +210,14 @@ test('a repository without the line adds nothing to medium', () => {
 
 test('a session-lane small merge between earliest and start is not counted, a medium one is', () => {
   const e = (key, closedAt, x = {}) => ({ key, number: 1, closedAt, olderRelease: false, givenBack: false, ...x });
-  const lane = { bySize: { small: [e('A#1', '2027-01-10T00:00:00Z'), e('A#2', '2027-01-13T00:00:00Z'), e('A#3', '2027-01-14T00:00:00Z', { olderRelease: true })], medium: [e('A#4', '2027-01-10T00:00:00Z'), e('C#5', '2027-01-13T00:00:00Z'), e('B#6', '2027-01-13T00:00:00Z', { givenBack: true })] }, givenBack: [] };
-  const f = figs([item({}), item({ route: 'medium' })], { lane });
-  assert.deepStrictEqual([f.small.laneMerged, f.small.laneOlder, f.small.laneGivenBack], [1, 1, 0]);
-  assert.deepStrictEqual([f.medium.laneMerged, f.medium.laneGivenBack], [1, 1]);
+  const lane = { bySize: { small: [e('A#1', '2027-01-10T00:00:00Z'), e('A#2', '2027-01-13T00:00:00Z'), e('A#3', '2027-01-14T00:00:00Z', { olderRelease: true })], medium: [e('A#4', '2027-01-10T00:00:00Z'), e('C#5', '2027-01-13T00:00:00Z'), e('B#6', '2027-01-13T00:00:00Z', { givenBack: true })] }, givenBack: [e('A#9', null, { givenBack: true })] };
+  const mid = item({ route: 'medium', n: 9 });
+  const f = figs([item({}), mid], { lane });
+  assert.deepStrictEqual([f.small.laneMerged, f.small.laneOlder, f.small.laneGivenBack], [2, 1, 0]);
+  assert.deepStrictEqual([f.medium.laneMerged, f.medium.laneGivenBack], [2, 1]); // the given-back one merged by the lane is in both
+  assert.strictEqual(f.medium.laneOlder, 0);
   // both lanes = (spend + baseline x lane merged) / (engine merged + lane merged)
-  assert.strictEqual(f.small.bothLanes, (10 + 100 * 1) / 2);
+  assert.strictEqual(f.small.bothLanes, (10 + 100 * 2) / 3);
   assert.strictEqual(figs([item({})], { lane: { notRead: 'x' } }).small.laneMerged, null);
 });
 
