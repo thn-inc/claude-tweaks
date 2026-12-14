@@ -358,6 +358,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   let current = null;
   let from = base; // the commit the current task began at
   let kept = []; // the current task's files from before `from` moved (run-item's tasks.kept)
+  const withKept = (files) => [...new Set([...kept, ...files])].sort();
   let last = base; // the last local commit
   let startTree = null; // the checkpoint's startTree: where a task that becomes current starts (null: the base's tree)
   let handed = first;
@@ -392,7 +393,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     const owner = current !== null ? current : tasks.built[tasks.built.length - 1];
     const elsewhere = owner !== undefined && n !== owner;
     if (elsewhere) {
-      kept = [...new Set([...kept, ...workspace.changedFiles({ github, workDir, base: from, tree: last })])].sort();
+      kept = withKept(workspace.changedFiles({ github, workDir, base: from, tree: last }));
       from = last;
     }
     tasks = { built: tasks.built.filter((m) => m !== n), trips: { ...tasks.trips, [n]: used + 1 }, itemTrips: tasks.itemTrips + 1 };
@@ -531,7 +532,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       }
       const final = { commit, tree: chk.tree };
       // a task's Test reads every file the task changed since it began (run-item's taskChanged: `kept` and those from `from`)
-      const changed = [...new Set([...kept, ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
+      const changed = withKept(workspace.changedFiles({ github, workDir, base: from, tree: chk.tree }));
       const f = await failedTest({ name, tested, tree: chk.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps });
       const heldAt = f.held || taskTrip(n, 'tests-failed', chk.tree, f.more);
       if (heldAt) return out({ built, tree: whole, final, held: heldAt });
