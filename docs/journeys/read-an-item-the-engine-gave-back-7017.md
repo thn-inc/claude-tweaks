@@ -8,6 +8,7 @@ files:
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/status.js
+  - plugin/bin/lib/engine/pull-wait.js
   - plugin/bin/lib/engine/shapes.js
   - tests/bin-lib/engine/give-back.test.js
 ---
@@ -45,6 +46,7 @@ files:
   - The line reads `  given back                                 #5302  at Plan · needs the network (to add the package 'yaml') · 0.08 points`. A proved-large item reads `#N  at Build · proved large · {points} points`.
   - Each line comes from the comment itself, since the item's folder on the engine's machine is gone. A comment edited out of shape still shows, with `given back (its comment no longer reads as written)`.
   - The engine reads nothing more of this item after the give-back's last step. It does not watch the issue.
+  - The item also counts in the `waits for the session lane's next pull` block below, dated from the given-back comment; as the oldest it reads `the oldest: #5302, given back at Plan, {age} ago`, and the block names the last session claim's release against the engine's.
 - **Red flags:**
   - The item listed as the engine's, or missing from the block.
   - A line naming a person's quoted marker (a comment with the marker by another login counts for nothing).
@@ -63,6 +65,7 @@ files:
   - A session lane on an older release leaving a given-back item to the engine with no lane taking it (the mixed-release case the comment's release line warns about).
 
 ## Origin
+- Updated during the build of #7028 (run `2026-12-13T183439-spec-7028`): step 2 says the item counts in the `waits for the session lane's next pull` block. `files:` adds `plugin/bin/lib/engine/pull-wait.js`.
 - Created during build of #7017 (factory v7 slice 4, the give-back act)
 - Steps 1-3 built in this session
 - Related specs: #6997 (the order), #7012 (Door as one function), #7020 (Event examples for the medium route), #7018 (giving back at Build on a builder's `Needs:` line, and the report's count of given-back items by need and by where)
