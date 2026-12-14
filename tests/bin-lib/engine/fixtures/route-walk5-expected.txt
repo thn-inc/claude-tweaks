@@ -23,18 +23,18 @@ by route · since the setting was merged in both repositories, 2027-01-12 (mediu
   read from another visit's cache       -           9% of what visits were sent
 
 scoring, all of it, before the switch-on and since
-  the small route on the medium items 3.7 · the small route 1.8 · the medium route, two runs 12.4 · the medium
-  route, attempt 2 6.2                                                                              24.1 points
+  the small route on the medium items 3.7 · the small route 1.8 · the medium route, two runs 12.4
+  · the medium route, attempt 2 6.2                                                                 24.1 points
 all in, for the medium items the engine took
   building 14.2 · scoring 24.1 · the 3 given back, on the session lane, 15.6                        53.9 points
-  ÷ the 23 of them merged by either lane 2.343       guard: at most half of 5.200, 2.600  met
+  ÷ the 23 of them merged by either lane             2.343       guard: at most half of 5.200, 2.600  met
 
 the door · same period
   the session lane's, by reason         a screen path 14 · a path no worker may write 5 · large 3 · too long 1
                                         · set aside 1
   given back, by need                   network 2 · tool 1 · sandbox 1 · large 1 · remove or rename 0 · protected 0 · github 0
-    at Plan 2 · at Build 3              spent 0.44 on them · on the session lane the 3 medium ones cost about 15.6
-                                        and the 2 small ones about 3.8
+    at Plan 2 · at Build 3              spent 0.44 on them
+                                        · on the session lane the 3 medium ones cost about 15.6 and the 2 small ones about 3.8
   set aside by you on a hold            0 · counted with the stopped items
   held with a need the table does not name 2 · "jq is not on this machine" 2
   left for you at Accept                an edit on GitHub 4 · 1 issue still open
@@ -42,9 +42,11 @@ the door · same period
   waited for a session pull over a day  2 items · the longest 31 h · the last session claim then: an older release
 
 yours to do, open now                   an edit left at Accept 1 (#5120, 2 days) · an issue for a failing base 0
-main failed in the engine               main changed 1 time · issue #6990 · ready after 40 min · fixed by the
-                                        session lane in 1 round, points not recorded · 7 items kept their place 3
-                                        h 10 min · 0 questions · the machine changed 0 times
-the "engine sandbox" check              required since it landed, 2026-12-16 · red before a merge on 3 pull
-                                        requests · red while the base passed on the engine's machine 0 · red on
-                                        main after a release 0
+main failed in the engine               main changed 1 time · issue #6990 · ready after 40 min
+                                        · fixed by the session lane in 1 round, points not recorded
+                                        · 7 items kept their place 3 h 10 min · 0 questions
+                                        · the machine changed 0 times
+the "engine sandbox" check              required since it landed, 2026-12-16
+                                        · red before a merge on 3 pull requests
+                                        · red while the base passed on the engine's machine 0
+                                        · red on main after a release 0

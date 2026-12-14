@@ -1184,3 +1184,14 @@ test('readLane: claim rows handed in are read instead of the claims branch, and 
   assert.strictEqual(g.calls.filter((c) => c.call === 'read the claims branch').length, 0);
   assert.deepStrictEqual(readIt(lane({ nodes: [lnode(5)] }), { claimRows: { notRead: 'HTTP 502' } }).bySize.medium.map((x) => x.olderRelease), [null]);
 });
+
+test('wrapText: breaks only at a middle dot between segments, never inside one, and a continuation starts with one', () => {
+  const text = 'main changed 1 time · fixed in 1 round · 7 items kept their place 3 h 10 min · 0 questions · the machine changed 0 times';
+  const lines = rr.wrapText(text, 'label'.padEnd(10), ' '.repeat(10), 60);
+  assert.ok(lines.length > 1);
+  for (const l of lines.slice(1)) assert.ok(l.startsWith(' '.repeat(10) + '· '), l);
+  assert.ok(lines.some((l) => l.includes('3 h 10 min')));
+  assert.strictEqual(lines.map((l, i) => (i === 0 ? l.slice(10) : l.slice(12))).join(' · '), text);
+  const long = rr.wrapText('a · ' + 'x'.repeat(80), '', '', 40);
+  assert.deepStrictEqual(long, ['a', '· ' + 'x'.repeat(80)]);
+});

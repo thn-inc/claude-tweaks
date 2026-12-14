@@ -775,17 +775,17 @@ function spanText(ms) {
   return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
 }
 
-// text -> lines of at most 'width' characters, broken only at spaces and never between a middle dot and the word after it
+// text -> lines of at most 'width' characters, broken only at a " · " between two segments (never inside one); a continuation line is
+// 'rest' followed by "· " and the segment after the break. A segment longer than the width stays whole on its line.
 function wrapText(text, indent, rest, width = 114) {
   const lines = [];
   let line = indent;
   let empty = true;
-  for (const token of text.replace(/ · /g, ' · ').split(' ')) {
-    if (empty) { line += token; empty = false; }
-    else if (`${line} ${token}`.length > width) { lines.push(line); line = rest + token; } else line += ` ${token}`;
+  for (const seg of text.split(' · ')) {
+    if (empty) { line += seg; empty = false; } else if (`${line} · ${seg}`.length > width) { lines.push(line); line = `${rest}· ${seg}`; } else line += ` · ${seg}`;
   }
   lines.push(line);
-  return lines.map((l) => l.replace(/ /g, ' '));
+  return lines;
 }
 
 const LABEL_COL = 40;
@@ -870,7 +870,11 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
   const buildLine = `  building ${round1(a.building)} · ${isNr(fig.scoring) ? 'scoring not read' : `scoring ${a.scoring}`} · ${given}`;
   out.push(a.total === null ? buildLine : `${buildLine.padEnd(Math.max(100, buildLine.length + 2))}${a.total} points`);
   const half = mb && typeof mb.median === 'number' ? points(mb.median) : DASH;
-  row(`  ÷ the ${a.mergedByEither === null ? DASH : a.mergedByEither} of them merged by either lane`, [pt(a.perItem), a.guard === null ? '' : verdictOf(`guard: at most half of ${half}, ${points(a.guard)}`, a.verdict, 37)]);
+  const allInLabel = `  ÷ the ${a.mergedByEither === null ? DASH : a.mergedByEither} of them merged by either lane`;
+  const allInCells = [pt(a.perItem), a.guard === null ? '' : verdictOf(`guard: at most half of ${half}, ${points(a.guard)}`, a.verdict, 37)];
+  // a label past the label column puts the figure at the next column boundary, under the medium column
+  if (allInLabel.length < LABEL_COL) row(allInLabel, allInCells);
+  else out.push(allInLabel.padEnd(LABEL_COL + CELL_COL * Math.ceil((allInLabel.length + 1 - LABEL_COL) / CELL_COL)) + tableLine(' '.repeat(LABEL_COL), allInCells).slice(LABEL_COL));
   out.push('');
 
   const d = fig.door;
@@ -920,4 +924,4 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
   return out;
 }
 
-module.exports = { failingBaseIssues, closedIssues, workflowRuns, routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { wrapText, failingBaseIssues, closedIssues, workflowRuns, routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
