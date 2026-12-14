@@ -64,6 +64,18 @@ test('the Build form with a need', () => {
   assert.ok(gb.givenBackComment({ ...planArgs, where: 'build' }).split('\n')[2].includes('Nothing was built.'));
 });
 
+test('the Build form closes on the price of another build for a small item, of another plan and build for a planned one', () => {
+  const small = gb.givenBackComment({ ...planArgs, where: 'build', built: 'the helper', route: 'small' });
+  assert.ok(small.includes('claims the item, and only if you have edited the issue so that the need is gone. Otherwise a builder gives\n  it back again, for the price of another build.\n'), small);
+  const medium = gb.givenBackComment({ ...planArgs, where: 'build', built: 'the helper', route: 'medium' });
+  assert.ok(medium.includes('Otherwise a builder gives\n  it back again, for the price of another plan and build.\n'), medium);
+  // the lines between the first three and the closing sentence are the Plan form's
+  const plan = PLAN.split('\n');
+  assert.deepStrictEqual(small.split('\n').slice(3, -3), plan.slice(3, -3));
+  assert.ok(gb.givenBackComment({ ...planArgs, where: 'build', route: 'medium' }).includes('for the price of another plan and build.'));
+  assert.ok(gb.givenBackComment({ ...planArgs, where: 'build' }).includes('for the price of another plan and build.'), 'an ending written before the route was kept');
+});
+
 test('an unknown need or station throws', () => {
   assert.throws(() => gb.givenBackComment({ ...planArgs, need: 'other' }));
   assert.throws(() => gb.givenBackComment({ ...planArgs, where: 'merge' }));
@@ -401,6 +413,19 @@ test('a comment that cannot be posted prints why, returns done false and keeps t
   assertEnded(w);
 });
 
+test('the route is kept on the ending, so a resumed give-back of a small item posts the same closing sentence', (t) => {
+  const w = world(t);
+  seed(w);
+  w.commentsDown = true;
+  gb.giveBack(stateOf(w), checkpoint.readCheckpoint(w.itemDir), { ...ACT, route: 'small' });
+  const left = checkpoint.readCheckpoint(w.itemDir);
+  assert.strictEqual(left.ending.route, 'small');
+  w.commentsDown = false;
+  gb.resumeGiveBack(stateOf(w));
+  assert.strictEqual(given(w).length, 1);
+  assert.ok(given(w)[0].body.includes('it back again, for the price of another build.\n'), given(w)[0].body);
+});
+
 test('a comments read that throws is a stay: the ending is kept, and a later run finishes the give-back', (t) => {
   const w = world(t);
   seed(w);
@@ -436,4 +461,24 @@ test('the raw worker words are scrubbed and redacted once, at the comment', (t) 
   const c = given(w)[0].body;
   assert.ok(!c.includes(w.dir));
   assert.ok(!c.includes('ghp_'));
+});
+
+test('spentOf counts only the item\'s worker blocks since its newest planned event, and 0 when it has none', (t) => {
+  const os = require('node:os');
+  const deputyDay = require(path.join(LIB, 'engine', 'deputy-day'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-spent-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const weights = JSON.parse(readText(path.join(__dirname, '..', '..', '..', 'plugin', 'engine', 'examples', 'weights.json')));
+  fs.writeFileSync(path.join(dir, 'weights.json'), JSON.stringify(weights));
+  const block = (cacheRead) => ({ model: 'sonnet', effort: 'medium', turns: 1, firstTurn: 1, rewritten: 0, tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead } });
+  const finished = (item, cacheRead) => ({ kind: 'finished', repo: SLUG, item, station: 'build', step: 'implement', worker: block(cacheRead) });
+  const s = { dir, slug: SLUG, number: 7 };
+  const write = (list) => fs.writeFileSync(path.join(dir, 'events.jsonl'), list.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  // no planned event of the item: nothing is counted, though the item has worker blocks
+  write([finished(7, 1e6), finished(7, 2e6), { kind: 'planned', repo: SLUG, item: 8 }]);
+  assert.ok(deputyDay.blockPoints(block(1e6), weights) > 0);
+  assert.strictEqual(gb.spentOf(s), 0);
+  // a planned event: only the blocks from the newest one on, and only this item's
+  write([finished(7, 5e6), { kind: 'planned', repo: SLUG, item: 7 }, finished(7, 1e6), finished(8, 3e6), finished(7, 2e6)]);
+  assert.strictEqual(gb.spentOf(s), deputyDay.blockPoints(block(1e6), weights) + deputyDay.blockPoints(block(2e6), weights));
 });
