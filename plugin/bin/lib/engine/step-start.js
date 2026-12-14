@@ -132,6 +132,19 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
   return { ...merged(r.commit), fetched: true };
 }
 
+// A merge from main into a medium item's branch while a task is current (#7023): the task's change is read from `tasks.from`,
+// so `from` moves to the merge `commit` (main's files are never the task's), and what the task had changed before it, from
+// its old `from` to the checkpoint's commit, is kept in `tasks.kept`: a task's change is `kept` and `from` to its tree. Every
+// update of the branch (a visit's, a red base's, a run-again's) writes this patch in the move that records the merge. -> a
+// checkpoint patch, {} when no task is current (the small route, the whole change's Test, Merge).
+function reanchorPatch(s, cp, commit) {
+  if (!cp || cp.route !== 'medium') return {};
+  const t = checkpoint.tasksOf(cp);
+  if (t.current === null) return {};
+  const own = workspace.changedFiles({ ...at(s), base: t.from || cp.base, tree: cp.commit });
+  return { tasks: { ...t, from: commit, kept: [...new Set([...(t.kept || []), ...own])].sort() } };
+}
+
 // Whether the item's branch holds main before a worker's visit (#6957), and, with the setting on (`on`), the update that brings it
 // up to date. The read is one fetch of the default branch and whether the checkpoint's commit holds it; the act is bringUpToDate,
 // fed that fetch. `where` ({ station, step }, cp.last when absent) is the visited step its lines name. `on` is a boolean or a
@@ -192,7 +205,7 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   if (r.state === 'merged') {
     // Outside the act's try, after the push: a failed checkpoint write is a fault that throws, not a failure of the act (the merge
     // went out). `cp.updating`, recorded before the push, lets the next pass settle it above.
-    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit } });
+    put(s, { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(at(s)), updating: null, branchUpdate: { commit: r.commit }, ...reanchorPatch(s, cp, r.commit) });
     s.say(`${column}${cp.branch} brought up to date with main at ${r.commit.slice(0, 7)}; no visit added`);
     return { branchState: 'brought-up-to-date' };
   }
@@ -204,4 +217,4 @@ function branchBeforeVisit(s, cp, { on, where, fetched = false } = {}) {
   return failed('error');
 }
 
-module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages };
+module.exports = { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages, reanchorPatch };

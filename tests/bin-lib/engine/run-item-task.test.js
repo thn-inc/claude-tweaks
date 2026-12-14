@@ -15,7 +15,11 @@ const planMod = require(path.join(LIB, 'engine', 'plan'));
 const report = require(path.join(LIB, 'engine', 'report'));
 const { world, cardText, SLUG } = require('./engine-world');
 const baseState = require(path.join(LIB, 'engine', 'base-state'));
-const { go, edit, secondEngine } = require('./run-item-harness');
+const { go, edit, secondEngine, trunkCommit } = require('./run-item-harness');
+const settings = require(path.join(LIB, 'engine', 'settings'));
+const { runWith } = require('./engine-world');
+const { runItem } = require(path.join(LIB, 'engine', 'run-item'));
+const acceptFixture = require('./accept-fixture');
 
 const proc = shapes.loadProcess();
 const { tripsPerTask, tripsPerItem } = proc.limits.medium;
@@ -328,4 +332,66 @@ test('a medium item held at Review after every task is built, answered change, l
   assert.deepStrictEqual(cp.tasks.built, [1, 2]);
   assert.strictEqual(cp.tasks.itemTrips, 0);
   validAll(w);
+});
+
+// "Branches up to date" on: a task visit on a branch behind main merges main in first (#6957).
+const branchesOn = (t) => t.mock.method(settings, 'branchesSetting', () => ({ on: true }));
+const fromMain = (file) => ({ act: ({ w }) => { trunkCommit(w, file, 'from main\n'); } }); // a Test run during which main moves
+
+test('a task visit on a branch behind main does not trip convention-not-read for a file only main changed', async (t) => {
+  branchesOn(t);
+  const w = await mediumAtCheck(t, { plan: aPlan(2) });
+  w.queue.push(...edits(2));
+  // main changes a file under the card's plugin/skills/** convention while task 1's Test runs, so task 2's visit is behind
+  w.testQueue.push(fromMain('plugin/skills/y.md'));
+  const r = await runToTest(w);
+  assert.strictEqual(r.end, 'tested');
+  const started = w.events().filter((e) => e.kind === 'started' && e.step === 'task');
+  assert.deepStrictEqual(started.map((e) => [e.task.n, e.branchState]), [[1, undefined], [2, 'brought-up-to-date']]);
+  assert.ok(!w.events().some((e) => e.kind === 'sent-back'), JSON.stringify(w.events().filter((e) => e.kind === 'sent-back')));
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2']);
+  assert.deepStrictEqual(w.cp().tasks.built, [1, 2]);
+});
+
+test('a merge from main during a task keeps the task\'s own earlier files: a refusal in a test it added before the merge still goes back with its note', async (t) => {
+  branchesOn(t);
+  const w = await mediumAtCheck(t, { plan: aPlan(1) });
+  const addTest = { act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'tests', 'x.test.js'), '// x\n'); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// v1\n'); }, card: cardText('done') };
+  w.queue.push(addTest, edit('v2'), edit('v3'));
+  const refused = failed(`test at tests/x.test.js:3:1\n✖ needs ps (1ms)\n  Error: ps: operation not permitted\n`);
+  // main moves during the first Test, so the trip's visit brings it in before the fix
+  w.testQueue.push({ ...refused, ...fromMain('t.txt') }, refused);
+  const kept = new Set();
+  const seeKept = (s, cp) => { for (const f of (cp.tasks && cp.tasks.kept) || []) kept.add(f); return afterTest(s, cp); };
+  await go(w, { deps: { beforeStep: seeKept } });
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.reason, e.note, e.task.n]), [['tests-failed', 'ps', 1], ['tests-failed', 'ps', 1]]);
+  const second = w.events().filter((e) => e.kind === 'started' && e.step === 'task')[1];
+  assert.strictEqual(second.branchState, 'brought-up-to-date');
+  assert.deepStrictEqual([...kept].sort(), ['src/a.js', 'tests/x.test.js'], 'the task\'s files before the merge, never main\'s t.txt');
+  assert.strictEqual(w.cp().tasks.kept, undefined, 'a built task keeps no files');
+});
+
+test('a medium item\'s change after the merge at Accept starts the last task on the fresh branch, branchVisits reset, tasks.from its commit', async (t) => {
+  const { w } = await acceptFixture.asked(t);
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY } });
+  planMod.writePlan(w.itemDir, aPlan(2));
+  const old = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(old, {
+    route: 'medium', models: modelsFor(proc, {}, 'medium'), tasks: { current: null, built: [1, 2], trips: {}, itemTrips: 0, from: old.base },
+    branchVisits: { behind: 2, updated: true, conflictFiles: 3 }, branchUpdate: { commit: old.commit }, branchVisit: { visit: old.visit || 1, fields: { branchState: 'behind' } },
+  }), new Date(w.now));
+  acceptFixture.answer(w, '/answer change redo the summary');
+  const atTask = (s, cp) => (checkpointMod.phaseOf(cp) === 'task' && !cp.question ? { end: 'at-task' } : null);
+  const r = await runWith(w, runItem, { deps: { beforeStep: atTask } });
+  assert.strictEqual(r.end, 'at-task', JSON.stringify(r));
+  const cp = w.cp();
+  assert.notStrictEqual(cp.branch, old.branch);
+  assert.strictEqual(cp.tasks.from, cp.commit, 'the task starts again at the fresh branch\'s commit');
+  assert.deepStrictEqual([cp.tasks.current, cp.tasks.built], [2, [1]]);
+  assert.deepStrictEqual([cp.branchVisits, cp.branchUpdate, cp.branchVisit], [{ behind: 2, updated: false, conflictFiles: null }, null, null]);
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n, e.task.of]), [['accept', 'ask', 'change', 2, 2]]);
+  assert.strictEqual(checkpointMod.readMaterial(w.itemDir).note, 'redo the summary');
 });

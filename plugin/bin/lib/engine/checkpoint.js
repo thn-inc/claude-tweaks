@@ -18,7 +18,8 @@
 // starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021),
-// tasks ({current, built, trips, itemTrips, from, split?}: the medium route's build state, one plan task a visit, #7023),
+// tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
+// kept: the files the current task changed before a merge from main moved its from),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
@@ -109,7 +110,7 @@ const ADDITIVE = Object.freeze({
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
-  tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
+  tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
@@ -334,6 +335,7 @@ function tasksOf(cp) {
   const t = (cp && cp.tasks) || {};
   const out = { current: t.current === undefined ? null : t.current, built: [...(t.built || [])], trips: { ...(t.trips || {}) }, itemTrips: t.itemTrips || 0, from: t.from === undefined ? null : t.from };
   if (t.split !== undefined) out.split = { ...t.split };
+  if (t.kept !== undefined) out.kept = [...t.kept];
   return out;
 }
 
@@ -350,6 +352,7 @@ function renumberAfterSplit(tasks, { n, of, newOf }) {
   const built = (tasks.built || []).filter((m) => m !== n).map((m) => (m > n ? m + shift : m));
   const out = { ...tasks, built, trips, itemTrips: tasks.itemTrips || 0, current: null };
   delete out.split;
+  delete out.kept;
   return out;
 }
 

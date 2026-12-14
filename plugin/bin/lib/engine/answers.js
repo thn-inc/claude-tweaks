@@ -460,7 +460,8 @@ function carryRunAgain(s, cp, { id, self, where, replied, refuse, pick, event })
   replied();
   const patch = {
     lastAnswer: id, held: null, question: null, updating: null, baseRed: null,
-    ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)) } : {}), ...draftSentOf(pick),
+    // a medium item's current task re-anchors on the merge, so main's files are never its own (#7023)
+    ...(merged ? { commit: r.commit, base: r.base, pushed: true, startTree: workspace.headTree(state.at(s)), ...start.reanchorPatch(s, cp, r.commit) } : {}), ...draftSentOf(pick),
   };
   state.mv(s, patch, event || decidedEvent(where, 'run-again', { ...pick, ...behindOf(s, patch) }));
   s.say(s.scrub(`answer carried out: run-again; Test runs again on ${cp.branch}${merged ? `, brought up to date with main at ${r.commit.slice(0, 7)}` : ''}`));
