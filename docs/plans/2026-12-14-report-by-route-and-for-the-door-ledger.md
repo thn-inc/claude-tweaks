@@ -60,3 +60,4 @@
 | 56 | review | Ownability plugin/bin/lib/engine/report-route.js:217: GUARD asymmetry not explained | fixed | Fixed in 8f3484dce (F15) |
 | 57 | review | Performance plugin/bin/lib/engine/report-route.js:577: readEditLeft reads each open edit-left issue history in a loop | accepted | Not fixed: one timeline per open edit-left issue is the minimum to read each admin's last change of the label (as status.js reads it); the set is the human-labelled backlog |
 | 58 | review | Performance plugin/bin/lib/engine/report-route.js:26: fileHistory fetches blob text for a dates-only reader | fixed | Fixed in 8f3484dce (F16) |
+| 59 | review/hindsight | Skill-worthy: GitHub 1,000-result caps on search and created-filtered Actions runs lists belong in .claude/skills/gh-api-module-pattern/batching-failure-posture.md [skill: gh-api-module-pattern] | deferred | Staged staged/reflect-1.md (Destination: edit) for the Review Console |
