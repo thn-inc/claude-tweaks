@@ -592,6 +592,8 @@ test('#7023: phaseOf on the medium route: plan.check, build.task, build.commit a
   assert.strictEqual(cp.phaseOf(at('small', 'test', 'affected', 0)), 'review');
   assert.strictEqual(cp.phaseOf(at(undefined, 'test', 'affected', 0)), 'review');
   assert.strictEqual(cp.phaseOf(at('small', 'build', 'implement', 1, { ends: [] })), 'checks');
+  for (const tryN of [0, 1]) assert.strictEqual(cp.phaseOf(at('small', 'build', 'task', tryN, { ends: [] })), 'unknown', 'a small checkpoint has no task phase');
+  assert.strictEqual(cp.phaseOf(at('small', 'test', 'affected', 1)), 'review');
 });
 
 test('#7023: renumberAfterSplit shifts later tasks, drops the split task, keeps itemTrips and clears current and split', () => {
@@ -610,7 +612,7 @@ test('#7023: a tasks value of the wrong shape is refused with the key named', ()
   const good = { current: null, built: [1], trips: { 1: 1 }, itemTrips: 1, from: null };
   const bad = (tasks) => assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { tasks }), NOW), /tasks/);
   bad('x'); bad({ ...good, current: 0 }); bad({ ...good, built: ['1'] }); bad({ ...good, trips: { a: 1 } }); bad({ ...good, trips: { 1: -1 } });
-  bad({ ...good, itemTrips: 1.5 }); bad({ ...good, from: 5 }); bad({ ...good, split: { n: 1 } });
+  bad({ ...good, itemTrips: 1.5 }); bad({ ...good, from: 5 }); bad({ ...good, split: { n: 1 } }); bad({ ...good, split: { n: 5, of: 4 } }); bad({ ...good, split: { n: 0, of: 4 } }); bad({ ...good, built: [1, 1] });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { tasks: { ...good, current: 2, split: { n: 2, of: 4 } } }), NOW);
   assert.deepStrictEqual(cp.readCheckpoint(i).tasks.built, [1]);
 });
