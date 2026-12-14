@@ -89,7 +89,9 @@ function briefPieces({ proc, step, brief, projectCard, needs }) {
   return { head, fragment, map: conventionMap(projectCard.conventions) };
 }
 
-const headParts = ({ head, fragment, map }) => [head, ...(fragment ? [fragment] : []), ...(map ? [map] : [])];
+function headParts({ head, fragment, map }) {
+  return [head, ...(fragment ? [fragment] : []), ...(map ? [map] : [])];
+}
 
 // The filled brief, the needs fragment and the convention map, one blank line between, as every worker input of a Build
 // step opens (buildInput, and task.js' shared part).

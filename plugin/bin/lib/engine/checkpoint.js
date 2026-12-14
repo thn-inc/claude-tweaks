@@ -346,6 +346,7 @@ function phaseOf(cp) {
   if (cp.route === 'medium') { // #7023: one plan task a visit; the small route's rows below are unchanged
     if (is(TASK)) return cp.last.try > (cp.ends || []).length ? 'task-checks' : 'task';
     if (is(COMMIT)) return 'task-test';
+    // test · affected try 0: every task is built and the whole change's Test has not run yet; try 1 (the row below) is a passed one
     if (is(AFFECTED) && cp.last.try === 0) return 'whole-test';
   }
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';

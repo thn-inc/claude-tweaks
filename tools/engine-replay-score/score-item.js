@@ -361,6 +361,8 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   let tasks = { built: [], trips: {}, itemTrips: 0 };
   let current = null;
   let from = base; // the commit the current task began at
+  let kept = []; // the current task's files from before `from` moved (run-item's tasks.kept)
+  const withKept = (files) => [...new Set([...kept, ...files])].sort();
   let last = base; // the last local commit
   let startTree = null; // the checkpoint's startTree: where a task that becomes current starts (null: the base's tree)
   let handed = first;
@@ -387,16 +389,24 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   };
   // run-item's taskTrip: past the task's limit or the item's, the hold's words (the harness's own: the engine's hold text, taskHold's
   // and holds.js', is not mirrored, only where it holds); else task n goes back (out of `built`, one trip
-  // for it and one for the item) from `tree` and the last worker's card, handed `more` on the carried material, its `from` kept
+  // for it and one for the item) from `tree`, handed `more` on the carried material. The card on disk is the last worker's (the
+  // current task's, else the last task built): the task it belongs to goes back with it and its `from` kept; another task goes
+  // back with no card, its change read from the last commit, what was changed since `from` kept in `kept`
   const taskTrip = (n, reason, tree, more) => {
     const used = tasks.trips[n] || 0;
     if (used >= tripsPerTask || tasks.itemTrips >= tripsPerItem) {
       return `task ${n} would need another trip back to build (${reason}): ${used} of ${tripsPerTask} trips for the task, ${tasks.itemTrips} of ${tripsPerItem} for the item`;
     }
+    const owner = current !== null ? current : tasks.built[tasks.built.length - 1];
+    const elsewhere = owner !== undefined && n !== owner;
+    if (elsewhere) {
+      kept = withKept(workspace.changedFiles({ github, workDir, base: from, tree: last }));
+      from = last;
+    }
     tasks = { built: tasks.built.filter((m) => m !== n), trips: { ...tasks.trips, [n]: used + 1 }, itemTrips: tasks.itemTrips + 1 };
     current = n;
     handed = { ...checkpoint.carriedMaterial(handed), ...more };
-    start = { tree, card: checkpoint.readCard(itemDir) };
+    start = { tree, card: elsewhere ? null : checkpoint.readCard(itemDir) };
     return null;
   };
   // run-item's splitPath, splitTask, splitPhase and planCheckPhase, then taskPhase's renumbering: -> null to go on, else the end
@@ -456,6 +466,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         // the task's first visit: the item's own material, no card, from where the last task left the tree
         current = next.n;
         from = last;
+        kept = [];
         // taskPhase's note material (#7024): a review note's task is handed its note as `finding` (noteFinding), and the note records the
         // commit its first task begins at (`start`)
         const note = noteOf(fix, next.n);
@@ -477,7 +488,11 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         own.convention = (m.convention || []).filter((d) => !admitReads.has(d.read));
         own['key-file'] = planMod.keyFileTexts(workDir, task.files);
         let input;
-        try { input = taskMod.taskInput({ proc, shared, task, material: own }); } catch (err) { stop(`the task visit could not be built: ${firstLine(err)}`); }
+        try { input = taskMod.taskInput({ proc, shared, task, material: own }); } catch (err) {
+          // the task's own entry over its limit is split as a visit that does not fit, as taskPhase splits it
+          if (err && err.code === taskMod.TASK_OVER) return { split: true };
+          stop(`the task visit could not be built: ${firstLine(err)}`);
+        }
         if (!taskMod.sizeTaskVisit({ proc, input }).fits) return { split: true };
         return taskMod.runTask({ ctx: launchCtx, input, task: n, signal: sig });
       };
@@ -540,8 +555,8 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         continue;
       }
       const final = { commit, tree: chk.tree };
-      // a task's Test reads every file the task changed since it began
-      const changed = workspace.changedFiles({ github, workDir, base: from, tree: chk.tree });
+      // a task's Test reads every file the task changed since it began (run-item's taskChanged: `kept` and those from `from`)
+      const changed = withKept(workspace.changedFiles({ github, workDir, base: from, tree: chk.tree }));
       const f = await failedTest({ name, tested, tree: chk.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps });
       const heldAt = f.held || taskTrip(n, 'tests-failed', chk.tree, f.more);
       if (heldAt) return out({ built, tree: whole, final, held: heldAt });
