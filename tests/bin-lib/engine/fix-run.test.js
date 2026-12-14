@@ -636,3 +636,21 @@ test('Proof(auth): the run sees no token in its env, and the only fetch of the p
   assert.ok(fetched[0].args.includes('fetch') && fetched[0].args.includes('+refs/heads/fix-44:refs/remotes/origin/fix-44'), fetched[0].args.join(' '));
   assert.ok(!w.calls.some((c) => c.args.some((a) => String(a).includes('fork-branch'))));
 });
+
+test('hasWork: idle, an open issue, a finished row not yet commented, a running row', () => {
+  const dir = scratch('fix-run-work-');
+  const base = { base: 'a'.repeat(40), failure: 'tests', tests: ['not ok 1 - x'], installTail: [] };
+  assert.strictEqual(fixRun.hasWork(dir, 'o/r'), false, 'idle');
+  baseState.recordFailing(dir, 'o/r', base);
+  assert.strictEqual(fixRun.hasWork(dir, 'o/r'), false, 'failing with no issue filed yet');
+  baseState.recordFailing(dir, 'o/r', { ...base, issue: 8 });
+  assert.strictEqual(fixRun.hasWork(dir, 'o/r'), true, 'an open issue');
+  const other = scratch('fix-run-work-');
+  const finished = { issue: 8, pr: 45, head: HEAD, outcome: 'failed', notRun: [], at: '2026-12-14T08:00:00.000Z', failing: [], n: 1, k: 1, install: false, detail: '', commented: false };
+  assert.ok(baseState.recordFixRun(other, 'o/r', finished));
+  assert.strictEqual(fixRun.hasWork(other, 'o/r'), true, 'a finished row not yet commented, no failing state');
+  assert.ok(baseState.recordFixRun(other, 'o/r', { ...finished, commented: true }));
+  assert.strictEqual(fixRun.hasWork(other, 'o/r'), false, 'a commented row');
+  assert.ok(baseState.recordFixRun(other, 'o/r', { ...finished, outcome: 'running' }));
+  assert.strictEqual(fixRun.hasWork(other, 'o/r'), false, 'a running row');
+});

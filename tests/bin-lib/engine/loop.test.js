@@ -4066,6 +4066,19 @@ test('a failing repository with an open issue and a closing pull request: the lo
   assert.strictEqual(posted.length, 1, JSON.stringify(w.comments));
 });
 
+test('a finished fix run not yet commented is commented after the base passes, once', async (t) => {
+  const w = loopWorld(t);
+  const head = w.remoteBranch('trunk');
+  const row = { issue: 8, pr: 45, head, outcome: 'failed', notRun: [], at: new Date(w.now).toISOString(), failing: ['not ok 1 - x'], n: 1, k: 1, install: false, detail: '', commented: false };
+  fs.writeFileSync(path.join(w.dir, baseState.BASES_FILE), JSON.stringify({ v: 1, repos: { [W.SLUG]: { lastPass: null, failing: null, fixRuns: { 8: [row] } } } }));
+  w.closingPulls = { 8: [{ number: 45, headRefName: 'trunk', headSha: head, headRepo: W.SLUG }] };
+  const c = loopCli(w, { onSleep: stopAfter(3) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  const posted = w.comments.filter((x) => JSON.stringify(x).includes('engine-fix-run'));
+  assert.strictEqual(posted.length, 1, JSON.stringify(w.comments) + textOf(c.out));
+  assert.strictEqual(baseState.fixRunsOf(w.dir, W.SLUG, 8)[0].commented, true);
+});
+
 test('a repository in skip gets no fix run', async (t) => {
   const w = loopWorld(t);
   failWithIssue(w);

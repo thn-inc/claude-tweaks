@@ -208,23 +208,28 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
   return baseState.recordFixRun(ctx.dir, repo, row, { say }) ? row : 'unrecorded';
 }
 
+// What a repository has pending: its failing state, whether that state holds an open issue, and the finished fix runs not yet commented.
+function pendingOf(dir, repo, say) {
+  const failing = baseState.failingOf(dir, repo, { say });
+  const open = failing !== null && Number.isInteger(failing.issue);
+  const unposted = baseState.fixRunsOf(dir, repo, null, { say }).filter((row) => row.outcome !== 'running' && row.commented !== true);
+  return { failing, open, unposted };
+}
+
+// Whether the repository has a fix run to make or a comment to post: the loop builds the repository's GitHub client only when it does.
+function hasWork(dir, repo, { say = () => {} } = {}) {
+  const { open, unposted } = pendingOf(dir, repo, say);
+  return open || unposted.length > 0;
+}
+
 // One cycle for a repository -> 'idle' | 'ran' | 'interrupted'. ctx is retryBases' base-run ctx plus readCard: () => card (throws
 // when the card cannot be read) and sayOnce: (key, text), the loop's once-per-key printer, which every line said once goes through.
 // Other lines print through `say`; GitHub's refusals are said once and never thrown.
-// Whether the repository has a fix run to make or a comment to post: the loop builds the repository's GitHub client only when it does.
-function hasWork(dir, repo, { say = () => {} } = {}) {
-  const failing = baseState.failingOf(dir, repo, { say });
-  if (failing !== null && Number.isInteger(failing.issue)) return true;
-  return baseState.fixRunsOf(dir, repo, null, { say }).some((row) => row.outcome !== 'running' && row.commented !== true);
-}
-
 async function cycle(ctx, { repo, say = () => {} }) {
   if (typeof ctx.sayOnce !== 'function') throw new TypeError('fix-run cycle: ctx.sayOnce is required');
   const once = ctx.sayOnce;
   const sayOnceText = (text) => once(`${ctx.dir}:${repo}:fix-run:${text}`, text);
-  const failing = baseState.failingOf(ctx.dir, repo, { say });
-  const open = failing !== null && Number.isInteger(failing.issue);
-  const unposted = baseState.fixRunsOf(ctx.dir, repo, null, { say }).filter((row) => row.outcome !== 'running' && row.commented !== true);
+  const { failing, open, unposted } = pendingOf(ctx.dir, repo, say);
   if (!open && unposted.length === 0) return 'idle';
   for (const row of unposted) postAndMark(ctx, repo, row, { readBack: true, say, once });
   if (!open) return 'idle';
