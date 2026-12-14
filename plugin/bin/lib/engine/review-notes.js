@@ -24,7 +24,7 @@ const bare = (s) => s.trim().replace(/:\d+(?:[-:]\d+)*$/, '');
 // planner may not name. `doneWhen` and `tests` are empty: a note is no done-when line of the item, and names no test to run;
 // the task's own Test and the whole change's Test still run. A note that names no file left gets the last task's files: the
 // change it is about is most likely there, and a task with no file is one the plan check sends back to the planner.
-function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, card, release } = {}) {
+function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, card, release, scrub } = {}) {
   if (typeof pathReason !== 'function') throw new TypeError('noteTask needs the door\'s pathReason, with the card and release');
   const exists = fileExists || ((rel) => {
     try { return fs.statSync(path.join(workDir, rel)).isFile(); } catch { return false; }
@@ -38,8 +38,10 @@ function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, 
     if (isRepoRelative(rel) && !files.includes(rel) && exists(rel) && !refused(rel)) files.push(rel);
   }
   const tasks = plan.tasks;
-  const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(text);
-  const title = (sentence ? sentence[0] : text).trim().slice(0, PLAN_TITLE_MAX);
+  // the title passes the path scrub before its cut, so a machine path is never cut short of the scrub's reach
+  const said = typeof scrub === 'function' ? scrub(text) : text;
+  const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(said);
+  const title = (sentence ? sentence[0] : said).trim().slice(0, PLAN_TITLE_MAX);
   return {
     n: tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1,
     title,

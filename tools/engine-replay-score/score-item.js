@@ -569,7 +569,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     // noteTrips' door: a note's files pass door.js's pathReason, with the card and the release the plan check reads
     const door = { pathReason, card: projectCard, release: loadRelease({ process: proc }) };
     for (const [i, f] of open.entries()) {
-      const task = noteTask(f, { ...plan, tasks: list }, { workDir, built: tasks.built, ...door });
+      const task = noteTask(f, { ...plan, tasks: list }, { workDir, built: tasks.built, scrub: planStation.scrub, ...door });
       if (task.n !== made[i].n) stop(`review note ${f.id} would be task ${task.n}, not ${made[i].n}`);
       list.push(task);
     }

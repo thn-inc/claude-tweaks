@@ -1823,7 +1823,7 @@ async function noteTrips(s, cp, doc) {
     for (const note of fix.notes) {
       const f = ((doc && doc.findings) || []).find((x) => x.id === note.id);
       if (!f) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} is not in findings.json`);
-      const task = noteTask(f, { ...plan, tasks }, { workDir: s.workDir, built: checkpoint.tasksOf(cp).built, ...door });
+      const task = noteTask(f, { ...plan, tasks }, { workDir: s.workDir, built: checkpoint.tasksOf(cp).built, scrub: s.scrub, ...door });
       if (task.n !== note.n) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} would be task ${task.n}, not ${note.n}`);
       tasks.push(task);
     }
