@@ -876,10 +876,12 @@ test('a conflict past the item\'s trips holds with no fresh branch made', async 
   w.pulls.get(PR).mergeable = false;
   w.pulls.get(PR).mergeableState = 'dirty';
   ciRun(w, 'success');
+  const clones = w.cloneCount;
   const r = await runToTest(w);
   assert.deepStrictEqual([r.end, r.reason], ['held', 'third-trip-back']);
   const cp = w.cp();
   assert.strictEqual(cp.branch, old.branch, 'no fresh branch is cut for a trip that holds');
+  assert.strictEqual(w.cloneCount, clones, 'no working copy is made for a Build that does not run');
   assert.deepStrictEqual(cp.tasks.built, [1, 2]);
   assert.strictEqual(w.launches.length, 2);
 });
