@@ -1151,3 +1151,88 @@ test('a same-verdict retry whose write bases.json refuses calls no hook', async 
   assert.strictEqual(await w.retry(), 'same');
   assert.deepStrictEqual(w.calls, []);
 });
+
+// ---- fix runs (#7002) ----
+
+const FIXROW = (extra) => ({ issue: 7000, pr: 71, head: 'h1', outcome: 'running', notRun: [], at: '2026-12-14T09:00:00.000Z', failing: [], n: 0, k: null, install: false, detail: null, commented: false, ...extra });
+
+test('AC9.1: recordFixRun keeps one row per pr and head, and clearFailing leaves fixRuns', () => {
+  const dir = tmp();
+  assert.strictEqual(bs.recordFixRun(dir, REPO, FIXROW()), true);
+  assert.strictEqual(bs.recordFixRun(dir, REPO, FIXROW({ outcome: 'passed' })), true);
+  assert.strictEqual(bs.recordFixRun(dir, REPO, FIXROW({ pr: 72 })), true);
+  bs.recordFailing(dir, REPO, failing());
+  bs.clearFailing(dir, REPO);
+  const rows = bs.fixRunsOf(dir, REPO, 7000);
+  assert.deepStrictEqual(rows.map((r) => [r.pr, r.head, r.outcome]), [[71, 'h1', 'passed'], [72, 'h1', 'running']]);
+  assert.deepStrictEqual(bs.fixRunsOf(dir, REPO, 9), []);
+  assert.deepStrictEqual(bs.fixRunsOf(dir, 'other/repo', 7000), []);
+});
+
+test('fixRunsOf with no issue lists the rows of every issue, also after clearFailing', () => {
+  const dir = tmp();
+  bs.recordFailing(dir, REPO, failing());
+  bs.recordFixRun(dir, REPO, FIXROW());
+  bs.recordFixRun(dir, REPO, FIXROW({ issue: 8000, pr: 81 }));
+  bs.clearFailing(dir, REPO);
+  assert.deepStrictEqual(bs.fixRunsOf(dir, REPO).map((r) => r.pr).sort(), [71, 81]);
+  assert.deepStrictEqual(bs.fixRunsOf(dir, REPO, null).length, 2);
+});
+
+test('recordFixRun on a blocked bases.json writes nothing and answers false', () => {
+  const dir = tmp();
+  const file = path.join(dir, bs.BASES_FILE);
+  fs.writeFileSync(file, 'not json');
+  assert.strictEqual(bs.recordFixRun(dir, REPO, FIXROW()), false);
+  assert.strictEqual(bs.dropFixRun(dir, REPO, { issue: 7000, pr: 71, head: 'h1' }), false);
+  assert.strictEqual(fs.statSync(file).size, 'not json'.length, 'the file is left as it was');
+  assert.deepStrictEqual(bs.fixRunsOf(dir, REPO), []);
+});
+
+test('dropFixRun removes only the named row', () => {
+  const dir = tmp();
+  bs.recordFixRun(dir, REPO, FIXROW());
+  bs.recordFixRun(dir, REPO, FIXROW({ head: 'h2' }));
+  bs.recordFixRun(dir, REPO, FIXROW({ pr: 72 }));
+  assert.strictEqual(bs.dropFixRun(dir, REPO, { issue: 7000, pr: 71, head: 'h1' }), true);
+  assert.deepStrictEqual(bs.fixRunsOf(dir, REPO, 7000).map((r) => [r.pr, r.head]), [[71, 'h2'], [72, 'h1']]);
+  assert.strictEqual(bs.dropFixRun(dir, REPO, { issue: 7000, pr: 99, head: 'zz' }), false);
+});
+
+test('runBaseAt passes baseRef to baseCopyAt and runs the command a function returns for the work folder', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const gits = [];
+  const exec = w.ctx.exec;
+  w.ctx.exec = (f, a, o) => { gits.push(a.join(' ')); return exec(f, a, o); };
+  const seen = [];
+  const run = w.ctx.runTestCommand;
+  w.ctx.runTestCommand = async (a) => { seen.push(a.command); return run(a); };
+  const defaultRef = w.ctx.github.defaultBranch;
+  w.ctx.github.defaultBranch = () => { throw new Error('the default branch must not be asked'); };
+  let given = null;
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, baseRef: 'trunk', command: (workDir) => { given = workDir; return 'npm run only-this'; } });
+  w.ctx.github.defaultBranch = defaultRef;
+  assert.strictEqual(r.outcome, 'passed');
+  assert.ok(given && given.endsWith('work'), String(given));
+  assert.deepStrictEqual(seen, ['npm run only-this']);
+  assert.ok(gits.some((g) => g.includes('trunk')), gits.join('\n'));
+});
+
+test('runBaseAt with a command function returning null runs nothing and answers unrunnable', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: () => null });
+  assert.deepStrictEqual([r.outcome, r.failure, r.tests, r.detail], ['unrunnable', null, [], 'no test command to run']);
+  assert.ok(Number.isFinite(r.endedAt));
+  assert.deepStrictEqual(w.runs, []);
+});
+
+test('runBaseAt with a command function that throws answers unrunnable with the error text', async (t) => {
+  const w = world(t);
+  const c1 = w.commit('pass');
+  const r = await bs.runBaseAt(w.ctx, { repo: SLUG, commit: c1, card: w.card, command: () => { throw new Error('no package.json here'); } });
+  assert.strictEqual(r.outcome, 'unrunnable');
+  assert.ok(r.detail.includes('no package.json here'), r.detail);
+  assert.deepStrictEqual(w.runs, []);
+});
