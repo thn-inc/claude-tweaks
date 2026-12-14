@@ -254,7 +254,3 @@ The line: `Review: {read}{ · fixed part}{ · notes part}. {filed}.` where `{rea
 - [ ] **Step 3: Implement** the mirror.
 - [ ] **Step 4: Run** the file and `node --test tests/engine-replay-score/cli.test.js tests/bin-lib/engine/scored-stamp.test.js` — Expected: PASS (the stamp is untouched: no brief or process data changed).
 - [ ] **Step 5: Commit** — `Replay the medium review read, a note's task and the fix read in the score tool (#7024)`.
-
-### Task 10: (done at plan review)
-
-The record body and the spec copy were corrected to the settled readings at plan review (the plan-review commit and the issue body edit); no build task remains.
