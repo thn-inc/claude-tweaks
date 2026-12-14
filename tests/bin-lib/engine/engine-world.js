@@ -383,7 +383,7 @@ function world(t, opts = {}) {
         const want = new URLSearchParams(m[2]).get('head_sha');
         const workflow = decodeURIComponent(m[1]);
         const rows = w.runs.filter((r) => r.headSha === want && (!r.workflow || r.workflow === workflow));
-        return ok(JSON.stringify({ workflow_runs: rows.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, head_sha: r.headSha, created_at: r.createdAt || null })) }));
+        return ok(JSON.stringify({ total_count: rows.length, workflow_runs: rows.map((r) => ({ id: r.id, event: r.event, status: r.status, conclusion: r.conclusion || null, head_sha: r.headSha, created_at: r.createdAt || null })) }));
       }
       m = /^repos\/[^/]+\/[^/]+\/actions\/runs\/(\d+)\/jobs$/.exec(p);
       if (m) return lineList(w.jobs.get(Number(m[1])) || []);
@@ -463,6 +463,9 @@ function world(t, opts = {}) {
       if (p === 'graphql') {
         const slug = `${fields.owner}/${fields.name}`;
         const query = fields.query || '';
+        // the report's reads of the route window (#7029): a file's history on main and the closed issues with their closing pull requests, both empty
+        if (/history\(path:\$path/.test(query)) return ok(JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'trunk', target: { history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } } }));
+        if (/search\(query:\$q, type:ISSUE/.test(query)) return ok(JSON.stringify({ data: { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }));
         // admit's read of a `Blocked by owner/name#N` blocker (#6457 final review): its state from `w.foreign`
         // ('owner/name#N' -> 'OPEN' | 'CLOSED'), each read recorded in `w.foreignReads` with the token it carried
         if (/issue\(number:\$number\)\{ state \}/.test(query)) {

@@ -370,7 +370,7 @@ test('an own act GitHub gave nothing to read back is a failure, not a skipped ch
   const sources = {
     comment: [(a) => a.some((x) => /issues\/\d+\/comments$/.test(x)) && !a.includes('POST'), () => ''],
     'labeled event': [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"labeled"')],
-    grant: [(a) => a.some((x) => /timelineItems/.test(x)), () => JSON.stringify({ data: { repository: {} } })],
+    grant: [(a) => a.some((x) => /timelineItems/.test(x) && !/search\(query/.test(x)), () => JSON.stringify({ data: { repository: {} } })],
     close: [(a) => a.some((x) => /issues\/\d+\/events$/.test(x)), without('"event":"closed"')],
   };
   for (const [act, [matches, edit]] of Object.entries(sources)) {
@@ -486,6 +486,26 @@ test('#6619 a visibility read that fails inside the plan-403 check is the step\'
   assert.equal(r.code, 1, r.out.join('\n'));
   const line = lineOf(r, 'FAILED: read the repository');
   assert.ok(line && line.includes('HTTP 502'), r.out.join('\n'));
+});
+
+test('the sandbox workflow\'s runs answered 404, as on a scratch repository with no engine-test-step.yml, are counted apart and the proof is green', async (t) => {
+  const w = setup(t);
+  const r = await proofRun(w, {
+    createGithub: ({ slug, onCall }) => {
+      const g = w.makeGithub(claimModule, slug, onCall);
+      const missing = Object.create(g);
+      // the real client reports every call it makes, a 404 included: so does this one
+      missing.api = (args, call) => {
+        if (call !== 'list the runs of a workflow') return g.api(args, call);
+        if (onCall) onCall(call, 'failed');
+        return { stdout: null, failure: 'gh: Not Found (HTTP 404)', status: 404, error: 'gh: Not Found (HTTP 404)' };
+      };
+      return missing;
+    },
+  });
+  assert.equal(r.code, 0, r.out.join('\n'));
+  assert.ok(r.out.some((l) => l.startsWith('  the remaining calls of the client') && l.endsWith('1 answered 404 (no engine-test-step.yml in the scratch repository)')), r.out.join('\n'));
+  assert.equal(r.out[r.out.length - 1], 'identity proof: green');
 });
 
 test('the bot\'s own permission read answered 404 is shown as answered 404 and not counted ok', async (t) => {

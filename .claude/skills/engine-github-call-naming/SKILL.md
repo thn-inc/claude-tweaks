@@ -25,6 +25,10 @@ A function that passes on a name its caller gave (`must`, `routeGithub`, `claimS
 
 Sharing a read with a client outside the engine (#7013's `plugin/bin/lib/dispatch/door-github.js`) shares only what comes after the call. `settleRead(what, r, opts)` and `parseRead` take a result, and `readDefaultBranch` and `readFileAtMain` take a `read` callback each client builds over its own `must`, with the name as a literal (`(what, args) => must(what, args, 'read the repository')`). The named `api(args, call)` stays in claim.js's own `function must(...)`, the allow-listed forwarder. #7013's review fix wave wrote `const must = (...) => mustRead((a) => api(a, call), ...)`: the call sat in an arrow whose innermost declaration was `createGithub`, so the scan flagged it (b3f1972bdc).
 
+### Removing a call
+
+When a module stops making a call, pin the module's own source (it holds no such call-name literal), not the name's absence from `CALL_PERMISSIONS`. The table belongs to every caller, and a sibling branch may add the name back for its own reads: #7029 removed `read a file at a commit` and pinned it absent from the table, #7030 merged with the same name for its setting reads, and the merge went red on the absence pin. Drop the table entry only when no caller is left.
+
 ### Asking whether an actor is the engine
 
 On the hub path GitHub spells the app's one login three ways (`name[bot]`, `name`, `app/name`); the keychain path is a user account compared exactly. `isEngineLogin` in claim.js is the only comparison. Outside claim.js:

@@ -765,6 +765,8 @@ const exampleFolder = (extra = {}) => engineFolder({
 });
 const listing = (dir) => fs.readdirSync(dir).sort().map((f) => [f, readText(path.join(dir, f))]);
 const issueLine = (number, closedAt, reason = 'completed') => JSON.stringify({ number, closed_at: closedAt, state_reason: reason });
+// the setting line is on no repository's main: a commit history with no `engine-takes-wider` in it
+const NO_SETTING_HISTORY = { stdout: JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main', target: { history: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } } }), failure: null, status: null };
 const reportDeps = (dir, github) => {
   const out = [];
   const calls = [];
@@ -773,7 +775,7 @@ const reportDeps = (dir, github) => {
     out, calls,
     deps: {
       env: { CLAUDE_TWEAKS_ENGINE_DIR: dir }, stdout: (s) => out.push(s), now: () => new Date('2026-12-31T00:00:00.000Z'),
-      createGithub: ({ host }) => { calls.push({ host }); return { api: (args, call) => { calls.push({ args }); return api(args); } }; },
+      createGithub: ({ host }) => { calls.push({ host }); return { api: (args, call) => { calls.push({ args, call }); return call === 'read the history of a file on main' ? NO_SETTING_HISTORY : api(args); } }; },
     },
   };
 };
@@ -849,7 +851,9 @@ test('AC6.1: the report writes nothing to GitHub', async () => {
   for (const a of argvs) {
     const method = a.indexOf('--method');
     assert.ok(method === -1 || a[method + 1] === 'GET', a.join(' '));
-    for (const flag of ['-f', '-F', '--field', '--raw-field', '--input']) assert.ok(!a.includes(flag), `${flag} in ${a.join(' ')}`);
+    // a GraphQL query (the route window's history read) carries its variables with -f; it is a read when it holds no mutation
+    const query = a[0] === 'graphql' && !a.some((x) => /\bmutation\b/.test(x));
+    for (const flag of query ? ['-F', '--field', '--raw-field', '--input'] : ['-f', '-F', '--field', '--raw-field', '--input']) assert.ok(!a.includes(flag), `${flag} in ${a.join(' ')}`);
   }
 });
 
@@ -968,7 +972,9 @@ test('engine report takes no argument', async () => {
 
 test('the example run makes one lane read, with the period start encoded', async () => {
   const r = await runOnce(exampleFolder());
-  const argvs = r.calls.filter((c) => c.args).map((c) => c.args);
+  // the route window's own read (the setting line's history, one paged call per repository) is counted apart
+  assert.strictEqual(r.calls.filter((c) => c.call === 'read the history of a file on main').length, 1);
+  const argvs = r.calls.filter((c) => c.args && c.call !== 'read the history of a file on main').map((c) => c.args);
   assert.deepStrictEqual(argvs, [[
     '--paginate',
     `repos/thn-inc/claude-tweaks/issues?state=closed&labels=size:low&since=${encodeURIComponent('2026-12-09T09:08:01.120Z')}&per_page=100`,
@@ -1434,6 +1440,322 @@ test('a given-back event dated after the period is not in the door block', async
   const r = await runOnce(writtenFolder([planAt(1, 0), givenBackAt('plan', 'network', 0.1, 1), givenBackAt('plan', 'tool', 0.1, 60 * 24 * 40)]));
   assert.ok(r.text.includes('network 1 · tool 0 ·'), r.text);
   assert.ok(r.text.includes('at Plan 1 · at Build 0              spent 0.10 on them'), r.text);
+});
+
+// ---- #7029 Task 2: the medium baseline and the stamps as report inputs ----
+const baseMod = require(path.join(LIB, 'engine', 'baseline'));
+const mediumFull = (size = 'size:medium', weightsDate = EXAMPLE_WEIGHTS.measured) => {
+  const points = tenAt(2.0);
+  return baseMod.committedBaseline({
+    ...baselineOf(points, weightsDate).ok, rule: baseMod.ruleFor(size),
+  });
+};
+const engineOf = (files) => (p) => files[path.basename(p)] ?? null;
+const mediumInputs = (obj) => report.readInputs('/none', { readText: engineOf({ 'baseline-medium.json': JSON.stringify(obj) }), engineDir: '/eng' });
+const decodeWith = (inputs) => report.decode({
+  facts: report.itemFacts([]), weighed: report.weigh([], EXAMPLE_WEIGHTS), weights: { ok: EXAMPLE_WEIGHTS }, baseline: { missing: true }, baselineMedium: inputs.baselineMedium,
+});
+
+test('readInputs reads a valid baseline-medium.json', () => {
+  const inputs = mediumInputs(mediumFull());
+  assert.ok(inputs.baselineMedium.ok);
+  assert.deepStrictEqual(decodeWith(inputs).mediumBase, { median: 2, count: 10, date: '2026-11-30' });
+});
+
+test('a baseline-medium.json with other weights is refused', () => {
+  const m = decodeWith(mediumInputs(mediumFull('size:medium', '2026-11-01'))).mediumBase;
+  assert.match(m.refused, /weights of 2026-11-01 against 2026-11-28/);
+});
+
+test('a thin baseline-medium.json is no baseline', () => {
+  const thin = baseMod.committedBaseline({ ...baselineOf(tenAt(2.0).slice(0, 9)).ok, rule: baseMod.ruleFor('size:medium') });
+  const inputs = mediumInputs(thin);
+  assert.ok(inputs.baselineMedium.ok, JSON.stringify(inputs.baselineMedium));
+  assert.deepStrictEqual(decodeWith(inputs).mediumBase, { thin: 9 });
+});
+
+test('a low-size committed baseline is refused as medium', () => {
+  const inputs = mediumInputs(mediumFull('size:low'));
+  assert.ok(inputs.baselineMedium.invalid);
+  assert.ok(decodeWith(inputs).mediumBase.refused);
+});
+
+test('a low-size committed baseline is refused on its size, which the message names', () => {
+  const inputs = mediumInputs(mediumFull('size:low'));
+  assert.match(inputs.baselineMedium.invalid, /^size must be size:medium, not size:low$/);
+  assert.match(decodeWith(inputs).mediumBase.refused, /baseline-medium\.json is not valid \(size must be size:medium, not size:low\)/);
+});
+
+test('a baseline-medium.json read against a weights.json that is not valid says so, not that there is none', () => {
+  const inputs = mediumInputs(mediumFull());
+  const decodeW = (weights) => report.decode({ facts: report.itemFacts([]), weighed: report.weigh([], null), weights, baseline: { missing: true }, baselineMedium: inputs.baselineMedium }).mediumBase;
+  assert.deepStrictEqual(decodeW({ invalid: 'weights must be an object' }), { refused: 'weights.json is not valid' });
+  assert.deepStrictEqual(decodeW({ missing: true }), { refused: 'no weights file' });
+  assert.deepStrictEqual(decodeW(undefined), { refused: 'no weights file' });
+});
+
+test('no baseline-medium.json is null', () => {
+  const inputs = report.readInputs('/none', { readText: () => null, engineDir: '/eng' });
+  assert.deepStrictEqual(inputs.baselineMedium, { missing: true });
+  assert.strictEqual(decodeWith(inputs).mediumBase, null);
+});
+
+test('readInputs reads scored.json v 2, and names an unreadable one', () => {
+  const ok = report.readInputs('/none', { readText: engineOf({ 'scored.json': JSON.stringify({ v: 2, routes: {} }) }), engineDir: '/eng' });
+  assert.deepStrictEqual(ok.stamps, { ok: true, v: 2, routes: {}, history: {} });
+  const bad = report.readInputs('/none', { readText: engineOf({ 'scored.json': 'nope' }), engineDir: '/eng' });
+  assert.strictEqual(bad.stamps.ok, false);
+  assert.strictEqual(typeof bad.stamps.error, 'string');
+});
+
+// ---- #7029: the route window's blocks, the door and the failing base ----
+const walk5 = require('./fixtures/route-walk5');
+const WALK5_EXPECTED = path.join(__dirname, 'fixtures', 'route-walk5-expected.txt');
+const walkRun = async (opts = {}) => {
+  const walk = walk5.build(opts);
+  dirs.push(walk.root);
+  const out = [];
+  const code = await report.runReport([], { env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now, createGithub: walk.createGithub });
+  return { code, text: out.join(''), walk };
+};
+// from the heading of the first block to the end of the last one
+const routeBlock = (text) => text.slice(text.indexOf('by route ·'), text.indexOf('\n\nevents read')) + '\n';
+const rowOf2 = (text, prefix) => text.split('\n').find((l) => l.startsWith(prefix));
+// a row and the lines that continue it, from column 40
+const rowFull = (text, prefix) => {
+  const all = text.split('\n');
+  const at = all.findIndex((l) => l.startsWith(prefix));
+  let end = at + 1;
+  while (end < all.length && all[end].startsWith(' '.repeat(40))) end += 1;
+  return all.slice(at, end).map((l, i) => (i === 0 ? l : l.trim())).join(' ');
+};
+const walkIso = (t) => new Date(t).toISOString();
+
+test('the walk-5 folder prints walk 5\'s blocks', async () => {
+  const r = await walkRun();
+  assert.strictEqual(r.code, 0);
+  assert.ok(r.text.includes('events read 508 · malformed 0 · of an unknown kind 0'), 'the fixture\'s events are all read');
+  assert.strictEqual(routeBlock(r.text), readText(WALK5_EXPECTED));
+  // placed after "credential waits", before the footer
+  const lines = r.text.split('\n');
+  assert.ok(lines.findIndex((l) => l.startsWith('credential waits')) < lines.findIndex((l) => l.startsWith('by route ·')));
+  assert.ok(lines.findIndex((l) => l.startsWith('the "engine sandbox" check')) < lines.findIndex((l) => l.startsWith('events read')));
+});
+
+test('the walk-5 run reads GitHub with one paged call per repository per kind, and writes nothing', async () => {
+  const r = await walkRun();
+  const per = (call) => r.walk.calls.filter((c) => c.call === call);
+  assert.strictEqual(per('search closed issues and their closing pull requests').length, 2);
+  assert.strictEqual(per('read the claims branch').length, 2, 'once for the lane and the door together');
+  assert.strictEqual(per('list open issues').length, 2);
+  assert.strictEqual(per('search issues').length, 1); // only o/a has a failing-base episode
+  assert.strictEqual(per('list the runs of a workflow').length, 2);
+  for (const c of r.walk.calls) {
+    assert.ok(!c.args.includes('--method') || c.args[c.args.indexOf('--method') + 1] === 'GET', c.call);
+    assert.ok(!c.args.some((a) => /\bmutation\b/.test(a)), c.call);
+  }
+});
+
+test('the setting line merged in one repository only: the one line, and none of the blocks', async () => {
+  const r = await walkRun({ oneRepo: true });
+  assert.ok(r.text.split('\n').includes('the wider route is on in o/a since 2027-01-09; the window opens when it is merged in the second repository'));
+  for (const gone of ['by route ·', 'scoring, all of it', 'all in, for the medium items', 'yours to do, open now', 'the "engine sandbox" check']) assert.ok(!r.text.includes(gone), gone);
+  assert.strictEqual(r.text.split('\n').filter((l) => l === 'the door · same period').length, 1, 'only today\'s door block');
+});
+
+test('the example folder: today\'s lines unchanged and the off line', async () => {
+  const r = await runOnce(exampleFolder());
+  const expected = readText(EXPECTED).split('\n');
+  const upTo = expected.findIndex((l) => l.startsWith('credential waits'));
+  const lines = r.text.split('\n');
+  assert.deepStrictEqual(lines.slice(0, upTo + 1), expected.slice(0, upTo + 1));
+  assert.strictEqual(lines[upTo + 1], 'the wider route is not on in any repository');
+  assert.strictEqual(lines[upTo + 2], '');
+});
+
+test('a setting merge that cannot be read prints the one line with its reason', async () => {
+  const run = reportDeps(exampleFolder(), () => ({ stdout: '', failure: null, status: null }));
+  const create = run.deps.createGithub;
+  run.deps.createGithub = (o) => ({ ...create(o), api: (args, call) => (call === 'read the history of a file on main' ? { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' } : { stdout: '', failure: null, status: null }) });
+  await report.runReport([], run.deps);
+  assert.ok(run.out.join('').split('\n').includes("the setting's merge could not be read: HTTP 502"));
+});
+
+test('no medium baseline: the baseline row says so and the bar and all-in rows print no verdict', async () => {
+  const r = await walkRun({ noMediumBaseline: true });
+  assert.ok(rowOf2(r.text, '  baseline: the session lane, median').endsWith('no baseline for a medium item yet; the bar is not readable'));
+  const bar = rowOf2(r.text, '  the bar: at most one fifth  ');
+  assert.strictEqual(bar, '  the bar: at most one fifth'.padEnd(40) + '0.384 met'.padEnd(12) + '—');
+  assert.ok(!/ met$/.test(rowOf2(r.text, '  ÷ the ')), 'no all-in verdict');
+  assert.ok(!/ met\b/.test(rowOf2(r.text, "  both lanes' spend").slice(40)));
+});
+
+test('the setting merged in one of two served repositories, events in that one only: the one line, not a window on one merge', async () => {
+  const walk = walk5.build({ oneRepo: true });
+  dirs.push(walk.root);
+  const events = path.join(walk.dir, 'events.jsonl');
+  fs.writeFileSync(events, fs.readFileSync(events, 'utf8').split('\n').filter((l) => l.trim() !== '' && JSON.parse(l).repo !== 'o/b').map((l) => l + '\n').join(''));
+  fs.writeFileSync(path.join(walk.dir, 'repositories.json'), JSON.stringify(['o/a', 'o/b']));
+  const out = [];
+  await report.runReport([], { env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now, createGithub: walk.createGithub });
+  const text = out.join('');
+  assert.ok(text.split('\n').includes('the wider route is on in o/a since 2027-01-09; the window opens when it is merged in the second repository'), text);
+  assert.ok(!text.includes('by route ·'));
+});
+
+test('a claims branch that cannot be read: the older-release count says not read, not zero', async () => {
+  const walk = walk5.build();
+  dirs.push(walk.root);
+  const real = walk.createGithub;
+  const out = [];
+  await report.runReport([], {
+    env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now,
+    createGithub: (o) => {
+      const g = real(o);
+      return { ...g, api: (args, call) => (call === 'read the claims branch' ? { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' } : g.api(args, call)) };
+    },
+  });
+  const text = out.join('');
+  const lane = rowFull(text, '  merged by the session lane');
+  assert.match(lane, /an older release not read \(HTTP 502\) · given back \d+$/, lane);
+  assert.ok(!/an older release \d/.test(lane), lane);
+});
+
+test('a baseline-medium.json whose weights differ from weights.json is refused: not valid, no verdicts', async () => {
+  const r = await walkRun({ mediumBaselineWeights: '2026-01-01' });
+  const base = rowOf2(r.text, '  baseline: the session lane, median');
+  assert.match(base, /baseline-medium\.json is not valid \(weights of 2026-01-01 against 2026-11-28\); the bar is not readable$/);
+  assert.ok(!/ met$/.test(rowOf2(r.text, '  ÷ the ')));
+  assert.ok(rowOf2(r.text, '  the bar: at most one fifth  ').endsWith('0.384 met'.padEnd(12) + '—'));
+});
+
+test('each guard flips', async () => {
+  const given = (repo, item, n) => ({ repo, item, kind: 'given-back', at: walkIso(Date.parse('2027-01-20T00:00:00Z') + n * 3600e3), where: 'build', need: 'tool', points: 0 });
+  // one more medium item given back: 5 of 24 given back or stopped
+  const medium = await walkRun({ extra: [given('o/b', 205, 0)] });
+  assert.match(rowOf2(medium.text, '  then given back or stopped'), /guard, medium items: at most 1 in 5 +not met$/);
+  assert.match(rowOf2(medium.text, '  taken by the engine, then given back'), /guard, small items: at most 1 in 10 +met$/);
+  // 4 of 34 small items given back
+  const small = await walkRun({ extra: [given('o/a', 100, 0), given('o/a', 102, 1)] });
+  assert.match(rowOf2(small.text, '  taken by the engine, then given back'), /4 of 34 .*guard, small items: at most 1 in 10 +not met$/);
+  // Build-side and edits left at 0.95 per merged medium item: three more build-side questions
+  const holds = [0, 1, 2].flatMap((n) => [
+    { repo: 'o/a', item: 210, kind: 'held', at: walkIso(Date.parse('2027-01-21T00:00:00Z') + n * 24 * 3600e3), station: 'build', reason: 'gap', text: 'q' },
+    { repo: 'o/a', item: 210, kind: 'decided', at: walkIso(Date.parse('2027-01-21T05:00:00Z') + n * 24 * 3600e3), station: 'build', decision: 'continue', by: 'maintainer' },
+  ]);
+  const together = await walkRun({ extra: holds });
+  assert.match(rowOf2(together.text, '    Build-side and edits left, together'), /0\.95 +guard: at most 0\.9 +not met$/);
+  // one more score of 6.2 points: 2.34 becomes 2.61 against 2.60
+  const all = await walkRun({ extraScore: 6.2 });
+  assert.match(rowOf2(all.text, '  ÷ the 23 of them'), /2\.613 +guard: at most half of 5\.200, 2\.600 +not met$/);
+  assert.match(rowOf2((await walkRun()).text, '  ÷ the 23 of them'), /2\.343 +guard: at most half of 5\.200, 2\.600 +met$/);
+});
+
+test('the failing-base issue the marker names gets its ready time though bases.json names no issue', async () => {
+  const r = await walkRun({ noFixRuns: true });
+  const row = rowFull(r.text, 'main failed in the engine');
+  assert.match(row, /issue #6990 · ready after 40 min · not fixed by the session lane yet/);
+  assert.strictEqual(r.walk.calls.filter((c) => c.call === 'search issues').length, 1, 'one search for the markers');
+  assert.match(rowOf2(r.text, '  other acts asked of you'), /a failing-base issue made ready 1 /);
+});
+
+test('two fix runs under the issue print 2 rounds; points are the rows\' sum, or not recorded', async () => {
+  const none = await walkRun({ fixRows: [{}, {}] });
+  assert.match(rowFull(none.text, 'main failed in the engine'), /fixed by the session lane in 2 rounds, points not recorded/);
+  const pointed = await walkRun({ fixRows: [{ points: 0.5 }, { points: 0.25 }] });
+  assert.match(rowFull(pointed.text, 'main failed in the engine'), /in 2 rounds, 0\.75 points/);
+});
+
+test('the check\'s runs read failing: its row says not read and every other row prints', async () => {
+  const r = await walkRun({ checkRunsFail: true });
+  assert.strictEqual(rowOf2(r.text, 'the "engine sandbox" check'), 'the "engine sandbox" check              not read (HTTP 502)');
+  const expected = readText(WALK5_EXPECTED).split('\n');
+  const sandbox = expected.findIndex((l) => l.startsWith('the "engine sandbox" check'));
+  assert.deepStrictEqual(routeBlock(r.text).split('\n').slice(0, sandbox), expected.slice(0, sandbox));
+});
+
+test('a repository without the setting line adds nothing to the medium column', async () => {
+  const at = (t) => walkIso(Date.parse(t));
+  const extra = [
+    { repo: 'o/c', item: 500, kind: 'planned', at: at('2027-01-15T00:00:00Z'), process: 'build-an-item@1', route: 'medium', stations: ['schedule'], card: 'c1', models: {}, mode: 'loop' },
+    { repo: 'o/c', item: 500, kind: 'finished', at: at('2027-01-16T00:00:00Z'), station: 'merge', step: 'land', try: 1, outcome: 'passed' },
+  ];
+  const r = await walkRun({ noSetting: ['o/c'], extra });
+  assert.strictEqual(routeBlock(r.text), readText(WALK5_EXPECTED));
+});
+
+test('a medium item merged by the engine in each repository before the later setting merge counts toward the 20', async () => {
+  const r = await walkRun();
+  const landed = r.walk.events.filter((e) => e.kind === 'finished' && e.step === 'land' && e.item >= 200 && e.item < 220);
+  const before = landed.filter((e) => Date.parse(e.at) < walk5.START);
+  assert.deepStrictEqual([...new Set(before.map((e) => e.repo))].sort(), ['o/a', 'o/b']);
+  assert.ok(rowOf2(r.text, '  merged by the engine').startsWith('  merged by the engine                  31          20          6'));
+});
+
+test('after the window\'s end the scoring block is still printed and the all-in row prints no guard verdict', async () => {
+  const r = await walkRun({ now: walk5.END + 86400000 });
+  assert.ok(r.text.includes('scoring, all of it, before the switch-on and since'));
+  assert.ok(rowOf2(r.text, 'by route ·').endsWith('· the window ended 2027-01-30'));
+  assert.match(rowOf2(r.text, '  ÷ the 23 of them'), /2\.343 +guard: at most half of 5\.200, 2\.600$/);
+});
+
+test('a GitHub that cannot be reached for the lane: its rows say not read and the others print', async () => {
+  const walk = walk5.build();
+  dirs.push(walk.root);
+  const real = walk.createGithub;
+  const out = [];
+  await report.runReport([], {
+    env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now,
+    createGithub: (o) => {
+      const g = real(o);
+      return { ...g, api: (args, call) => (call === 'search closed issues and their closing pull requests' ? { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' } : g.api(args, call)) };
+    },
+  });
+  const text = out.join('');
+  assert.strictEqual(rowOf2(text, '  merged by the session lane'), '  merged by the session lane            not read (HTTP 502)');
+  assert.match(rowFull(text, "  the session lane's, by reason"), /^  the session lane's, by reason +a screen path 14 · /, 'the door row comes from the events, not the lane');
+  assert.match(rowOf2(text, '  merged by the engine'), /31 +20 +6$/);
+  assert.ok(rowOf2(text, 'the "engine sandbox" check').includes('required since it landed, 2026-12-16'));
+});
+
+test('bases.json that cannot be read: red while the base passed says not read, the sandbox row\'s other counts print', async () => {
+  const walk = walk5.build();
+  dirs.push(walk.root);
+  fs.writeFileSync(path.join(walk.dir, 'bases.json'), '{ not json');
+  const out = [];
+  await report.runReport([], { env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now, createGithub: walk.createGithub });
+  const row = rowFull(out.join(''), 'the "engine sandbox" check');
+  assert.match(row, /red before a merge on 3 pull requests · red while the base passed on the engine's machine not read \(bases\.json does not parse\) · red on main after a release 0$/, row);
+});
+
+test('red while the base passed counts the passes bases.json keeps, not the base a cleared wait names', async () => {
+  const [p1, p2] = ['d'.repeat(40), 'e'.repeat(40)];
+  const passes = [{ base: p1, at: '2027-01-22T00:00:00.000Z' }, { base: p2, at: '2027-01-23T00:00:00.000Z' }];
+  // the cleared wait's base is the failing base itself: a red run there is no red while the base passed
+  const r = await walkRun({ passes, mainRuns: [p1, p2, walk5.BASE_FAILED, 'f'.repeat(40)] });
+  assert.ok(r.walk.events.some((e) => e.kind === 'cleared' && e.base === walk5.BASE_FAILED));
+  assert.match(rowFull(r.text, 'the "engine sandbox" check'), /red while the base passed on the engine's machine 2 · /);
+});
+
+test('the route block judges by the small baseline only when the bar reads it', () => {
+  const facts = report.itemFacts([]);
+  const window = { state: 'on', start: '2027-01-12T00:00:00.000Z', earliest: '2027-01-12T00:00:00.000Z', end: '2027-02-09T00:00:00.000Z', open: true, repos: ['o/r'] };
+  const reads = { window, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, claims: [], editLeftOpen: [], readyAt: new Map(), acts: {}, bases: { notRead: 'x' }, sandbox: { notRead: 'x' }, engineRelease: '6.1.0', markerIssues: new Map(), setAside: new Map() };
+  const w = { measured: '2026-11-28' };
+  const good = { median: 2, thin: false, weights: '2026-11-28' };
+  const smallBase = (input) => report.routeBlocks({ input: { totalOf: () => 0, workerEvents: () => [], mediumBase: null, ...input }, facts, stamps: null, reads, now: '2027-01-20T00:00:00.000Z' }).route.small.baseline;
+  assert.strictEqual(smallBase({ w, b: good }), 2);
+  assert.strictEqual(smallBase({ w, b: { ...good, thin: true } }), null, 'a thin baseline');
+  assert.strictEqual(smallBase({ w, b: { ...good, weights: '2026-01-01' } }), null, 'weighed with other weights');
+  assert.strictEqual(smallBase({ w: null, b: good }), null, 'no weights: the spend is tokens');
+  assert.strictEqual(smallBase({ w, b: null }), null, 'no baseline');
+});
+
+test('a report with no loop period still prints the route window\'s line', async () => {
+  const r = await runOnce(writtenFolder([{ repo: 'o/r', item: 1, kind: 'planned', ...KIND_FIELDS.planned, mode: 'named', minutes: 0 }]));
+  const lines = r.text.split('\n');
+  assert.strictEqual(lines[0], 'the loop has taken no item yet');
+  assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('credential waits')) + 1], 'the wider route is not on in any repository');
 });
 
 const pointsDir = (text) => { const d = tmp(); if (text !== null) fs.writeFileSync(path.join(d, 'weights.json'), text); return d; };

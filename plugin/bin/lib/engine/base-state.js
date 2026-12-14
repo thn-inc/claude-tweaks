@@ -35,25 +35,25 @@ const emptyState = () => ({ v: 1, repos: {} });
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const fileOf = (dir) => path.join(dir, BASES_FILE);
 
-// -> { state, blocked }: blocked is true for a file that exists but may not be read or written over.
+// -> { state, blocked, reason? }: blocked is true for a file that exists but may not be read or written over (reason says why).
 function load(dir, say) {
   const file = fileOf(dir);
   let text;
   // a link or a non-file is refused, not followed, as every other engine state file is
   try { text = files.readText(file); } catch {
     sayOnce(say, file + ':unreadable', `${BASES_FILE} cannot be read: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} cannot be read` };
   }
   if (text === null) return { state: emptyState(), blocked: false };
   let parsed;
   try { parsed = JSON.parse(text); } catch { parsed = undefined; }
   if (parsed === undefined || !isObject(parsed)) {
     sayOnce(say, file + ':unparseable', `${BASES_FILE} does not parse: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} does not parse` };
   }
   if (parsed.v !== 1 || !isObject(parsed.repos)) {
     sayOnce(say, file + ':version', `${BASES_FILE} is of another version: the engine treats it as empty and leaves it alone`);
-    return { state: emptyState(), blocked: true };
+    return { state: emptyState(), blocked: true, reason: `${BASES_FILE} is of another version` };
   }
   // #7101: a saved tests failure with no named test reads as one NO_TEST_LINE (in memory; any later update writes it back)
   for (const entry of Object.values(parsed.repos)) {
@@ -63,6 +63,8 @@ function load(dir, say) {
 }
 
 const readBases = (dir, { say = noSay } = {}) => load(dir, say).state;
+// -> { state } | { notRead: reason } for a file that exists and may not be read (a missing file is an empty state)
+const readBasesChecked = (dir) => { const r = load(dir, noSay); return r.blocked ? { notRead: r.reason } : { state: r.state }; };
 
 // Re-reads, applies `change` to the repository's entry and writes; false when the file may not be written over.
 function update(dir, repo, say, change) {
@@ -87,8 +89,13 @@ function comparablePass(entry, { command, install }) {
 
 const timeOf = (v) => (typeof v === 'number' ? v : Date.parse(v));
 
+// How long `passes` keeps a recorded pass, from the newest one: the report counts the sandbox check's red runs at a base that passed
+// here against them, over a window of four weeks.
+const PASSES_KEPT_MS = 60 * 24 * 3600e3;
+
 // A pass is the newest in time, whichever base it ran: an older one does not replace it. A recorded pass made with another
-// command counts as none, so it is replaced.
+// command counts as none, so it is replaced. Each recorded pass is also kept in `passes` ({ base, at }, oldest first, newest last), the passes
+// of the last 60 days; an engine of an earlier release reads past the field and leaves it as it is.
 function recordPass(dir, repo, { base, endedAt, command, install = null, machine }, { say = noSay } = {}) {
   if (!Number.isFinite(timeOf(endedAt))) {
     sayOnce(say, fileOf(dir) + ':endedAt', `${BASES_FILE}: a pass with no usable end time was not recorded`);
@@ -97,7 +104,13 @@ function recordPass(dir, repo, { base, endedAt, command, install = null, machine
   return update(dir, repo, say, (entry) => {
     const kept = comparablePass(entry, { command, install });
     if (kept && !(timeOf(endedAt) > timeOf(kept.at))) return false;
-    entry.lastPass = { base, at: files.isoOf(timeOf(endedAt)), command, install, machine };
+    const at = files.isoOf(timeOf(endedAt));
+    entry.lastPass = { base, at, command, install, machine };
+    const passes = (Array.isArray(entry.passes) ? entry.passes : []).filter((p) => isObject(p) && typeof p.base === 'string' && Number.isFinite(Date.parse(p.at)));
+    passes.push({ base, at });
+    passes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const newest = Date.parse(passes[passes.length - 1].at);
+    entry.passes = passes.filter((p) => Date.parse(p.at) >= newest - PASSES_KEPT_MS);
     return true;
   });
 }
@@ -537,7 +550,7 @@ function sweepCopies(dir, repos) {
 }
 
 module.exports = {
-  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, fixRunsOf, recordFixRun, dropFixRun, machineFacts,
+  BASE_RETRY_MS, BASES_FILE, NO_TEST_LINE, namedTests, readBases, readBasesChecked, recordPass, comparablePass, recordFailing, recordIssue, closePendingOf, retryPendingClose, clearFailing, failingOf, fixRunsOf, recordFixRun, dropFixRun, machineFacts,
   testIdOf, verdictKey, failingCount, itemsHeld, failingBlock, waitingText, clearedText, baseDirOf,
   runBaseAt, factLines, judgeFailingBase, enterFailing, syncWaits, baseRunDue, retryFailing, sweepCopies, installOf,
 };
