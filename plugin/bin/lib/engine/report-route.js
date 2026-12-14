@@ -7,6 +7,10 @@ const { GithubError, NoCredentialError, checkSlug } = require('./claim');
 const pulls = require('./pulls');
 const { parseFlatLines } = require('../policy-schema');
 const baseline = require('./baseline');
+const { sessionClaims } = require('./claim-history');
+const { isOlderRelease } = require('../issues/claims');
+const { isReleaseVersion } = require('../plugin-version');
+const { markerNeed, lastLine } = require('./given-back-marker');
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 const MEDIUM_LANDS = 20;
@@ -83,6 +87,96 @@ function readWindow({ githubFor, repos, mediumLands, now }) {
     }
   }
   return windowOf({ merges, mediumLands, now });
+}
+
+const LANE_QUERY = 'query($q:String!,$endCursor:String){ search(query:$q, type:ISSUE, first:50, after:$endCursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on Issue{ number closedAt stateReason parent{ number } labels(first:20){ nodes{ name } } timelineItems(itemTypes:[CLOSED_EVENT], last:1){ nodes{ ... on ClosedEvent{ closer{ __typename ... on PullRequest{ number merged mergedAt } } } } } comments(last:100){ nodes{ body author{ login } } } } } } }';
+const SIZE_OF = { 'size:low': 'small', 'size:medium': 'medium' };
+
+// One repository's closed-as-completed issues since `since` (a date), paged: -> [issue node]. Throws the client's error.
+function closedIssues({ github, slug, since }) {
+  checkSlug(slug);
+  const what = `the closed issues of ${slug}`;
+  const q = `repo:${slug} is:issue is:closed reason:completed closed:>=${String(since).slice(0, 10)}`;
+  const nodes = [];
+  let cursor = null;
+  for (;;) {
+    const out = pulls.must(github, what, ['graphql', '-f', `query=${LANE_QUERY}`, '-f', `q=${q}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'search closed issues and their closing pull requests');
+    const page = pulls.json(what, out);
+    const errors = page && Array.isArray(page.errors) ? page.errors : [];
+    if (errors.length) throw new GithubError(what, errors.map((e) => (e && e.message) || 'an error').join('; ').replace(/\s+/g, ' '));
+    const search = page && page.data && page.data.search;
+    if (!search || !Array.isArray(search.nodes)) throw new GithubError(what, 'GitHub answered without the search');
+    nodes.push(...search.nodes.filter((n) => n && Number.isInteger(n.number)));
+    const info = search.pageInfo;
+    if (!info || info.hasNextPage !== true) break;
+    if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there is more without a cursor to read it');
+    cursor = info.endCursor;
+  }
+  return nodes;
+}
+
+// The session lane's merges from GitHub (#7029): per repository, the issues closed as completed whose closer is a merged pull request,
+// closed in [since, until], sized `size:low` or `size:medium`, and not merged by the engine (`engineMerged`: a Set of `${slug}#${number}` keys).
+// -> { bySize: { small, medium }, givenBack } | { notRead: reason }; an entry is { key, number, closedAt, order, olderRelease, givenBack }.
+// Given back: the key is in `givenBackKeys`, or an engine comment's last line is the issue's marker (only the last 100 comments are read, the
+// event still counts older ones). `givenBack` lists every given-back key of a repository in the window that the engine did not merge, closed or open.
+// olderRelease: the issue's claim has no release or an older one than `engineRelease`; null when the claims could not be read.
+function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys, engineRelease }) {
+  const merged = new Set(engineMerged);
+  const given = new Set(givenBackKeys);
+  const sinceMs = Date.parse(since);
+  const untilMs = Date.parse(until);
+  const bySize = { small: [], medium: [] };
+  const givenBack = [];
+  for (const repo of repos) {
+    const github = githubFor(repo);
+    let nodes;
+    try {
+      nodes = closedIssues({ github, slug: repo, since });
+    } catch (err) {
+      if (err instanceof GithubError || err instanceof NoCredentialError) return { notRead: err.status ? `HTTP ${err.status}` : err.message };
+      throw err;
+    }
+    let claims = null; // issue number -> the newest claim, null when unread
+    const claimsOf = () => {
+      if (claims !== null) return claims;
+      try {
+        claims = new Map();
+        for (const c of sessionClaims(github, repo, { since })) if (!claims.has(c.issue)) claims.set(c.issue, c);
+      } catch (err) {
+        if (err instanceof GithubError || err instanceof NoCredentialError) claims = false;
+        else throw err;
+      }
+      return claims;
+    };
+    const repoName = repo.split('/')[1];
+    const isMine = github.engineMatcher(repo);
+    const seen = new Set();
+    for (const n of nodes) {
+      const key = `${repo}#${n.number}`;
+      const closer = n.timelineItems && Array.isArray(n.timelineItems.nodes) && n.timelineItems.nodes[0] && n.timelineItems.nodes[0].closer;
+      const size = (n.labels && Array.isArray(n.labels.nodes) ? n.labels.nodes : []).map((l) => SIZE_OF[l && l.name]).find(Boolean);
+      const closedMs = Date.parse(n.closedAt);
+      if (!size || merged.has(key) || !closer || closer.__typename !== 'PullRequest' || closer.merged !== true || !(closedMs >= sinceMs && closedMs <= untilMs)) continue;
+      const comments = n.comments && Array.isArray(n.comments.nodes) ? n.comments.nodes : [];
+      const marked = comments.some((c) => c && c.author && isMine(c.author.login) && markerNeed(lastLine(c.body), repoName, n.number) !== null);
+      const isGiven = given.has(key) || marked;
+      const all = claimsOf();
+      const claim = all === false ? undefined : all.get(n.number);
+      let older = null;
+      if (all !== false) older = !claim || !isReleaseVersion(claim.release) || !isReleaseVersion(engineRelease) ? true : isOlderRelease(claim.release, engineRelease);
+      const entry = { key, number: n.number, closedAt: n.closedAt, order: n.parent && Number.isInteger(n.parent.number) ? n.parent.number : null, olderRelease: older, givenBack: isGiven };
+      bySize[size].push(entry);
+      seen.add(key);
+      if (isGiven) givenBack.push(entry);
+    }
+    // a given-back item the search did not return (its issue is still open, or closed some other way) counts only as given back
+    for (const key of given) {
+      if (seen.has(key) || merged.has(key) || key.split('#')[0] !== repo) continue;
+      givenBack.push({ key, number: Number(key.split('#')[1]), closedAt: null, order: null, olderRelease: null, givenBack: true });
+    }
+  }
+  return { bySize, givenBack };
 }
 
 // The route an item took: its planned event's `route`, small when it names none.
@@ -233,4 +327,4 @@ function routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small
   return { small: column('small', small), medium: column('medium', medium), parts };
 }
 
-module.exports = { routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

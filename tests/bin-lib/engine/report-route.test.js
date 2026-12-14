@@ -310,3 +310,102 @@ test('ceilings, reads cut, cache share and dearest', () => {
 test('a window that is not on gives no figures', () => {
   assert.strictEqual(figs([], { window: { state: 'off' } }), null);
 });
+
+// ---- readLane (#7029 Task 4)
+const { claimCommitMessage } = require(path.join(LIB, '..', 'issues', 'claims'));
+const LANE_CALL = 'search closed issues and their closing pull requests';
+const closer = (merged) => ({ __typename: 'PullRequest', number: 9, merged, mergedAt: merged ? '2027-01-15T00:00:00Z' : null });
+const lnode = (number, o = {}) => ({
+  number, closedAt: o.closedAt || '2027-01-15T10:00:00Z', stateReason: 'COMPLETED', parent: o.order ? { number: o.order } : null,
+  labels: { nodes: [{ name: o.size || 'size:medium' }] },
+  timelineItems: { nodes: [{ closer: o.closer === undefined ? closer(true) : o.closer }] },
+  comments: { nodes: o.comments || [] },
+});
+const marker = (n, need = 'large', repoName = 'b') => `The engine gives this item back.\n<!-- engine-given-back ${repoName}#${n} ${need} -->`;
+function lane({ nodes = [], fail, claims = {}, claimsFail, pageSize = 100 }) {
+  const calls = [];
+  return {
+    calls,
+    engineMatcher: () => (login) => login === 'engine',
+    api(args, call) {
+      calls.push({ args, call });
+      if (call === 'read the claims branch') {
+        if (claimsFail) return { stdout: null, failure: 'x', status: 500, error: 'HTTP 500' };
+        return { stdout: Object.keys(claims).map((n) => JSON.stringify({ sha: 'sha' + n, message: claimCommitMessage(Number(n)), date: '2027-01-14T00:00:00Z' })).join('\n'), failure: null, status: null };
+      }
+      if (call === 'read the claim') {
+        const n = args[0].match(/claims\/(?:.*?)(\d+)/)[1];
+        return { stdout: JSON.stringify({ content: JSON.stringify(claims[n]), sha: 's' }), failure: null, status: null };
+      }
+      assert.strictEqual(call, LANE_CALL);
+      if (fail) return { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' };
+      const cur = args.find((a) => a.startsWith('endCursor='));
+      const from = cur ? Number(cur.slice('endCursor='.length)) : 0;
+      const more = from + pageSize < nodes.length;
+      return { stdout: JSON.stringify({ data: { search: { pageInfo: { hasNextPage: more, endCursor: String(from + pageSize) }, nodes: nodes.slice(from, from + pageSize) } } }), failure: null, status: null };
+    },
+  };
+}
+const readIt = (g, o = {}) => rr.readLane({ githubFor: () => g, repos: ['a/b'], since: '2027-01-10T00:00:00Z', until: '2027-02-01T00:00:00Z', engineMerged: new Set(), givenBackKeys: new Set(), engineRelease: '6.197.0', ...o });
+const keysOf = (l) => l.bySize.medium.map((x) => x.key);
+
+test('readLane: a given-back medium item closed by a merged session PR counts in merged and in given back', () => {
+  const l = readIt(lane({ nodes: [lnode(5, { order: 77 })] }), { givenBackKeys: new Set(['a/b#5']) });
+  assert.deepStrictEqual(keysOf(l), ['a/b#5']);
+  assert.strictEqual(l.bySize.medium[0].order, 77);
+  assert.strictEqual(l.bySize.medium[0].givenBack, true);
+  assert.deepStrictEqual(l.givenBack.map((x) => x.key), ['a/b#5']);
+});
+
+test('readLane: small and medium split by size label, other sizes and times are left out', () => {
+  const l = readIt(lane({ nodes: [lnode(1, { size: 'size:low' }), lnode(2), lnode(3, { size: 'size:high' }), lnode(4, { closedAt: '2027-01-09T00:00:00Z' }), lnode(6, { closedAt: '2027-02-02T00:00:00Z' })] }));
+  assert.deepStrictEqual(l.bySize.small.map((x) => x.key), ['a/b#1']);
+  assert.deepStrictEqual(keysOf(l), ['a/b#2']);
+  assert.strictEqual(l.bySize.small[0].order, null);
+});
+
+test('readLane: an engine-merged issue is left out', () => {
+  assert.deepStrictEqual(keysOf(readIt(lane({ nodes: [lnode(5), lnode(6)] }), { engineMerged: new Set(['a/b#5']) })), ['a/b#6']);
+});
+
+test('readLane: a closer that did not merge, or is no pull request, is left out', () => {
+  assert.deepStrictEqual(keysOf(readIt(lane({ nodes: [lnode(5, { closer: closer(false) }), lnode(6, { closer: null }), lnode(7, { closer: { __typename: 'Commit' } })] }))), []);
+});
+
+test('readLane: the marker comment alone marks given back', () => {
+  const l = readIt(lane({ nodes: [lnode(5, { comments: [{ body: marker(5), author: { login: 'engine' } }] })] }));
+  assert.strictEqual(l.bySize.medium[0].givenBack, true);
+  assert.deepStrictEqual(l.givenBack.map((x) => x.key), ['a/b#5']);
+});
+
+test('readLane: a marker comment by another account, or for another issue, does not', () => {
+  const l = readIt(lane({ nodes: [lnode(5, { comments: [{ body: marker(5), author: { login: 'someone' } }] }), lnode(6, { comments: [{ body: marker(5), author: { login: 'engine' } }] })] }));
+  assert.deepStrictEqual(l.bySize.medium.map((x) => x.givenBack), [false, false]);
+  assert.deepStrictEqual(l.givenBack, []);
+});
+
+test('readLane: a given-back item whose issue is still open counts only in given back', () => {
+  const l = readIt(lane({ nodes: [] }), { givenBackKeys: new Set(['a/b#8', 'c/d#9']) });
+  assert.deepStrictEqual(l.bySize, { small: [], medium: [] });
+  assert.deepStrictEqual(l.givenBack.map((x) => x.key), ['a/b#8']); // c/d is no repository of the window
+});
+
+test('readLane: pages are followed and one search is made per repository', () => {
+  const g = lane({ nodes: [lnode(1), lnode(2), lnode(3)], pageSize: 2 });
+  assert.deepStrictEqual(keysOf(readIt(g)), ['a/b#1', 'a/b#2', 'a/b#3']);
+  assert.strictEqual(g.calls.filter((c) => c.call === LANE_CALL).length, 2);
+  assert.ok(g.calls[0].args.some((a) => a === 'q=repo:a/b is:issue is:closed reason:completed closed:>=2027-01-10'));
+});
+
+test('readLane: a claim with no release is an older release, a newer one is not, a claim read failing is null', () => {
+  const nodes = [lnode(5), lnode(6), lnode(7)];
+  const claims = { 5: { runId: 'r', claimedAt: 'x' }, 6: { runId: 'r', release: '6.197.0' } };
+  const l = readIt(lane({ nodes, claims }));
+  assert.deepStrictEqual(l.bySize.medium.map((x) => x.olderRelease), [true, false, true]);
+  const down = readIt(lane({ nodes, claimsFail: true }));
+  assert.deepStrictEqual(down.bySize.medium.map((x) => x.olderRelease), [null, null, null]);
+});
+
+test('readLane: a search that fails is not read', () => {
+  assert.deepStrictEqual(readIt(lane({ fail: true })), { notRead: 'HTTP 502' });
+});
