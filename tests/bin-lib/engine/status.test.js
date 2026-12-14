@@ -429,6 +429,20 @@ test('a medium item at Build shows build · task n of m; an unreadable plan show
   assert.strictEqual(line(), '  acme/widgets #7   build · implement   at its checkpoint', 'small route unchanged');
 });
 
+test('a running task worker shows build · task n of m with its try and times as a build · implement row does (#7023)', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  w.alivePids.add(w.pid);
+  const cp = w.cp();
+  const task = (n) => ({ n, title: `Task ${n}`, files: [], doneWhen: [], tests: [], after: [], needs: [] });
+  fs.writeFileSync(path.join(w.itemDir, 'plan.json'), JSON.stringify({ v: 1, tasks: [1, 2, 3].map(task) }));
+  const started = w.events().filter((e) => e.kind === 'started' && e.item === 7).pop();
+  const hh = (iso) => iso.slice(11, 16);
+  const tail = `try ${cp.worker.try}   started ${hh(started.at)}, due by ${hh(started.due)}`;
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, route: 'medium', worker: { ...cp.worker, step: 'build.task' }, last: { ...shapes.STEPS.TASK, try: 0 }, tasks: { current: 2, built: [1], trips: {}, itemTrips: 0, from: null } }, now(w));
+  assert.strictEqual(parts(ask(w)).sections[1], `  acme/widgets #7   build · task 2 of 3   ${tail}`);
+});
+
 const WINDOWED = { verdict: 'accept', afterAccept: { until: '2026-12-14T10:00:00.000Z', offers: ['change', 'take-out'] }, reviewed: false, held: null };
 
 test('AC12.1: an item with verdict accept and a future afterAccept prints no row under working or waiting on you', async (t) => {

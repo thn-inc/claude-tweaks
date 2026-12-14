@@ -538,7 +538,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       // the deputy's call writes no `started` event: its own start is on the worker record, and it has no due time
       const own = cp.worker.step === 'deputy.call';
       const started = own ? { at: cp.worker.started } : lastOf(log, 'started', it);
-      working.push(row(name, collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`, ...orderCell(it)));
+      working.push(row(name, cp.route === 'medium' && cp.worker.step === 'build.task' ? taskStep(dir, it, cp) : collapse(cp.worker.step, 60).replace('.', ' · '), `try ${cp.worker.try}`, own ? `started ${hhmm(started.at)}` : `started ${hhmm(started && started.at)}, due by ${hhmm(started && started.due)}`, ...orderCell(it)));
     } else if (ours) {
       working.push(row(name, 'test · affected', 'running', ...orderCell(it)));
     } else {
