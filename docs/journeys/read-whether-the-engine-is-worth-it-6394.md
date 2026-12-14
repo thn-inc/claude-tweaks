@@ -2,6 +2,9 @@
 files:
   - plugin/bin/engine.js
   - plugin/bin/lib/engine/report.js
+  - plugin/bin/lib/engine/report-route.js
+  - tests/bin-lib/engine/fixtures/route-walk5.js
+  - tests/bin-lib/engine/fixtures/route-walk5-expected.txt
   - plugin/bin/lib/engine/baseline.js
   - plugin/bin/lib/engine/period.js
   - tests/bin-lib/engine/report.test.js
@@ -84,6 +87,18 @@ files:
   - A GitHub call that writes.
   - `v6 session lane not read` with no reason.
 
+### 5. Read the route window's blocks
+- **URL:** the lines after `credential waits`, from `by route · since the setting was merged in …` to the `"engine sandbox" check` row
+- **Action:** read the small and medium columns side by side, then the scoring and all-in rows, the door and the failing-base rows.
+- **Should feel:** that the door's cost is on the page: what the engine gave back, what the session lane then cost, and what is waiting on you now.
+- **Should understand:**
+  - The window has its own dates, printed in its heading: it starts when the setting line is merged in the second repository. With the line in one repository only the report prints the one line `the wider route is on in {repository} since {date}; the window opens when it is merged in the second repository`, with it in none `the wider route is not on in any repository`.
+  - Each guard row ends in `met` or `not met`; the bar and all-in rows print no verdict when the medium baseline is missing or refused.
+  - A row whose source cannot be read prints `not read ({reason})` and the others still print.
+- **Red flags:**
+  - A guard row that reads `not met` and is read as `met`.
+  - A `points not recorded` that should carry a number: the fix runs of `bases.json` hold no `points`.
+
 ## Origin
 - Created during the build of #6394 (run `2026-12-01T054216-record-6394`). It added `engine report`, the one place the engine's points are worked out.
 - Updated during the build of #6395 (run `2026-12-02T063053-spec-6395`). The old merge check's verdicts, the admission comparison and the new period after `another` now show in the report.
@@ -92,3 +107,4 @@ files:
 - Updated during the build of #6814 (run `2026-12-08T124653-spec-6814`): step 3 says the stand-ins measure block follows the "answered for you" block.
 - Updated at wrap-up of #6815 (run `2026-12-08T154436-spec-6815`): step 3 says the "answered for you" block lists the deputy's answers, the `deputy · last 7 days` block follows the stand-ins measure blocks, and the deputy's calls stay out of the step figures.
 - Updated at wrap-up of #6957 (run `2026-12-11T081511-spec-6957`): step 3 says the report's two branch-figure lines sit between the guards and the "answered for you" block.
+- Updated during the build of #7029 (run `2026-12-14T124128-spec-7029`): step 5 says the report prints the route window's blocks, the door and the failing-base rows after the credential line.

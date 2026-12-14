@@ -14,6 +14,8 @@ const identity = require('./identity');
 const measureLib = require('./measure');
 const deputyDay = require('./deputy-day');
 const stamps = require('./stamps');
+const routeLib = require('./report-route');
+const baseState = require('./base-state');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -613,7 +615,7 @@ function branchFigures({ facts, inWindow }) {
 
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
-function figures({ facts, weighed, weights, baseline: base, baselineMedium = null, process: proc, verdicts = null, comparison = null, now }) {
+function figures({ facts, weighed, weights, baseline: base, baselineMedium = null, stamps: stampsRead = null, route: routeReads = null, process: proc, verdicts = null, comparison = null, now }) {
   const input = decode({ facts, weighed, weights, baseline: base, baselineMedium });
   const { measure, verdictOf } = measureFigures(input);
   const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
@@ -626,7 +628,9 @@ function figures({ facts, weighed, weights, baseline: base, baselineMedium = nul
   const stands = standsFigures({ facts, weighed, now, repos: [...new Set([...repos, ...marked])], withCount: true });
   // the door block counts the period's given-back events and prints under "the door · same period": with no period there is
   // nothing to count against, so it is null and render prints no door lines
-  return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), door: input.period ? givenBackCounts(facts.events.filter((e) => input.inWindow(ms(e)))) : null, ...laneFigures(input) };
+  return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), door: input.period ? givenBackCounts(facts.events.filter((e) => input.inWindow(ms(e)))) : null, ...laneFigures(input),
+    // the route window's blocks (#7029): null until the readers ran, else report-route.js's figures from what they read
+    route: routeReads === null ? null : routeLib.routeAll({ facts, window: routeReads.window, totalOf: input.totalOf, workerEvents: input.workerEvents, blockTokens, small: input.b, medium: input.mediumBase, stamps: stampsRead, reads: routeReads, now: new Date(now).toISOString() }) };
 }
 
 // ---- the render ----
@@ -828,6 +832,11 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
   if (credential.taken === 0) out.push("credential waits: not measured, the loop took no item under the hub's identity");
   else out.push(`credential waits with the hub reachable: ${credential.reachable} (with the hub unreachable: ${credential.unreachable}; items the loop took under the hub's identity: ${credential.taken})`);
+  // the route window's blocks (#7029), or the one line the window's state gives
+  if (fig.route) {
+    if (fig.route.window.state === 'on') out.push('');
+    out.push(...routeLib.routeLines(fig.route, { safe }));
+  }
   out.push('');
 
   for (const c of orderChanges(readResult.events)) {
@@ -997,26 +1006,72 @@ function repoHosts(dir, deps) {
   return hosts;
 }
 
+// The route window's readers (#7029): the window from each repository's setting merge, then, when it is on, every GitHub read the blocks need, one paged
+// call per repository per kind. A read that fails is { notRead } for its own rows; -> { window, ...reads } | null when the events name no repository.
+function readRoute({ facts, inputs, dir, githubFor, now }) {
+  const nowIso = new Date(now).toISOString();
+  const repos = [...new Set(facts.events.filter((e) => e.kind !== 'counted' && typeof e.repo === 'string').map((e) => e.repo))].sort();
+  if (repos.length === 0) return null;
+  const items = [...facts.items.values()];
+  const mediumLands = [];
+  for (const f of items) {
+    const land = f.takenAt !== null && routeLib.routeOf(f) === 'medium' ? f.events.find(isLand) : undefined;
+    if (land) mediumLands.push({ repo: f.repo, at: land.at });
+  }
+  const window = routeLib.readWindow({ githubFor, repos, mediumLands, now: nowIso });
+  if (window.state !== 'on') return { window };
+  const endMs = Date.parse(window.end);
+  const earliestMs = Date.parse(window.earliest);
+  const engineRelease = files.engineVersion();
+  const claims = routeLib.readSessionClaims({ githubFor, repos, since: window.earliest });
+  const lane = routeLib.readLane({
+    githubFor, repos, since: window.earliest, until: new Date(Math.min(endMs, Date.parse(nowIso))).toISOString(),
+    engineMerged: items.filter((f) => f.events.some(isLand)).map((f) => f.key),
+    givenBackKeys: items.filter((f) => f.events.some((e) => e.kind === 'given-back' && ms(e) >= earliestMs && ms(e) <= endMs)).map((f) => f.key),
+    engineRelease, claimRows: claims,
+  });
+  const editLeftOpen = routeLib.readEditLeft({ githubFor, repos });
+  // the failing-base issues bases.json names (the open one, and every one a fix run is recorded under): the times they were made ready
+  const read = baseState.readBasesChecked(dir);
+  const entries = read.state ? Object.entries(read.state.repos) : [];
+  const numbers = [];
+  for (const [slug, e] of entries) {
+    if (e && e.failing && Number.isInteger(e.failing.issue)) numbers.push({ slug, number: e.failing.issue });
+    for (const key of Object.keys((e && e.fixRuns) || {})) if (Number.isInteger(Number(key))) numbers.push({ slug, number: Number(key) });
+  }
+  const readyAt = routeLib.readyAtOf({ githubFor, issues: numbers.filter((x, i) => numbers.findIndex((y) => y.slug === x.slug && y.number === x.number) === i) });
+  const acts = routeLib.readOtherActs({ githubFor, repos: window.repos, window, stamps: inputs.stamps, readyAt });
+  const passedBases = [
+    ...entries.filter(([, e]) => e && e.lastPass && typeof e.lastPass.base === 'string').map(([, e]) => e.lastPass.base),
+    ...facts.events.filter((e) => e.kind === 'cleared' && e.cause === 'base-failed' && typeof e.base === 'string').map((e) => e.base),
+  ];
+  const sandbox = routeLib.readSandboxCheck({ githubFor, repos: window.repos, window, passedBases });
+  return { window, lane, claims, editLeftOpen, readyAt, acts, bases: { dir }, sandbox, engineRelease, githubFor };
+}
+
 async function runReport(args, deps) {
   if (args.length > 0) { deps.stdout(`${USAGE}\n`); return 2; }
   let dir;
   try { dir = lock.engineDir(deps.env); } catch (err) { deps.stdout(`${files.collapse(err.message, 300)}\n`); return 2; }
   const proc = shapes.loadProcess();
-  const inputs = readInputs(dir);
+  const inputs = readInputs(dir, deps.engineDir ? { engineDir: deps.engineDir } : {});
   const readResult = { ...readEvents(inputs.eventsText, { process: proc }), inputs };
   const facts = itemFacts(readResult.events, { since: inputs.period.ok ? period.sinceOf(inputs.period.ok) : null });
   const weightsOk = inputs.weights.ok || null;
   const weighed = weigh(readResult.events, weightsOk);
   const now = typeof deps.now === 'function' ? deps.now : () => new Date();
-  const fig = figures({ facts, weighed, weights: inputs.weights, baseline: inputs.baseline, process: proc, verdicts: inputs.verdicts, comparison: inputs.comparison, now: now() });
+  const figureInputs = { facts, weighed, weights: inputs.weights, baseline: inputs.baseline, baselineMedium: inputs.baselineMedium, stamps: inputs.stamps, process: proc, verdicts: inputs.verdicts, comparison: inputs.comparison, now: now() };
+  let fig = figures(figureInputs);
   let lanes = { v6: null };
+  let routeReads = null;
   if (facts.period && facts.now !== null) {
     const repos = [...new Set([...facts.loop.filter((f) => f.inPeriod), ...facts.named].map((f) => f.repo))].sort();
     const until = new Date(untilOf(facts.period, facts.now)).toISOString();
+    let githubFor = null;
     try {
       const hosts = repoHosts(dir, deps);
       const githubs = new Map();
-      const githubFor = (slug) => {
+      githubFor = (slug) => {
         const host = hosts.get(slug) || HUB;
         const key = `${host} ${slug}`;
         if (!githubs.has(key)) githubs.set(key, deps.createGithub({ host, slug, dir }));
@@ -1027,7 +1082,15 @@ async function runReport(args, deps) {
       if (!isExpectedFault(err)) throw err;
       lanes = { v6: null, reason: err.message };
     }
+    // the route window's reads (#7029), through the same githubFor; a host that could not be worked out is the window's unread reason too
+    try {
+      routeReads = githubFor === null ? { window: { state: 'unread', reason: lanes.reason } } : readRoute({ facts, inputs, dir, githubFor, now: now() });
+    } catch (err) {
+      if (!isExpectedFault(err)) throw err;
+      routeReads = { window: { state: 'unread', reason: err.message } };
+    }
   }
+  if (routeReads !== null) fig = figures({ ...figureInputs, route: routeReads });
   const credential = credentialMeasure({ events: readResult.events, facts, chosenAt: identity.read(dir).chosenAt });
   deps.stdout(render({ figures: fig, readResult, unweighted: weighed.unweighted, lanes, credential, machine: lock.readMachineId(dir) }));
   return 0;

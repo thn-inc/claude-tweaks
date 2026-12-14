@@ -155,3 +155,23 @@ test('#7015: the setup doc says set-aside has no effect on a held item only wher
   assert.match(text, /removes the item's branch, releases its claim and replies once/);
   assert.doesNotMatch(text, /once the engine holds the item the label has no effect\./);
 });
+
+// #7029: the report's route and door blocks, and the reads behind them, are in the setup steps.
+test('the report section names every block, the window and the unread wording, and every GitHub read the report makes', () => {
+  const doc = readText(DOC);
+  const section = doc.slice(doc.indexOf('## What the report prints by route and for the door'), doc.indexOf('## Scoring the briefs on the replay set'));
+  assert.ok(section.length > 500, 'the section is there');
+  for (const phrase of [
+    'by route · since the setting was merged', 'the wider route is not on in any repository', 'the wider route is on in {repository} since {date}; the window opens when it is merged in the second repository',
+    "the setting's merge could not be read: {reason}", 'no baseline for a medium item yet; the bar is not readable', 'baseline-medium.json is not valid ({reason}); the bar is not readable',
+    'not read ({reason})', 'points not recorded', 'engine-takes-wider: on', 'plugin/engine/scored.json', 'bases.json', 'edit-left', 'engine-test-step.yml',
+  ]) assert.ok(section.includes(phrase), phrase);
+  // every call the report-route reads make is named in the section, as the code names it
+  const source = readText(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'report-route.js'));
+  const own = ['read the history of a file on main', 'search closed issues and their closing pull requests', 'search issues', 'list the runs of a workflow'];
+  // the others go through the issue, pull and claim readers the report-route calls
+  for (const call of [...own, 'read the history of an issue', 'list open issues', 'read the claims branch', 'read the claim']) {
+    assert.ok(section.includes(String.fromCharCode(96) + call + String.fromCharCode(96)), 'the setup steps name ' + call);
+  }
+  for (const call of own) assert.ok(source.includes("'" + call + "'"), 'report-route.js makes ' + call);
+});

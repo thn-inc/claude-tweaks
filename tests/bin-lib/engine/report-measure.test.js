@@ -445,3 +445,36 @@ test('a marked repository outside the period still gets its block', async () => 
   assert.ok(blockOf(r.lines, 'r'), r.text);
   assert.ok(r.text.includes(COUNT_LINE), r.text);
 });
+
+// ---- the route window's measure (#7029): the medium column beside the small one, from the same weighing ----
+const routeFigures = (list) => {
+  const dir = writtenFolder(list);
+  const inputs = report.readInputs(dir);
+  const read = report.readEvents(inputs.eventsText, { process: shapes.loadProcess() });
+  const facts = report.itemFacts(read.events);
+  const window = { state: 'on', start: iso(T0), earliest: iso(T0), end: iso(T0 + 30 * DAY), open: true, repos: ['o/r'] };
+  const reads = {
+    window, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, claims: [], editLeftOpen: [], readyAt: new Map(), acts: {},
+    bases: { notRead: 'no bases' }, sandbox: { notRead: 'no runs' }, engineRelease: '6.1.0', githubFor: () => { throw new Error('the figures read nothing'); },
+  };
+  const fig = report.figures({
+    facts, weighed: report.weigh(read.events, inputs.weights.ok), weights: inputs.weights, baseline: inputs.baseline, baselineMedium: inputs.baselineMedium, stamps: inputs.stamps,
+    process: shapes.loadProcess(), route: reads, now: iso(T0 + DAY),
+  });
+  return fig.route.route;
+};
+const mediumItem = (item, points) => [{ ...planned(item, 0), route: 'medium' }, work(item, points, 1), land(item, 2)];
+
+test('the route measure: the medium column is worked out from the same weighing as the small one, and does not move it', () => {
+  const small = [1, 2, 3].flatMap((i) => [planned(i, 0), work(i, i / 10, 1), land(i, 2)]);
+  const alone = routeFigures(small);
+  assert.ok(Math.abs(alone.small.medianPoints - 0.2) < 1e-9);
+  assert.strictEqual(alone.medium.engineMerged, 0);
+  assert.strictEqual(alone.medium.medianPoints, null);
+  const both = routeFigures([...small, ...[11, 12, 13].flatMap((i) => mediumItem(i, i - 10))]);
+  assert.strictEqual(both.small.medianPoints, alone.small.medianPoints);
+  assert.strictEqual(both.small.spendPerMerged, alone.small.spendPerMerged);
+  assert.strictEqual(both.medium.engineMerged, 3);
+  assert.ok(Math.abs(both.medium.medianPoints - 2) < 1e-9);
+  assert.ok(Math.abs(both.medium.spendPerMerged - 2) < 1e-9);
+});

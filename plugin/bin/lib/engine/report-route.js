@@ -122,8 +122,9 @@ function closedIssues({ github, slug, since }) {
 // -> { bySize: { small, medium }, givenBack } | { notRead: reason }; an entry is { key, number, closedAt, order, olderRelease, givenBack }.
 // Given back: the key is in `givenBackKeys`, or an engine comment's last line is the issue's marker (only the last 100 comments are read, the
 // event still counts older ones). `givenBack` lists every given-back key of a repository in the window that the engine did not merge, closed or open.
-// olderRelease: the issue's claim has no release or an older one than `engineRelease`; null when the claims could not be read.
-function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys, engineRelease }) {
+// olderRelease: the issue's claim has no release or an older one than `engineRelease`; null when the claims could not be read. `claimRows` hands in
+// readSessionClaims's result for the same `since`, so the claims branch is read once per repository.
+function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys, engineRelease, claimRows = null }) {
   const merged = new Set(engineMerged);
   const given = new Set(givenBackKeys);
   const sinceMs = Date.parse(since);
@@ -143,6 +144,16 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
     let claims = null; // issue number -> the newest claim, null when unread
     const claimsOf = () => {
       if (claims !== null) return claims;
+      // `claimRows`: readSessionClaims's rows (or its { notRead }) when the caller read the claims branch already, so it is read once
+      if (claimRows !== null) {
+        if (!Array.isArray(claimRows)) return (claims = false);
+        claims = new Map();
+        for (const c of claimRows) {
+          const issue = c.key.startsWith(`${repo}#`) ? Number(c.key.slice(repo.length + 1)) : NaN;
+          if (Number.isInteger(issue) && !claims.has(issue)) claims.set(issue, { issue, claimedAt: c.claimedAt, release: c.release });
+        }
+        return claims;
+      }
       try {
         claims = new Map();
         for (const c of sessionClaims(github, repo, { since })) if (!claims.has(c.issue)) claims.set(c.issue, c);
@@ -720,4 +731,175 @@ function readSandboxCheck({ githubFor, repos, window, passedBases }) {
   };
 }
 
-module.exports = { yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+// ---- the figures together and their lines (#7029) ----
+// reads: what runReport read from GitHub and the folder: { lane, claims, editLeftOpen, readyAt, acts, bases, sandbox, engineRelease, githubFor }.
+// small/medium: the baselines (the small baseline file's parsed object, the tagged medium baseline of report.js's mediumBaseOf); stamps: readStamps's result.
+// -> { window } when the window is not on, else every figure the lines print.
+function routeAll({ facts, window, totalOf, workerEvents, blockTokens, small, medium, stamps, reads, now }) {
+  if (!window || window.state !== 'on') return { window: window || { state: 'off' } };
+  const route = routeFigures({ facts, window, totalOf, workerEvents, blockTokens, small, medium, lane: reads.lane, now });
+  const scoring = scoringFigures(stamps);
+  return {
+    window, lane: reads.lane, route, scoring, mediumBase: medium,
+    allIn: allInFigures({ medium: route.medium, scoring, mediumBase: medium, window }),
+    door: doorFigures({ facts, window, lane: reads.lane, small, medium, editLeftOpen: reads.editLeftOpen, claims: reads.claims, engineRelease: reads.engineRelease, githubFor: reads.githubFor, now }),
+    acts: reads.acts,
+    yours: yoursFigures({ editLeftOpen: reads.editLeftOpen, bases: reads.bases, readyAt: reads.readyAt, now }),
+    failing: failingDays({ facts, window, bases: reads.bases, readyAt: reads.readyAt, now, githubFor: reads.githubFor }),
+    sandbox: reads.sandbox,
+  };
+}
+
+const DASH = '—';
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// 40 min, 3 h, 3 h 10 min, 31 h, 2 days: spans of a window that runs for weeks
+function spanText(ms) {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h >= 48) return plural(Math.floor(h / 24), 'day', 'days');
+  return min % 60 === 0 ? `${h} h` : `${h} h ${min % 60} min`;
+}
+
+// text -> lines of at most 'width' characters, broken only at spaces and never between a middle dot and the word after it
+function wrapText(text, indent, rest, width = 114) {
+  const lines = [];
+  let line = indent;
+  let empty = true;
+  for (const token of text.replace(/ · /g, ' · ').split(' ')) {
+    if (empty) { line += token; empty = false; }
+    else if (`${line} ${token}`.length > width) { lines.push(line); line = rest + token; } else line += ` ${token}`;
+  }
+  lines.push(line);
+  return lines.map((l) => l.replace(/ /g, ' '));
+}
+
+const LABEL_COL = 40;
+const CELL_COL = 12;
+// A table line: the label to column 40, each cell but the last to 12 more; a long label or cell is followed by one space.
+function tableLine(label, cells) {
+  let out = label.length >= LABEL_COL ? `${label} ` : label.padEnd(LABEL_COL);
+  cells.forEach((c, i) => { out += i === cells.length - 1 ? c : c.padEnd(Math.max(CELL_COL, c.length + 1)); });
+  return out.trimEnd();
+}
+
+// -> lines: the report's blocks for the route window, the door and the rest, or the one line the window's state gives. Text read from the
+// events or GitHub that was not collapsed on the way (a reason, a repository) goes through safe.
+function routeLines(fig, { safe }) {
+  const w = fig.window;
+  if (w.state === 'off') return ['the wider route is not on in any repository'];
+  if (w.state === 'unread') return [`the setting's merge could not be read: ${safe(w.reason, 160)}`];
+  if (w.state === 'one') return [`the wider route is on in ${safe(w.repo, 60)} since ${String(w.at).slice(0, 10)}; the window opens when it is merged in the second repository`];
+  const out = [];
+  const day = (iso) => String(iso).slice(0, 10);
+  const isNr = (v) => v !== null && typeof v === 'object' && v.notRead !== undefined;
+  const nr = (v) => `not read (${safe(v.notRead, 160)})`;
+  const n = (v, d) => (v === null || v === undefined ? DASH : v.toFixed(d));
+  const count = (v, d = 1) => (v === null || v === undefined ? DASH : String(Number(v.toFixed(d))));
+  const { small: s, medium: m, parts } = fig.route;
+  const where = w.repos.length === 1 ? safe(w.repos[0], 60) : `${w.repos.length === 2 ? 'both' : `all ${w.repos.length}`} repositories`;
+  const earlier = day(w.earliest) !== day(w.start) ? ` (medium items from ${day(w.earliest)} counted)` : '';
+  const ended = w.open ? '' : ` · the window ended ${day(w.end)}`;
+  out.push(`by route · since the setting was merged in ${where}, ${day(w.start)}${earlier}${ended}`);
+  const row = (label, cells) => out.push(tableLine(label, cells));
+  const laneNr = isNr(fig.lane) ? [nr(fig.lane)] : null;
+  const verdictOf = (note, v, width) => (v === null || v === undefined ? note : note.padEnd(width) + v);
+  const limit = (g) => `1 in ${Math.round(1 / g.limit)}`;
+  row('', ['small', 'medium', 'of which parts of an order']);
+  row('  merged by the engine', [String(s.engineMerged), String(m.engineMerged), String(parts.engineMerged)]);
+  row('  merged by the session lane', laneNr || [String(s.laneMerged), String(m.laneMerged), String(parts.laneMerged), `an older release ${s.laneOlder + m.laneOlder} · given back ${s.laneGivenBack + m.laneGivenBack}`]);
+  row('  median points per merged item', [n(s.medianPoints, 3), n(m.medianPoints, 2), n(parts.medianPoints, 2)]);
+  out.push('  spend ÷ merged, stopped and given-back items included');
+  row('', [n(s.spendPerMerged, 3), n(m.spendPerMerged, 2), n(parts.spendPerMerged, 2)]);
+  const mb = fig.mediumBase;
+  if (mb && typeof mb.median === 'number') row('  baseline: the session lane, median', [n(s.baseline, 3), n(m.baseline, 2), `measured ${safe(mb.date, 40)}, ${mb.count} records, guarded data`]);
+  else if (mb && mb.refused !== undefined) {
+    const said = String(mb.refused).startsWith('baseline-medium.json is not valid') ? String(mb.refused) : `baseline-medium.json is not valid (${mb.refused})`;
+    row('  baseline: the session lane, median', [n(s.baseline, 3), `${safe(said, 240)}; the bar is not readable`]);
+  } else row('  baseline: the session lane, median', [n(s.baseline, 3), 'no baseline for a medium item yet; the bar is not readable']);
+  const bar = (c, d) => (c.bar === null ? DASH : `${c.bar.toFixed(d)}${c.barVerdict ? ` ${c.barVerdict}` : ''}`);
+  row('  the bar: at most one fifth', [bar(s, 3), bar(m, 2)]);
+  row("  both lanes' spend ÷ merged by either", laneNr || [n(s.bothLanes, 3), n(m.bothLanes, 2)]);
+  row('  taken by the engine, then given back', [`${s.givenBack} of ${s.taken}`, `${m.givenBack} of ${m.taken}`, verdictOf(`guard, small items: at most ${limit(s.guard)}`, s.guard.verdict, 48)]);
+  row('  then given back or stopped', ['', `${m.guard.count} of ${m.guard.of}`, verdictOf(`guard, medium items: at most ${limit(m.guard)}`, m.guard.verdict, 48)]);
+  row('  questions of you per merged item', [count(s.questions.all), count(m.questions.all)]);
+  for (const [label, key] of [['at Accept', 'accept'], ['at Merge, on a guarded path', 'guarded'], ['Build-side', 'buildSide'], ['edits left for you', 'editsLeft']]) {
+    row(`    ${label}`, [count(s.questions[key]), count(m.questions[key])]);
+  }
+  row('    Build-side and edits left, together', ['', count(m.questions.together, 2), verdictOf('guard: at most 0.9', m.questions.togetherVerdict, 24)]);
+  const waitOf = (c) => `${c.waiting.now}${c.waiting.medianMs === null ? '' : ` · ${spanText(c.waiting.medianMs)}`}`;
+  row('  waiting for you now, and how long', [waitOf(s), waitOf(m), 'the median wait at a question, in the window']);
+  const acts = fig.acts || {};
+  const act = (label, v) => (isNr(v) ? `${label} ${nr(v)}` : `${label} ${v}`);
+  row('  other acts asked of you in the window', ['', [act('a failing-base issue made ready', acts.madeReady), act('scores started', acts.scoresStarted), act('stamps committed', acts.stampsCommitted)].join(' · ')]);
+  const stationRank = (x) => { const i = ['build', 'review', 'plan', 'test'].indexOf(x); return i < 0 ? 9 : i; };
+  const stations = Object.entries(m.ceilings).sort((a, b) => stationRank(a[0]) - stationRank(b[0]) || (a[0] < b[0] ? -1 : 1)).map(([k, c]) => `${safe(k, 40)} ${c.ceiling} of ${c.of}`);
+  row('  visits that ended at a ceiling', [String(Object.values(s.ceilings).reduce((x, c) => x + c.ceiling, 0)), [...stations, `a review read cut to fit ${m.readsCut}`].join(' · ')]);
+  row('  dearest item', [n(s.dearest && s.dearest.points, 3), n(m.dearest && m.dearest.points, 2)]);
+  row("  read from another visit's cache", ['-', m.cacheShare === null ? DASH : `${Math.round(m.cacheShare * 100)}% of what visits were sent`]);
+  out.push('');
+  out.push('scoring, all of it, before the switch-on and since');
+  if (isNr(fig.scoring)) out.push(`  ${nr(fig.scoring)}`);
+  else {
+    const text = fig.scoring.entries.map((e) => `${safe(e.label, 120)} ${e.points === null ? 'points not recorded' : e.points}`).join(' · ');
+    const lines = wrapText(text, '  ', '  ');
+    const tail = lines.pop();
+    out.push(...lines, `${tail.padEnd(Math.max(100, tail.length + 2))}${fig.scoring.total} points`);
+  }
+  const a = fig.allIn;
+  out.push('all in, for the medium items the engine took');
+  const given = `the ${a.givenBackCount} given back, on the session lane, ${a.givenBackCost === null ? 'no baseline' : a.givenBackCost}`;
+  const buildLine = `  building ${round1(a.building)} · ${isNr(fig.scoring) ? 'scoring not read' : `scoring ${a.scoring}`} · ${given}`;
+  out.push(a.total === null ? buildLine : `${buildLine.padEnd(Math.max(100, buildLine.length + 2))}${a.total} points`);
+  const half = mb && typeof mb.median === 'number' ? round1(mb.median) : DASH;
+  row(`  ÷ the ${a.mergedByEither === null ? DASH : a.mergedByEither} of them merged by either lane`, [a.perItem === null ? DASH : a.perItem.toFixed(2), a.guard === null ? '' : verdictOf(`guard: at most half of ${half}, ${a.guard.toFixed(2)}`, a.verdict, 37)]);
+  out.push('');
+
+  const d = fig.door;
+  const door = (label, text, wrap = true) => out.push(...wrapText(text, label.length >= LABEL_COL ? `${label} ` : label.padEnd(LABEL_COL), ' '.repeat(LABEL_COL), wrap ? 114 : Infinity));
+  const tallyText = (t) => (t.length ? t.map(([k, c]) => `${k} ${c}`).join(' · ') : 'none');
+  out.push('the door · same period');
+  door("  the session lane's, by reason", isNr(d.laneByReason) ? nr(d.laneByReason) : tallyText(d.laneByReason));
+  door('  given back, by need', Object.entries(d.givenBack.byNeed).map(([k, c]) => `${k} ${c}`).join(' · '), false);
+  const g = d.givenBack;
+  const cost = (c) => (c === null ? 'no baseline' : c);
+  door(`    at Plan ${g.plan} · at Build ${g.build}`, `spent ${g.points.toFixed(2)} on them · on the session lane the ${g.mediumCount} medium ones cost about ${cost(g.mediumCost)} and the ${g.smallCount} small ones about ${cost(g.smallCost)}`);
+  door('  set aside by you on a hold', isNr(d.setAside) ? nr(d.setAside) : `${d.setAside} · counted with the stopped items`);
+  door('  held with a need the table does not name', [String(d.unnamedNeeds.count), ...d.unnamedNeeds.words.map(([k, c]) => `"${k}" ${c}`)].join(' · '));
+  const issuesOpen = isNr(d.editIssuesOpen) ? `issues still open ${nr(d.editIssuesOpen)}` : `${plural(d.editIssuesOpen, 'issue', 'issues')} still open`;
+  door('  left for you at Accept', `an edit on GitHub ${d.editsLeft} · ${issuesOpen}`);
+  door("  sent back with the engine's own note", tallyText(d.sentBackNotes));
+  const wd = d.waitedOverDay;
+  const claimed = wd.lastClaimOlder === null ? 'none' : wd.lastClaimOlder ? 'an older release' : 'this release';
+  door('  waited for a session pull over a day', isNr(wd) ? nr(wd) : [plural(wd.count, 'item', 'items'), ...(wd.count > 0 ? [`the longest ${spanText(wd.longestMs)}`] : []), `the last session claim then: ${claimed}`].join(' · '));
+  out.push('');
+
+  const y = fig.yours;
+  const aged = (i) => `#${i.number}, ${i.ageMs === null ? 'age not known' : spanText(i.ageMs)}`;
+  const editText = isNr(y.editLeft) ? `an edit left at Accept ${nr(y.editLeft)}` : `an edit left at Accept ${y.editLeft.length}${y.editLeft.length ? ` (${y.editLeft.map(aged).join('; ')})` : ''}`;
+  const openText = isNr(y.failingOpenCount) ? `an issue for a failing base ${nr(y.failingOpenCount)}` : `an issue for a failing base ${y.failingOpenCount}`;
+  door('yours to do, open now', `${editText} · ${openText}`);
+  const f = fig.failing;
+  if (isNr(f)) door('main failed in the engine', nr(f));
+  else {
+    const segs = [`main changed ${plural(f.mainChanged, 'time', 'times')}`];
+    for (const i of f.issues) {
+      segs.push(i.number === null ? 'no issue found' : `issue #${i.number}`);
+      segs.push(i.readyAfterMs === null ? 'not made ready' : `ready after ${spanText(i.readyAfterMs)}`);
+      const points = i.points === null ? 'points not recorded' : `${Number(i.points.toFixed(2))} points`;
+      if (i.rounds !== null) segs.push(i.rounds === 0 ? 'not fixed by the session lane yet' : `fixed by the session lane in ${plural(i.rounds, 'round', 'rounds')}, ${points}`);
+      segs.push(`${plural(i.itemsKept, 'item', 'items')} kept their place ${spanText(i.keptMs)}`, plural(i.questions, 'question', 'questions'));
+    }
+    segs.push(`the machine changed ${plural(f.machineChanged, 'time', 'times')}`);
+    door('main failed in the engine', segs.join(' · '));
+  }
+  const sb = fig.sandbox;
+  let sandboxText;
+  if (isNr(sb)) sandboxText = nr(sb);
+  else if (sb.since === null) sandboxText = 'not in any repository';
+  else sandboxText = `required since it landed, ${day(sb.since)} · red before a merge on ${plural(sb.redBeforeMerge, 'pull request', 'pull requests')} · red while the base passed on the engine's machine ${sb.redWhileBasePassed} · red on main after a release ${sb.redAfterRelease}`;
+  door('the "engine sandbox" check', sandboxText);
+  return out;
+}
+
+module.exports = { routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

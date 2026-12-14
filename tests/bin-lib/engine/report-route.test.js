@@ -942,3 +942,119 @@ test('readEditLeft: number and the time of the last edit-left label per open iss
   assert.deepStrictEqual(rr.readEditLeft({ githubFor: () => g, repos: ['a/b'] }), [{ repo: 'a/b', number: 3, since: '2027-01-18T00:00:00Z' }]);
   assert.deepStrictEqual(rr.readEditLeft({ githubFor: () => issuesGithub({ byRepo: [], fail: true }), repos: ['a/b'] }), { notRead: 'HTTP 403' });
 });
+
+// ---- the route lines (#7029 Task 8) ----
+const colOf = (over = {}) => ({
+  engineMerged: 1, laneMerged: 2, laneOlder: 0, laneGivenBack: 0, laneGivenMerged: 0, medianPoints: 0.1, spendPerMerged: 0.2, baseline: 1, bar: 0.2, barVerdict: 'met', bothLanes: 0.3,
+  taken: 3, givenBack: 1, stopped: 0, guard: { count: 1, of: 3, limit: 0.1, verdict: 'not met' },
+  questions: { all: 1, accept: 0.5, guarded: 0.25, buildSide: 0.25, editsLeft: 0, together: null, togetherVerdict: null },
+  waiting: { now: 0, medianMs: null }, ceilings: {}, readsCut: 0, dearest: null, cacheShare: null, ...over,
+});
+const FIG = {
+  window: { state: 'on', start: '2027-01-12T10:00:00.000Z', earliest: '2027-01-09T10:00:00.000Z', end: '2027-01-30T12:00:00.000Z', open: true, repos: ['o/a', 'o/b'] },
+  lane: { bySize: { small: [], medium: [] }, givenBack: [] },
+  route: { small: colOf(), medium: colOf({ questions: { all: 1, accept: 0.5, guarded: 0.25, buildSide: 0.25, editsLeft: 0, together: 0.5, togetherVerdict: 'met' } }), parts: { engineMerged: 0, laneMerged: 0, medianPoints: null, spendPerMerged: null } },
+  scoring: { entries: [{ label: 'the small route', points: 1.5 }, { label: 'the medium route', points: null }], total: 1.5 },
+  mediumBase: { median: 2, count: 30, date: '2026-12-18' },
+  allIn: { building: 1, scoring: 1.5, givenBackCost: 2, givenBackCount: 1, total: 4.5, mergedByEither: 3, perItem: 1.5, guard: 1, verdict: 'not met' },
+  door: {
+    laneByReason: [['a screen path', 2]], givenBack: { byNeed: { network: 1 }, plan: 1, build: 0, points: 0.1, mediumCount: 1, smallCount: 0, mediumCost: 2, smallCost: null },
+    setAside: 0, unnamedNeeds: { count: 0, words: [] }, editsLeft: 1, editIssuesOpen: 0, sentBackNotes: [], waitedOverDay: { count: 0, longestMs: 0, lastClaimOlder: null },
+  },
+  acts: { madeReady: 0, scoresStarted: 0, stampsCommitted: 0 }, yours: { editLeft: [], failingOpenCount: 0 }, failing: { mainChanged: 0, machineChanged: 0, issues: [] },
+  sandbox: { since: '2027-01-01T00:00:00Z', redBeforeMerge: 0, redWhileBasePassed: 0, redAfterRelease: 0 },
+};
+const tag = (v) => '<' + v + '>';
+const linesOf = (over = {}) => rr.routeLines({ ...FIG, ...over }, { safe: tag });
+// a line and the lines that continue it from column 40, as one
+const lineOf = (lines, prefix) => {
+  const at = lines.findIndex((l) => l.startsWith(prefix));
+  if (at < 0) return undefined;
+  let end = at + 1;
+  while (end < lines.length && lines[end].startsWith(' '.repeat(40))) end += 1;
+  return lines.slice(at, end).map((l, i) => (i === 0 ? l : l.trim())).join(' ');
+};
+
+test('routeLines: the three windows that are not on print the one line each', () => {
+  assert.deepStrictEqual(linesOf({ window: { state: 'off' } }), ['the wider route is not on in any repository']);
+  assert.deepStrictEqual(linesOf({ window: { state: 'unread', reason: 'HTTP 403' } }), ["the setting's merge could not be read: <HTTP 403>"]);
+  assert.deepStrictEqual(linesOf({ window: { state: 'one', repo: 'o/a', at: '2027-01-09T10:00:00Z' } }), ['the wider route is on in <o/a> since 2027-01-09; the window opens when it is merged in the second repository']);
+});
+
+test('routeLines: the heading prints its own dates, a closed window says when it ended, one repository is named', () => {
+  assert.strictEqual(linesOf()[0], 'by route · since the setting was merged in both repositories, 2027-01-12 (medium items from 2027-01-09 counted)');
+  assert.ok(linesOf({ window: { ...FIG.window, open: false } })[0].endsWith(' · the window ended 2027-01-30'));
+  assert.strictEqual(linesOf({ window: { ...FIG.window, earliest: FIG.window.start, repos: ['o/a'] } })[0], 'by route · since the setting was merged in <o/a>, 2027-01-12');
+});
+
+test('routeLines: the baseline row says why there is no bar, and a missing or refused baseline gives no verdict', () => {
+  const base = (over) => lineOf(linesOf(over), '  baseline: the session lane, median');
+  assert.ok(base({ mediumBase: null }).endsWith('no baseline for a medium item yet; the bar is not readable'));
+  assert.ok(base({ mediumBase: { refused: 'baseline-medium.json is not valid (x)' } }).endsWith('<baseline-medium.json is not valid (x)>; the bar is not readable'));
+  assert.ok(base({ mediumBase: { refused: 'weights of a against b' } }).endsWith('<baseline-medium.json is not valid (weights of a against b)>; the bar is not readable'));
+  const none = linesOf({ mediumBase: null, route: { ...FIG.route, medium: colOf({ baseline: null, bar: null, barVerdict: null, bothLanes: null }) }, allIn: { ...FIG.allIn, givenBackCost: null, total: null, perItem: null, guard: null, verdict: null } });
+  assert.ok(!/ met/.test(lineOf(none, '  the bar: at most one fifth').slice(40).replace('0.200 met', '')));
+  assert.ok(lineOf(none, '  ÷ the 3 of them').endsWith('—'));
+});
+
+test('routeLines: a source that is not read prints not read in its own rows, and every other row still prints', () => {
+  const lines = linesOf({
+    lane: { notRead: 'HTTP 502' }, route: { ...FIG.route, small: colOf({ laneMerged: null, bothLanes: null }), medium: colOf({ laneMerged: null, bothLanes: null }) },
+    scoring: { notRead: 'scored.json is missing' }, acts: { madeReady: { notRead: 'HTTP 1' }, scoresStarted: 2, stampsCommitted: { notRead: 'HTTP 3' } },
+    door: { ...FIG.door, laneByReason: { notRead: 'HTTP 4' }, setAside: { notRead: 'HTTP 5' }, editIssuesOpen: { notRead: 'HTTP 6' }, waitedOverDay: { notRead: 'HTTP 7' } },
+    yours: { editLeft: { notRead: 'HTTP 8' }, failingOpenCount: { notRead: 'bases.json cannot be read' } }, failing: { notRead: 'HTTP 9' }, sandbox: { notRead: 'HTTP 10' },
+  });
+  const has = (prefix, text) => assert.ok(lineOf(lines, prefix).includes(text), prefix + ' -> ' + lineOf(lines, prefix));
+  has('  merged by the session lane', 'not read (<HTTP 502>)');
+  has("  both lanes' spend", 'not read (<HTTP 502>)');
+  has('  other acts asked of you', 'a failing-base issue made ready not read (<HTTP 1>) · scores started 2 · stamps committed not read (<HTTP 3>)');
+  assert.ok(lines.includes('  not read (<scored.json is missing>)'));
+  has("  the session lane's, by reason", 'not read (<HTTP 4>)');
+  has('  set aside by you on a hold', 'not read (<HTTP 5>)');
+  has('  left for you at Accept', 'an edit on GitHub 1 · issues still open not read (<HTTP 6>)');
+  has('  waited for a session pull', 'not read (<HTTP 7>)');
+  has('yours to do, open now', 'an edit left at Accept not read (<HTTP 8>) · an issue for a failing base not read (<bases.json cannot be read>)');
+  has('main failed in the engine', 'not read (<HTTP 9>)');
+  has('the "engine sandbox" check', 'not read (<HTTP 10>)');
+  // the rows that read still print
+  has('  merged by the engine', '1');
+  assert.ok(/guard, small items: at most 1 in 10 +not met$/.test(lineOf(lines, '  taken by the engine, then given back')));
+  assert.ok(lineOf(lines, '  ÷ the 3 of them').includes('guard: at most half of 2, 1.00'));
+});
+
+test('routeLines: a failing-base episode with no issue, no ready time and no fix run prints what it has', () => {
+  const issue = { repo: 'o/a', number: null, readyAfterMs: null, rounds: null, points: null, itemsKept: 1, keptMs: 90 * 60000, questions: 1 };
+  const row = (over) => lineOf(linesOf({ failing: { mainChanged: 1, machineChanged: 0, issues: [{ ...issue, ...over }] } }), 'main failed in the engine');
+  assert.ok(row({}).includes('main changed 1 time · no issue found · not made ready · 1 item kept their place 1 h 30 min · 1 question · the machine changed 0 times'));
+  assert.ok(row({ number: 7, readyAfterMs: 40 * 60000, rounds: 0 }).includes('issue #7 · ready after 40 min · not fixed by the session lane yet'));
+  assert.ok(row({ number: 7, rounds: 2, points: 0.75 }).includes('fixed by the session lane in 2 rounds, 0.75 points'));
+  assert.ok(row({ number: 7, rounds: 1 }).includes('fixed by the session lane in 1 round, points not recorded'));
+});
+
+test('routeLines: the sandbox row and the edit-left row', () => {
+  assert.strictEqual(lineOf(linesOf({ sandbox: { since: null } }), 'the "engine sandbox" check'), 'the "engine sandbox" check              not in any repository');
+  const yours = lineOf(linesOf({ yours: { editLeft: [{ number: 5120, ageMs: 2 * 864e5 }, { number: 5121, ageMs: null }], failingOpenCount: 1 } }), 'yours to do, open now');
+  assert.ok(yours.endsWith('an edit left at Accept 2 (#5120, 2 days; #5121, age not known) · an issue for a failing base 1'));
+});
+
+test('spanText: minutes, hours, and days from two', () => {
+  const m = 60000;
+  assert.deepStrictEqual([40 * m, 60 * m, 190 * m, 31 * 60 * m, 47 * 60 * m, 48 * 60 * m, 100 * 60 * m].map(rr.spanText), ['40 min', '1 h', '3 h 10 min', '31 h', '47 h', '2 days', '4 days']);
+});
+
+test('routeLines: a wrapped value keeps its middle dot with the word after it and continues at column 40', () => {
+  const words = Array.from({ length: 12 }, (_, i) => ['word' + i, 3]);
+  const lines = linesOf({ door: { ...FIG.door, laneByReason: words } });
+  const at = lines.findIndex((l) => l.startsWith("  the session lane's, by reason"));
+  assert.ok(lines[at + 1].startsWith(' '.repeat(40) + '· '), lines[at + 1]);
+  for (const l of lines.slice(at, at + 3)) assert.ok(l.length <= 114, l);
+});
+
+test('readLane: claim rows handed in are read instead of the claims branch, and unread rows leave the release unknown', () => {
+  const rows = [{ key: 'a/b#5', claimedAt: '2027-01-14T00:00:00Z', release: '99.0.0' }, { key: 'a/b#6', claimedAt: '2027-01-14T00:00:00Z', release: '6.1.0' }];
+  const g = lane({ nodes: [lnode(5), lnode(6), lnode(7)] });
+  const l = readIt(g, { claimRows: rows });
+  assert.deepStrictEqual(l.bySize.medium.map((x) => x.olderRelease), [false, true, true]); // no claim is an older release
+  assert.strictEqual(g.calls.filter((c) => c.call === 'read the claims branch').length, 0);
+  assert.deepStrictEqual(readIt(lane({ nodes: [lnode(5)] }), { claimRows: { notRead: 'HTTP 502' } }).bySize.medium.map((x) => x.olderRelease), [null]);
+});
