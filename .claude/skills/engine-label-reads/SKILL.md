@@ -54,6 +54,10 @@ Its header names its recall limits (a label reached through another local, a com
 
 The card's `guarded:` list and policy key `merge-sensitive-paths` are one list held twice. `tests/bin-lib/engine/project-card.test.js` fails when their globs differ (`listsAgree`) or when a concrete path in its `ORDER_GUARDED` list misses either matcher (`offLists`). A new guarded path therefore lands on the card, in `.claude-tweaks/policy.yml` and in the test's `GUARDED` (and `ORDER_GUARDED`, for a path the factory order guards) in one change.
 
+### Read the setting lines through the door
+
+Whether the small or the wider route is on is the door's to say: a parsed flat file goes through `door.settingOf(flat, …)`, the default branch's head through `door.readSetting`. `settingOf` turns `engine-takes-wider: on` into `setting.wider` only together with `engine-takes-small: on`, so code that tests `flat['engine-takes-wider'] === 'on'` itself disagrees with the door whenever the small line is off. A pass that reacts to a change of the settings file counts only pull requests whose base is the default branch, the branch `readSetting` reads; a pull request into another branch does not switch anything (#7030's review found both in `setting-pr.js`).
+
 ### The fake world grants by default
 
 `tests/bin-lib/engine/engine-world.js` gives every issue that carries `auto:build` one `labeled` event by `build-admin` (who reads `admin`) in both its REST events and its GraphQL label events, unless the test gives that label history of its own (`w.events_` rows or `w.grants[number]`, `event: 'unlabeled'` for a removal). A test of an ungranted or unreadable case must therefore write its own history for the label; adding the label alone yields a granted issue.
@@ -70,6 +74,7 @@ The card's `guarded:` list and policy key `merge-sensitive-paths` are one list h
 | Leaving a set-aside or priority label out of `unseenAsOff` | A full window with no counted change reads null, so a long-lived issue drops out as unread instead of standing in line or aside |
 | Running only the touched module's suites | The tree-walking scans (grant-reads, ready-gate callers) are not selected; #6812's build met two such failures (3dce39c77f) |
 | Filtering a listed issue set with `.includes(LABELS.AUTO_BUILD)` because `listOpenIssues`'s `labels:` matches any label | grant-reads fails it; ask the list for the grant label alone and check `ready` locally, leaving the grant to the door (status.js `doorRows`, #7012) |
+| Testing `engine-takes-wider` in a parsed settings file directly | Ignores `engine-takes-small`, which `door.settingOf` also requires, so the code and the door disagree on what is switched on (#7030) |
 | Handing `noticeNotCounted` the item runner's `s.say` | The notice already names the item and `s.say` prefixes `#N` again, so the line names it twice; pass `s.sayLine`, as `run-item.js` does for admit and `answers.js`'s `setAsideHand` does (#7015 review) |
 
 ## Reference

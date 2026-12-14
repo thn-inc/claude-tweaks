@@ -187,6 +187,16 @@ The loop is `engine run`. Until the machine agent starts it at login, type it in
 
 A worker that cannot log in (its account is signed out) makes the item wait on that account, as a setup wait that names it, and the try is not used. While that wait stands the loop admits no new item, because the fault is the machine's and a new item would meet it too, and `engine status` says `not admitting new items: a worker could not log in on account {account} ({owner/name}#N)`. The loop tries the waiting item again on the next cycle, then backs off while the login still fails (a minute, two, and so on, at most every 30 minutes), and the wait ends by itself once a later worker logs in. A wait whose item folder holds no readable checkpoint stops nothing. To fix it, sign that account in again: run `claude`, then `/login`, for that account.
 
+## The comment on a settings pull request
+
+A running engine comments once on a pull request that adds or removes the line `engine-takes-wider: on` in `.claude-tweaks/policy.yml`, and replies once after the merge. The comment comes before the merge, so the person merging has the facts in front of them. It says which direction the pull request switches the wider route (on or off), what the stamp of the engine's own plugin release says about the medium route, the door over the repository's granted, ready medium items as they are today (the engine's, the session lane's by reason, those that name no key files, those that wait or are claimed, and how many of the engine's will stop at Merge on a guarded path), when the session lane last claimed an item there, who pulled the queue in the last 7 days by the plugin release written on each claim, and, when the line goes on, a warning if a session on an older release is still pulling and the state of the measure's count. A claim names no account or machine. The comment ends with a marker the engine reads, so a pull request gets it once however often the loop passes.
+
+After the merge the engine replies once. A pull request that turned the line on gets the reply that the wider route is on from the merge: when the measure's four weeks started, or, when other repositories have not switched it on yet, that the weeks run from the same merge in them. A pull request that turned the line off gets the removal form: the engine finishes the items it holds and takes no new medium item or part.
+
+Which pull requests count: one whose own change to `policy.yml` (GitHub's patch, against the merge base) adds or removes a line naming `engine-takes-wider`, and whose base and head then read the line differently. A pull request that edits `policy.yml` for another reason gets no comment, even when its base has moved past a merge that added or removed the line. When GitHub gives no patch for the file (a binary or very large diff), the base and head alone decide. Only a pull request into the repository's default branch is read, since the engine reads the setting from the default branch; a pull request into any other branch gets no comment and no reply. The line counts as on only with `engine-takes-small: on` beside it, as the engine itself reads the setting. The reply compares the merge commit with its first parent. A squash merge and a merge commit are read exactly; a rebase merge of a pull request with several commits, whose line change sits in an earlier commit than the last, gets no reply.
+
+The pass only reads and comments. The engine never merges, reverts, edits or blocks a settings pull request, and runs nothing from its head: the head's `policy.yml` is read as text on the base repository at the head's commit, so a pull request from a fork is read on the base repository and the fork is never touched. With no engine running there is no comment. The pass keeps its own memory in `setting-prs.json` in the engine's folder (see `docs/engine-files.md`); a lost file costs a re-read, not a second comment. The token needs nothing beyond the six permissions the engine already has: it reads contents and pull requests, and its one write is a comment on an issue.
+
 ## The sandbox proof
 
 When `engine run` starts, it tries once to read the engine's GitHub token from inside a test command's sandbox. On the hub it reads one byte of the engine's identity file (`engine check` reads the repository's token file). On the keychain it asks for the item without its secret; an item outside the login keychain makes the try "could not be tried". It prints nothing.
@@ -386,9 +396,9 @@ github: example-app[bot] · token from the hub · good for 60 min
   read the rules on the default branch        2/3 ok, 1 answered 404 (no ruleset on the default branch)
   close a pull request                        2/2 ok
   squash merge one and close its issue        4/4 ok
-  the remaining calls of the client           23/23 ok
+  the remaining calls of the client           26/26 ok
   the engine knows its own acts            a comment, a close and a label it made, in every spelling GitHub gave (example-app[bot], example-app, app/example-app)
-  every call of the client                    54/54 made
+  every call of the client                    57/57 made
 identity proof: green
 ```
 

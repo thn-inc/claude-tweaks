@@ -80,7 +80,7 @@ test('the storyboard\'s groups, in order, and the scratch names', () => {
 // pulls.js exports that call GitHub, each through its call name; the exempt ones make no call of their own.
 const PULLS_CALLS = {
   visibleRepositories: 'list the repositories a token sees', branchRules: 'read the rules of a branch', branchProtected: 'read a branch', rulesetBypass: 'read a ruleset',
-  findOpenPull: 'find an open pull request', openPull: 'open a pull request', pull: 'read a pull request', pullFiles: 'list the files of a pull request',
+  findOpenPull: 'find an open pull request', openPull: 'open a pull request', pull: 'read a pull request', openPulls: 'list open pull requests', fileAtCommit: 'read a file at a commit', commitParent: 'read a commit', pullFiles: 'list the files of a pull request',
   closePull: 'close a pull request', squashMerge: 'squash merge a pull request', runsFor: 'find the CI runs of a commit', jobsOf: 'read the result of a named job',
   jobLog: 'read the output of a failing job', branchHead: 'read a branch head', deleteBranch: 'delete a branch', issueEvents: 'read the history of an issue',
   closingPull: 'find the pull request of a commit', closingPulls: 'find the pull requests that close an issue', lastCloseMerge: 'find the pull request of a commit', pullDiff: 'read the diff of a pull request', proposeFileChange: 'write a file on a branch',

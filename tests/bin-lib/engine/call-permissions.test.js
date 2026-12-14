@@ -344,6 +344,12 @@ test('a comment counts as edited when its update time differs from its creation 
   assert.strictEqual(require(path.join(LIB, 'issues', 'record-vocabulary')).LABELS.ENGINE_SETTINGS, 'engine-settings');
 });
 
+test('#7030: the setting-change reads are held at their permission', () => {
+  for (const [name, permission, level] of [['list open pull requests', 'pull_requests', 'read'], ['read a file at a commit', 'contents', 'read'], ['read a commit', 'contents', 'read']]) {
+    assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission, level }, name);
+  }
+});
+
 test('#7027: every call the order closer makes is held at its permission', () => {
   for (const [name, permission, level] of [
     ['close an issue', 'issues', 'write'], ['comment on an issue', 'issues', 'write'], ['list the parts of an order', 'issues', 'read'],
