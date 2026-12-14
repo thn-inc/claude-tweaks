@@ -1336,6 +1336,7 @@ test('a convention over the plan step\'s limit is not run; any other throw while
 
 const splitsOf = (l) => l.calls.filter((c) => c.name.startsWith('split-'));
 const planCheckMod = require('../../plugin/bin/lib/engine/plan-check');
+const taskMod = require('../../plugin/bin/lib/engine/task');
 const planMod = require('../../plugin/bin/lib/engine/plan');
 // An item whose one task names three 56000-character files and a 15000-character convention (the plan visit refuses one over 16000) they map to: its build visit (the conventions, the
 // issue, the plan, the task and its files) does not fit, the split visit (no conventions, no issue) does.
@@ -1577,6 +1578,28 @@ test('a task trip past tripsPerTask, or past tripsPerItem, holds the item naming
   assert.strictEqual(b.r.notRun, undefined, b.r.notRun);
   assert.strictEqual(b.r.line.held, 'task 2 would need another trip back to build (tests-failed): 0 of 2 trips for the task, 1 of 1 for the item');
   assert.deepStrictEqual(tasksOfName(item).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2']);
+});
+
+test('a held split with no try launched since the last split is scored and reviewed on the tree it left, with no card handed', async () => {
+  // task 1's first try ends at the context ceiling with edits (continued, so they are the recorded start); the split passes; the
+  // split task's first try does not fit (a second split, before any launch), and that split has no valid card in its tries
+  let splitN = 0;
+  const l = taskLauncher({
+    plan: PLAN, taskEnd: () => ({ outcome: 'ceiling', reason: 'context', card: 'partial' }),
+    splitReply: () => { splitN += 1; return splitN === 1 ? JSON.stringify(PLAN) : 'not json'; },
+  });
+  const real = taskMod.sizeTaskVisit;
+  let sized = 0;
+  taskMod.sizeTaskVisit = (args) => { sized += 1; const v = real(args); return sized === 1 ? v : { ...v, fits: false }; };
+  try {
+    const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+    assert.strictEqual(r.notRun, undefined, r.notRun);
+    assert.strictEqual(tasksOfName(l).length, 1);
+    assert.strictEqual(splitsOf(l).length, 3);
+    assert.match(r.line.held, /^no usable split in 2 tries/);
+    assert.deepStrictEqual(r.line.filesChanged, ['src/a.js']);
+    assert.ok(l.inner.calls.some((c) => c.name.startsWith('review-')), 'Review still reads the held tree');
+  } finally { taskMod.sizeTaskVisit = real; }
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

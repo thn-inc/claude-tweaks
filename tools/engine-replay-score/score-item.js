@@ -923,7 +923,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     });
     const open = findings.openFindings(doc);
     const given = open.length ? { diff, finding: findings.findingMaterial(doc) } : { diff };
-    const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built.card && built.card.text ? built.card.text : null };
+    const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built && built.card && built.card.text ? built.card.text : null };
+    // (built is null only for a medium item held at a task split before any try of the split task launched: no card to hand)
     const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit });
     reviewBlocks.push(...read.blocks);
     const prev = doc;
