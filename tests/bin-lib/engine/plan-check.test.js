@@ -8,7 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor } = require('../../../plugin/bin/lib/engine/plan-check');
 
 const proc = shapes.loadProcess();
 const aTask = (n, over = {}) => ({ n, title: `task ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: [], needs: [], ...over });
@@ -150,4 +150,39 @@ test('AC12.1 (pure): checkPlan reads no file and calls only its injected functio
   assert.strictEqual(sized, 4);
   assert.strictEqual(pathed, 4);
   for (const r of reads) assert.strictEqual(r.mock.callCount(), 0);
+});
+
+const splitOf = (reply, over = {}) => parseSplit(JSON.stringify(reply), { plan: SPLIT_PLAN, n: 2, doneWhen: lines(4), limits: proc.limits, ...over });
+const SPLIT_PLAN = { v: 1, tasks: [aTask(1), aTask(2, { after: [1] }), aTask(3, { after: [2] }), aTask(4, { after: [1, 3] })] };
+
+test('parseSplit: two tasks replace task 2 of 4, giving 5 tasks with later numbers and after lines moved', () => {
+  const r = splitOf({ v: 1, tasks: [aTask(2, { after: [1], doneWhen: [2] }), aTask(3, { after: [2], doneWhen: [2] })] });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.deepStrictEqual(r.plan.tasks.map((t) => t.n), [1, 2, 3, 4, 5]);
+  assert.deepStrictEqual(r.plan.tasks[3].after, [2, 3]); // old task 3 (after [2]) is now 4, after both halves
+  assert.deepStrictEqual(r.plan.tasks[4].after, [1, 4]); // old task 4 (after [1, 3]) is now 5
+  assert.strictEqual(r.plan.tasks[3].title, 'task 3');
+});
+
+test('parseSplit: not JSON, an invalid plan, and an empty tasks list are refused, each naming why', () => {
+  assert.match(splitOf('x', {}).why, /not an object/); // valid JSON, not a reply
+  const notJson = parseSplit('no json', { plan: SPLIT_PLAN, n: 2, doneWhen: lines(4), limits: proc.limits });
+  assert.strictEqual(notJson.ok, false);
+  assert.match(notJson.why, /not JSON/);
+  const invalid = splitOf({ v: 1, tasks: [aTask(2, { after: [1], files: ['/abs/path'] })] });
+  assert.strictEqual(invalid.ok, false);
+  assert.match(invalid.why, /not valid.*repository-relative/);
+  const empty = splitOf({ v: 1, tasks: [] });
+  assert.strictEqual(empty.ok, false);
+  assert.match(empty.why, /no tasks/);
+  assert.strictEqual(splitOf({ v: 1, tasks: [aTask(2)] }, { n: 9 }).ok, false);
+});
+
+test("a reply whose after names the replaced task's old number past the split is renumbered", () => {
+  // three tasks replace task 2: a later task after [2] now follows all three, and one after [4] follows old 4 as 6
+  const r = splitOf({ v: 1, tasks: [aTask(2, { after: [1] }), aTask(3, { after: [2] }), aTask(4, { after: [3] })] });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.deepStrictEqual(r.plan.tasks[4].after, [2, 3, 4]);
+  assert.deepStrictEqual(r.plan.tasks[5].after, [1, 5]);
+  assert.deepStrictEqual(r.plan.tasks[0], SPLIT_PLAN.tasks[0]); // earlier tasks are untouched
 });

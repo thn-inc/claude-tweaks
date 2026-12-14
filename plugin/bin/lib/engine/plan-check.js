@@ -13,7 +13,7 @@
 //  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
 //    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
-const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER } = require('./shapes');
+const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, validatePlan } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
 const { keyFileTexts } = require('./plan');
 const { conventionsFor } = require('./paths');
@@ -92,4 +92,28 @@ function taskVisitParts({ plan, task, issue, card, workDir }) {
 const sizeOfTaskFor = ({ proc, issue, card, workDir }) => (task, plan) =>
   sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ proc, plan, task, issue, card, workDir }) });
 
-module.exports = { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES };
+// The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
+// in the changed plan's numbers. They are spliced in place of task `n`; a later task with old number m > n becomes m + k - 1, and in
+// its `after` an x < n stays, x === n becomes every replacement number, x > n becomes x + k - 1. The whole changed plan is then
+// validated. -> { ok: true, plan } | { ok: false, why }
+function parseSplit(text, { plan, n, doneWhen, limits }) {
+  let reply;
+  try {
+    reply = JSON.parse(String(text).trim());
+  } catch (err) {
+    return { ok: false, why: `the reply is not JSON: ${err.message}` };
+  }
+  if (reply === null || typeof reply !== 'object' || !Array.isArray(reply.tasks)) return { ok: false, why: 'the reply is not an object with a tasks list' };
+  if (reply.tasks.length === 0) return { ok: false, why: 'the reply has no tasks: a split replaces the task with at least one' };
+  const at = plan.tasks.findIndex((t) => t.n === n);
+  if (at === -1) return { ok: false, why: `the plan has no task ${n} to split` };
+  const k = reply.tasks.length;
+  const replacement = Array.from({ length: k }, (_, i) => n + i);
+  const moved = (x) => (x < n ? [x] : x === n ? replacement : [x + k - 1]);
+  const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
+  const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
+  const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits.medium.plan });
+  return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
+}
+
+module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES };
