@@ -110,6 +110,19 @@ test('an --exclude-from list that exists outside the checkout is not read: it th
   }
 });
 
+test('an --exclude-from list reached through a directory link that leads outside the checkout is not read', { skip: process.platform === 'win32' && 'symlinks need privileges on windows' }, () => {
+  const root = scratch('fix-run-root-');
+  const dir = path.join(root, 'repo');
+  fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'outside.txt'), 'tests/bin-lib/ps-tree.test.js\n');
+  fs.symlinkSync(root, path.join(dir, 'tests', 'link'));
+  for (const affected of ['x --exclude-from tests/link/outside.txt', 'x --exclude-from=tests/link/outside.txt']) {
+    assert.throws(() => fixRun.excludedFiles({ tests: { affected } }, dir), /the exclude list .* cannot be read/, affected);
+  }
+  fs.writeFileSync(path.join(dir, 'tests', 'inside.txt'), 'tests/a.test.js\n');
+  assert.deepStrictEqual([...fixRun.excludedFiles({ tests: { affected: 'x --exclude-from tests/inside.txt' } }, dir)], ['tests/a.test.js'], 'a list inside the checkout is still read');
+});
+
 test('a file an --exclude-from list names is not passed and is listed as not run', () => {
   const dir = workDir(['tests/bin-lib/ps-refused.test.js', 'tests/bin-lib/ps-tree.test.js']);
   const r = fixRun.commandFor(CARD, failing('tests/bin-lib/ps-refused.test.js › a', 'tests/bin-lib/ps-tree.test.js › b'), dir);

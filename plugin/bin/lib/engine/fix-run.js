@@ -8,7 +8,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { lstatType, resolveWithin } = require('../path-guard');
-const { isPathContained } = require('../shared-primitives');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { collapse, codeSpan, faultText, isoOf } = require('./files');
 const { baselineCommand } = require('./base-test');
@@ -35,8 +34,9 @@ function excludedFiles(card, workDir) {
     const list = joined ? word.slice('--exclude-from='.length) : words[i + 1];
     const unreadable = new Error('the exclude list ' + list + ' cannot be read');
     if (!list) throw unreadable;
-    const file = path.resolve(workDir, list);
-    if (!isPathContained(file, path.resolve(workDir))) throw unreadable;
+    // by its real path, so a directory link that leads outside the checkout is refused like a `..`
+    const file = resolveWithin(path.resolve(workDir, list), workDir);
+    if (file === null) throw unreadable;
     let text;
     try {
       if (lstatType(file).type !== 'file') throw unreadable;
