@@ -12,7 +12,7 @@ const { isPathContained } = require('../shared-primitives');
 const { redactOrWithhold } = require('../walkthrough/redact');
 const { collapse, codeSpan, faultText, isoOf } = require('./files');
 const { baselineCommand } = require('./base-test');
-const { keyFiles, listLines, nameOf } = require('./base-issue');
+const { keyFiles, listLines, nameOf, sha7 } = require('./base-issue');
 const baseState = require('./base-state');
 const pulls = require('./pulls');
 const workspace = require('./workspace');
@@ -22,7 +22,6 @@ const { testIdOf, idSet, failingCount } = require('./base-verdict');
 const LIST_MAX = 10;
 const DETAIL_MAX = 300;
 const OPERAND_RE = /^[A-Za-z0-9_./-]+$/;
-const sha7 = (sha) => String(sha).slice(0, 7);
 
 // Every file a `--exclude-from <list>` in the card's tests.affected names, each list read from workDir: one path a line, blank
 // lines and `#` lines skipped. A list that cannot be read throws, and the run becomes a setup fault.
@@ -131,6 +130,7 @@ const NONE_RUNNABLE = 'none of the issue\'s test files can be run here';
 const NO_DETAIL = 'the test command could not be run';
 // a copy that could not be fetched or cloned says nothing about the head: no verdict, tried again next cycle
 const NO_VERDICT = new Set(['fetch-failed', 'clone-failed']);
+// the twin of check.js's isGithubFault, which check.js does not export
 const githubFault = (err) => err instanceof GithubError || (err && err.name === 'NoCredentialError');
 const messageOf = (err) => collapse(err && err.message ? err.message : String(err), 200);
 
@@ -189,6 +189,8 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
     if (!(err instanceof workspace.WorkspaceError) && !githubFault(err)) throw err;
     r = { outcome: 'unrunnable', failure: null, tests: [], detail: collapse(faultText(err), DETAIL_MAX), code: err instanceof workspace.WorkspaceError ? err.code : null, endedAt: ctx.now() };
   } finally {
+    // base runs share this working copy: put it back at the commit and tree it had before. A failed restore is only said, since
+    // the next base run fetches and checks out its own commit whatever state the copy was left in.
     if (earlier) {
       try {
         workspace.detachAt({ ...at, commit: earlier.commit });
@@ -217,22 +219,36 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
   return baseState.recordFixRun(ctx.dir, repo, row, { say }) ? row : 'unrecorded';
 }
 
-// What a repository has pending: its failing state, whether that state holds an open issue, and the finished fix runs not yet commented.
-// A row a crash left running is dropped here once no issue is open or its issue is not the open one: a run that never finished
-// is not a run, and is never commented.
+// What a repository has pending, read only: its failing state, whether that state holds an open issue, the finished fix runs not
+// yet commented, and the stale rows: those a crash left running once no issue is open or their issue is not the open one. cycle
+// drops the stale rows: a run that never finished is not a run, and is never commented.
 function pendingOf(dir, repo, say) {
   const failing = baseState.failingOf(dir, repo, { say });
   const open = failing !== null && Number.isInteger(failing.issue);
   const rows = baseState.fixRunsOf(dir, repo, null, { say });
-  for (const row of rows) if (row.outcome === 'running' && (!open || row.issue !== failing.issue)) baseState.dropFixRun(dir, repo, row, { say });
+  const stale = rows.filter((row) => row.outcome === 'running' && (!open || row.issue !== failing.issue));
   const unposted = rows.filter((row) => row.outcome !== 'running' && row.commented !== true);
-  return { failing, open, unposted };
+  return { failing, open, unposted, stale };
 }
 
-// Whether the repository has a fix run to make or a comment to post: the loop builds the repository's GitHub client only when it does.
+// Whether the repository has a fix run to make, a comment to post or a stale row to drop: the loop builds the repository's GitHub
+// client only when it does. It writes nothing.
 function hasWork(dir, repo, { say = () => {} } = {}) {
-  const { open, unposted } = pendingOf(dir, repo, say);
-  return open || unposted.length > 0;
+  const { open, unposted, stale } = pendingOf(dir, repo, say);
+  return open || unposted.length > 0 || stale.length > 0;
+}
+
+// The backoff of a repository whose cycle ended in a GitHub fault or a head that could not be fetched or cloned, in this process
+// only: the first fault is tried again the next cycle, then the closing pull requests are not read again for 1 min, 2 min, ...
+// at most BASE_RETRY_MS. A cycle that reads them and fetches every head clears it.
+const FIX_RETRY_MS = 60 * 1000;
+const backoff = new Map(); // `${dir}:${repo}` -> { faults, until }
+const backingOff = (ctx, repo) => { const b = backoff.get(`${ctx.dir}:${repo}`); return b !== undefined && ctx.now() < b.until; };
+function faulted(ctx, repo) {
+  const key = `${ctx.dir}:${repo}`;
+  const faults = (backoff.has(key) ? backoff.get(key).faults : 0) + 1;
+  const wait = faults === 1 ? 0 : Math.min(FIX_RETRY_MS * 2 ** (faults - 2), baseState.BASE_RETRY_MS);
+  backoff.set(key, { faults, until: ctx.now() + wait });
 }
 
 // One cycle for a repository -> 'idle' | 'ran' | 'interrupted'. ctx is retryBases' base-run ctx plus readCard: () => card (throws
@@ -242,20 +258,23 @@ async function cycle(ctx, { repo, say = () => {} }) {
   if (typeof ctx.sayOnce !== 'function') throw new TypeError('fix-run cycle: ctx.sayOnce is required');
   const once = ctx.sayOnce;
   const sayOnceText = (text) => once(`${ctx.dir}:${repo}:fix-run:${text}`, text);
-  const { failing, open, unposted } = pendingOf(ctx.dir, repo, say);
+  const { failing, open, unposted, stale } = pendingOf(ctx.dir, repo, say);
+  for (const row of stale) baseState.dropFixRun(ctx.dir, repo, row, { say });
   if (!open && unposted.length === 0) return 'idle';
   for (const row of unposted) postAndMark(ctx, repo, row, { readBack: true, say, once });
-  if (!open) return 'idle';
+  if (!open || backingOff(ctx, repo)) return 'idle';
   let list;
   try {
     list = pulls.closingPulls(ctx.github, repo, failing.issue);
   } catch (err) {
     if (!githubFault(err)) throw err;
+    faulted(ctx, repo);
     sayOnceText(`${repo}: the pull requests that close issue #${failing.issue} could not be read (${messageOf(err)}); tried again next cycle`);
     return 'idle';
   }
   let card;
   let ran = false;
+  let noVerdict = false;
   for (const pr of list) {
     // fail closed: only a branch of the repository itself is fetched and run, never a fork's or a gone repository's
     if (typeof pr.headRepo !== 'string' || pr.headRepo.toLowerCase() !== repo.toLowerCase()) {
@@ -263,7 +282,11 @@ async function cycle(ctx, { repo, say = () => {} }) {
       continue;
     }
     const rows = baseState.fixRunsOf(ctx.dir, repo, failing.issue, { say }).filter((row) => row.pr === pr.number);
+    // a head with a finished row is not run again, commented or not: a finished row whose comment was never marked posted is
+    // pendingOf's unposted row, which the postAndMark pass above posts each cycle. This skip relies on that pass: without it
+    // such a comment would be lost
     if (rows.some((row) => row.head === pr.headSha && row.outcome !== 'running')) continue;
+    // a row left running for another head of this pull request is a superseded run: that head is no longer the one to test
     for (const row of rows) if (row.outcome === 'running' && row.head !== pr.headSha) baseState.dropFixRun(ctx.dir, repo, { issue: failing.issue, pr: pr.number, head: row.head }, { say });
     if (card === undefined) {
       try {
@@ -277,11 +300,12 @@ async function cycle(ctx, { repo, say = () => {} }) {
     if (row === 'interrupted') return 'interrupted';
     // a bases.json that refuses a row refuses the next one too
     if (row === 'not-started') return ran ? 'ran' : 'idle';
-    if (row === 'no-verdict') continue;
+    if (row === 'no-verdict') { noVerdict = true; continue; }
     ran = true;
     if (row === 'unrecorded') return 'ran';
     postAndMark(ctx, repo, row, { readBack: false, say, once });
   }
+  if (noVerdict) faulted(ctx, repo); else backoff.delete(`${ctx.dir}:${repo}`);
   return ran ? 'ran' : 'idle';
 }
 

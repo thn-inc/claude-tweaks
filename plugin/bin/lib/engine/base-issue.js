@@ -554,6 +554,6 @@ const onRetried = onFailing;
 const onPassedGuarded = guarded(onPassed);
 
 module.exports = {
-  formOf, issueTitle, issueBody, DISPATCH_PENDING, withNumber, commentText, commentMarker, listLines, keyFiles, nameOf,
+  formOf, issueTitle, issueBody, DISPATCH_PENDING, withNumber, commentText, commentMarker, listLines, keyFiles, nameOf, sha7,
   onFailing, onRetried, onPassed: onPassedGuarded, pullsBetween,
 };

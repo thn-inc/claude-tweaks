@@ -51,7 +51,7 @@ test('failing lines that name no file run the card\'s base command whole', () =>
   assert.deepStrictEqual(r, { command: CARD.tests.baseline, notRun: [], whole: true });
 });
 
-test('AC11.1: a file starting with -, holding .., or absent at the head is not passed and is listed as not run', () => {
+test('AC11.1: a file starting with -, holding .., or absent at the head is not passed and is listed as not run', { skip: process.platform === 'win32' && 'symlinks need privileges on windows' }, () => {
   const dir = workDir(['tests/bin-lib/run-liveness.test.js', 'tests/bin-lib/with space.test.js', 'tests/bin-lib/real.test.js']);
   fs.symlinkSync(path.join(dir, 'tests', 'bin-lib', 'real.test.js'), path.join(dir, 'tests', 'bin-lib', 'linked.test.js'));
   const r = fixRun.commandFor(CARD, failing(
@@ -87,6 +87,27 @@ test('a name with a space is never passed: keyFiles reads only its leading token
   const dir = workDir(['tests/bin-lib/with space.test.js']);
   const r = fixRun.chooseFiles(failing('tests/bin-lib/with space.test.js › a'), dir, new Set());
   assert.deepStrictEqual(r.files, []);
+});
+
+test('AC11.1: a present file whose name holds a shell metacharacter is refused by the operand rule alone', () => {
+  const names = ['tests/a;b.test.js', 'tests/a$(x).test.js', 'tests/a&b.test.js'];
+  const dir = workDir(['tests/bin-lib/run-liveness.test.js', ...names]);
+  for (const name of names) {
+    assert.ok(fs.lstatSync(path.join(dir, name)).isFile(), name);
+    const r = fixRun.commandFor(CARD, failing(name + ' › a', 'tests/bin-lib/run-liveness.test.js › b'), dir);
+    assert.ok(r.command.endsWith(' --exclude-from tests/sandbox-refused-suites.txt tests/bin-lib/run-liveness.test.js'), name + ': ' + r.command);
+    assert.deepStrictEqual(r.notRun, [name]);
+  }
+});
+
+test('an --exclude-from list that exists outside the checkout is not read: it throws as an unreadable one', () => {
+  const root = scratch('fix-run-root-');
+  const dir = path.join(root, 'repo');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(root, 'outside.txt'), 'tests/bin-lib/ps-tree.test.js\n');
+  for (const affected of ['x --exclude-from ../outside.txt', 'x --exclude-from=../outside.txt', 'x --exclude-from ' + path.join(root, 'outside.txt')]) {
+    assert.throws(() => fixRun.excludedFiles({ tests: { affected } }, dir), /the exclude list .* cannot be read/, affected);
+  }
 });
 
 test('a file an --exclude-from list names is not passed and is listed as not run', () => {
@@ -178,7 +199,7 @@ test('a comment cannot be composed without a scrubber', () => {
   assert.throws(() => fixRun.commentOf(row({ outcome: 'passed' }), { repoName: 'claude-tweaks', scrub: 'no' }), TypeError);
 });
 
-test('a file under a directory that links outside the checkout is not passed and is listed as not run', () => {
+test('a file under a directory that links outside the checkout is not passed and is listed as not run', { skip: process.platform === 'win32' && 'symlinks need privileges on windows' }, () => {
   const dir = workDir();
   const outside = scratch('fix-run-out-');
   fs.writeFileSync(path.join(outside, 'x.test.js'), '');
@@ -220,6 +241,9 @@ const ISSUE_TESTS = Array.from({ length: 11 }, (_, i) => 'not ok ' + (i + 1) + '
 const CYCLE_CARD = { tests: { affected: 'npm test' } };
 const TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
 const { testEnv } = require(path.join(engine, 'sandbox'));
+const worker = require(path.join(engine, 'worker'));
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
 const lead = (sha) => 'On the engine\'s machine at ' + sha.slice(0, 7) + ': ';
 const markerFor = (pr, sha) => '<!-- engine-fix-run widgets#' + pr + ' ' + sha.slice(0, 7) + ' -->';
 const span = (text) => '  \u0060' + text + '\u0060';
@@ -362,9 +386,10 @@ test('AC5.1: after an engine restart (a fresh cycle over the same folder) the sa
   w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
   await w.cycle();
   const id = require.resolve(path.join(engine, 'fix-run'));
+  const saved = require.cache[id];
   delete require.cache[id];
   const fresh = require(id);
-  t.after(() => { require.cache[id] = { id, filename: id, loaded: true, exports: fixRun }; });
+  t.after(() => { require.cache[id] = saved; });
   assert.strictEqual(await fresh.cycle(w.fx(), { repo: SLUG, say: () => {} }), 'idle');
   assert.strictEqual(w.baseRuns.length, 1);
   assert.strictEqual(w.comments.length, 1);
@@ -551,6 +576,8 @@ for (const [code, prime, git, verb] of [['fetch-failed', true, 'fetch', 'fetched
     assert.ok(w.said[0].startsWith(SLUG + ': pull request #45 at ' + head.slice(0, 7) + ' could not be ' + verb + ' ('), w.said[0]);
     assert.ok(w.said[0].endsWith('; its tests are tried again next cycle'), w.said[0]);
     broken = false;
+    assert.strictEqual(await w.cycle(fx), 'idle', 'two faults in a row: the closing pull requests are not read for a minute');
+    w.now += 60 * 1000;
     assert.strictEqual(await w.cycle(fx), 'ran');
     assert.strictEqual(w.baseRuns.length, 1);
     assert.deepStrictEqual(w.prComments(45).map((c) => c.body.split('\n')[0]), [lead(head) + 'the 11 tests pass']);
@@ -681,17 +708,39 @@ test('the closing pull requests that cannot be read: one printed line, no run', 
   assert.strictEqual(w.cardReads, 0);
 });
 
-test('Proof(auth): the run sees no token in its env, and the only fetch of the pull request\'s code is workspace.js\'s fetch of its branch', async (t) => {
+test('Proof(auth): the run sees no token in its env, and the only fetch of the pull request\'s code is workspace.js\'s fetch of its branch', { skip: process.platform === 'win32' && 'the sandbox path rules are POSIX' }, async (t) => {
   const w = fixWorld(t);
   const head = w.branch('fix-44');
   w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head), w.pr(46, 'fork-branch', head, { headRepo: 'mallory/widgets' })];
   const before = w.fetches().length;
-  await w.cycle();
-  assert.strictEqual(w.baseRuns.length, 1);
-  // no env of its own: the runner builds the command's environment with sandbox.js's testEnv, which keeps no token
-  for (const o of w.baseRuns) assert.ok(!('env' in o), 'runTestCommand was handed an env: ' + JSON.stringify(o.env));
-  const filtered = testEnv({ PATH: '/usr/bin', ...Object.fromEntries(TOKENS.map((k) => [k, 'tok_' + k])) }, { tmpDir: '/srv/run/tmp' });
-  for (const k of TOKENS) assert.ok(!(k in filtered), k);
+  // the engine's own environment holds every token; the run goes through worker.js's real runTestCommand, whose spawn is faked
+  const saved = Object.fromEntries(TOKENS.map((k) => [k, process.env[k]]));
+  t.after(() => { for (const k of TOKENS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+  for (const k of TOKENS) process.env[k] = 'tok_' + k;
+  const handed = [];
+  const spawned = [];
+  const deps = {
+    spawn: (file, args, opts) => {
+      spawned.push({ args, env: opts.env });
+      const child = Object.assign(new EventEmitter(), { pid: 4141 + spawned.length, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref: () => {} });
+      setImmediate(() => { child.emit('exit', 0, null); child.stdout.end(); child.stderr.end(); child.emit('close', 0, null); });
+      return child;
+    },
+    kill: () => {}, listProcesses: () => [], sandboxExecPresent: () => true,
+    toolchain: { lookup: () => null, realpath: (p) => p, firstLine: () => '', isExecutable: () => false },
+  };
+  const fx = w.fx();
+  fx.proc = require(path.join(engine, 'shapes')).loadProcess(); // the loop's own ctx.proc
+  fx.runTestCommand = (o) => { handed.push(o); return worker.runTestCommand({ ...o, platform: 'darwin' }, deps); };
+  assert.strictEqual(await w.cycle(fx), 'ran');
+  assert.strictEqual(handed.length, 1);
+  // no env of its own: the runner builds the command's environment from the engine's, with sandbox.js's testEnv
+  for (const o of handed) assert.ok(!('env' in o), 'runTestCommand was handed an env: ' + JSON.stringify(o.env));
+  const command = spawned.find((s) => s.args.at(-1) === 'npm test tests/t0.test.js tests/t1.test.js tests/t2.test.js');
+  assert.ok(command, JSON.stringify(spawned.map((s) => s.args.at(-1))));
+  for (const s of spawned) for (const k of TOKENS) assert.ok(!(k in s.env), k + ' reached ' + s.args.at(-1));
+  assert.deepStrictEqual(command.env, testEnv(process.env, { tmpDir: command.env.TMPDIR }));
+  assert.deepStrictEqual(w.prComments(45).map((c) => c.body.split('\n')[0]), [lead(head) + 'the 11 tests pass']);
   const fetched = w.fetches().slice(before);
   assert.strictEqual(fetched.length, 1);
   assert.ok(fetched[0].args.includes('fetch') && fetched[0].args.includes('+refs/heads/fix-44:refs/remotes/origin/fix-44'), fetched[0].args.join(' '));
@@ -713,5 +762,70 @@ test('hasWork: idle, an open issue, a finished row not yet commented, a running 
   assert.ok(baseState.recordFixRun(other, 'o/r', { ...finished, commented: true }));
   assert.strictEqual(fixRun.hasWork(other, 'o/r'), false, 'a commented row');
   assert.ok(baseState.recordFixRun(other, 'o/r', { ...finished, outcome: 'running' }));
-  assert.strictEqual(fixRun.hasWork(other, 'o/r'), false, 'a running row');
+  assert.strictEqual(fixRun.hasWork(other, 'o/r'), true, 'a row a crash left running with no issue open: cycle drops it');
+});
+
+test('hasWork writes nothing: a stale running row is left for cycle to drop, bases.json byte-identical', async (t) => {
+  const w = fixWorld(t);
+  baseState.recordFixRun(w.dir, SLUG, ROW({ issue: 43, head: 'c'.repeat(40), outcome: 'running', k: null }));
+  baseState.recordFixRun(w.dir, SLUG, ROW({ head: 'd'.repeat(40), outcome: 'running', k: null }));
+  baseState.clearFailing(w.dir, SLUG);
+  const file = path.join(w.dir, baseState.BASES_FILE);
+  const bytes = fs.readFileSync(file);
+  assert.strictEqual(fixRun.hasWork(w.dir, SLUG), true);
+  assert.ok(fs.readFileSync(file).equals(bytes), 'hasWork wrote bases.json');
+  assert.strictEqual(w.rows().length, 2);
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.deepStrictEqual(w.rows(), []);
+  assert.strictEqual(fixRun.hasWork(w.dir, SLUG), false);
+});
+
+test('a bases.json that refuses the running row: not started, nothing run, nothing posted', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head), w.pr(46, 'fix-44', head)];
+  const real = baseState.recordFixRun;
+  mock.method(baseState, 'recordFixRun', (...a) => (a[2].outcome === 'running' ? false : real(...a)));
+  assert.strictEqual(await w.cycle(), 'idle');
+  assert.strictEqual(w.baseRuns.length, 0);
+  assert.strictEqual(w.comments.length, 0);
+  assert.deepStrictEqual(w.rows(), []);
+  assert.strictEqual(w.fetches().filter((c) => c.args.some((a) => String(a).includes('fix-44'))).length, 0, 'the head is never fetched');
+});
+
+test('a bases.json that refuses the finished outcome: no comment, the row stays running and is run again next cycle', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  const real = baseState.recordFixRun;
+  const m = mock.method(baseState, 'recordFixRun', (...a) => (a[2].outcome !== 'running' ? false : real(...a)));
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.baseRuns.length, 1);
+  assert.strictEqual(w.comments.length, 0);
+  assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome, r.commented]), [[head, 'running', false]]);
+  m.mock.restore();
+  assert.strictEqual(await w.cycle(), 'ran');
+  assert.strictEqual(w.baseRuns.length, 2);
+  assert.deepStrictEqual(w.prComments(45).map((c) => c.body.split('\n')[0]), [lead(head) + 'the 11 tests pass']);
+  assert.deepStrictEqual(w.rows().map((r) => [r.head, r.outcome, r.commented]), [[head, 'passed', true]]);
+});
+
+test('closing pull requests that keep failing to read back off: next cycle, then 1 min, 2 min; a good read clears it', async (t) => {
+  const w = fixWorld(t);
+  w.refuse = { call: /^graphql$/, needs: null };
+  const reads = [];
+  const at = async (ms) => { w.now += ms; const g = w.ghCalls; await w.cycle(); reads.push(w.ghCalls - g); };
+  await at(0); // fault 1: tried again the next cycle
+  await at(30000); // fault 2: not read for a minute
+  await at(30000);
+  await at(30000); // fault 3: not read for two minutes
+  await at(60000);
+  await at(60000); // fault 4
+  assert.deepStrictEqual(reads, [1, 1, 0, 1, 0, 1]);
+  w.refuse = null;
+  await at(4 * 60000); // read; it clears the backoff
+  w.refuse = { call: /^graphql$/, needs: null };
+  await at(30000); // a fault after a good read is tried again the next cycle
+  await at(30000);
+  assert.deepStrictEqual(reads.slice(6), [1, 1, 1]);
 });

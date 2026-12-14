@@ -691,15 +691,17 @@ async function runLoop(args, deps, engine) {
           baseSayOnce(`${dir}:${repo}:close-pending:${err.message}`, `${repo}: the failing-base issue could not be closed (${collapse(err.message, 200)}); it is tried again next cycle`);
         }
       }
+      // runBaseAt's ctx (base-state.js), shared by the base retries and the fix runs
+      const baseRunCtx = (github, signal) => ({
+        dir, github, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal, now: deps.now, scrub: eventScrub, account,
+        runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
+      });
       for (const repo of list.repos || []) {
         if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
         let card;
         let own;
         let due;
-        const ctxOf = (signal) => ({
-          dir, github: own, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal, now: deps.now, scrub: eventScrub, account,
-          runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
-        });
+        const ctxOf = (signal) => baseRunCtx(own, signal);
         try {
           own = deps.createGithub({ host: HUB, slug: repo, dir }); // the router has no working copy: the base run needs the repository's own client
           due = baseState.baseRunDue(ctxOf(undefined), { repo, say: baseSayLine }); // main's head is read here, once; an idle cycle reads no card
@@ -736,8 +738,7 @@ async function runLoop(args, deps, engine) {
         const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
         try {
           const ctx = {
-            dir, github: own, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal: controller.signal, now: deps.now, scrub: eventScrub, account,
-            runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
+            ...baseRunCtx(own, controller.signal),
             readCard: () => { const r = check.readCard({ github: own, slug: repo }); if (r.refusal) throw new Error(r.refusal); return r.card; },
           };
           await fixRun.cycle(ctx, { repo, say: baseSayLine });
