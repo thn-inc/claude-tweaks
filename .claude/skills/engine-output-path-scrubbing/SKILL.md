@@ -128,6 +128,7 @@ Not every path the engine holds becomes text. Since #6561 the lock (`acquire` in
 | Wiring a step module's own `say(s, …)` helper into a library's `say` callback (`merge.js`'s `say` is `s.say(s.scrub(text))`, the event scrubber) | The library's lines carry no event, so a path in them prints as `<engine folder>`; pass `(l) => s.say(s.sayScrub(l))` (#7027 review, `dcc0f7a`) |
 | Reading a task brief's "scrubbed like every engine line" as overriding an acceptance criterion that names a path | It decided #6392's Task 3 the wrong way; the criterion wins, and the event and line are scrubbed differently |
 | Quoting a child's stdout line in a fault text when that line can hold a path (a config folder, a working copy) | `pathScrubber` knows only the engine folder and home, so any other path in the line reaches a `waiting` event. Name what was wrong instead; stderr's first line may still go through `s.scrub` (#6556 review, `account-pick.js`'s `parsePick`) |
+| Quieting the `@` mentions of a new engine comment with a regex of its own | Every text the engine posts goes through `holds.quiet` (accept.js, settings.js, deputy.js, end.js, take-out.js); #7030's settings pull request comment wrote `/@(?=[A-Za-z0-9])/`, narrower than `quiet`'s `/@(?=[^\s\u200B])/`, and review moved `publish` in `setting-pr.js` onto `holds.quiet` (2758484f91). Text the engine writes itself, with no model words, takes the same two steps: the path scrub with `s.scrub`, then `holds.quiet` |
 
 ## Reference
 
