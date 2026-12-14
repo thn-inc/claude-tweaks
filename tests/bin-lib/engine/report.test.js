@@ -1411,3 +1411,48 @@ test('a given-back event dated after the period is not in the door block', async
   assert.ok(r.text.includes('network 1 · tool 0 ·'), r.text);
   assert.ok(r.text.includes('at Plan 1 · at Build 0              spent 0.10 on them'), r.text);
 });
+
+// ---- #7029 Task 2: the medium baseline and the stamps as report inputs ----
+const baseMod = require(path.join(LIB, 'engine', 'baseline'));
+const mediumFull = (size = 'size:medium', weightsDate = EXAMPLE_WEIGHTS.measured) => {
+  const points = tenAt(2.0);
+  return baseMod.committedBaseline({
+    ...baselineOf(points, weightsDate).ok, rule: baseMod.ruleFor(size),
+  });
+};
+const engineOf = (files) => (p) => files[path.basename(p)] ?? null;
+const mediumInputs = (obj) => report.readInputs('/none', { readText: engineOf({ 'baseline-medium.json': JSON.stringify(obj) }), engineDir: '/eng' });
+const decodeWith = (inputs) => report.decode({
+  facts: report.itemFacts([]), weighed: report.weigh([], EXAMPLE_WEIGHTS), weights: { ok: EXAMPLE_WEIGHTS }, baseline: { missing: true }, baselineMedium: inputs.baselineMedium,
+});
+
+test('readInputs reads a valid baseline-medium.json', () => {
+  const inputs = mediumInputs(mediumFull());
+  assert.ok(inputs.baselineMedium.ok);
+  assert.deepStrictEqual(decodeWith(inputs).mediumBase, { median: 2, count: 10, date: '2026-11-30' });
+});
+
+test('a baseline-medium.json with other weights is refused', () => {
+  const m = decodeWith(mediumInputs(mediumFull('size:medium', '2026-11-01'))).mediumBase;
+  assert.match(m.refused, /weights of 2026-11-01 against 2026-11-28/);
+});
+
+test('a low-size committed baseline is refused as medium', () => {
+  const inputs = mediumInputs(mediumFull('size:low'));
+  assert.ok(inputs.baselineMedium.invalid);
+  assert.ok(decodeWith(inputs).mediumBase.refused);
+});
+
+test('no baseline-medium.json is null', () => {
+  const inputs = report.readInputs('/none', { readText: () => null, engineDir: '/eng' });
+  assert.deepStrictEqual(inputs.baselineMedium, { missing: true });
+  assert.strictEqual(decodeWith(inputs).mediumBase, null);
+});
+
+test('readInputs reads scored.json v 2, and names an unreadable one', () => {
+  const ok = report.readInputs('/none', { readText: engineOf({ 'scored.json': JSON.stringify({ v: 2, routes: {} }) }), engineDir: '/eng' });
+  assert.deepStrictEqual(ok.stamps, { ok: true, v: 2, routes: {}, history: {} });
+  const bad = report.readInputs('/none', { readText: engineOf({ 'scored.json': 'nope' }), engineDir: '/eng' });
+  assert.strictEqual(bad.stamps.ok, false);
+  assert.strictEqual(typeof bad.stamps.error, 'string');
+});

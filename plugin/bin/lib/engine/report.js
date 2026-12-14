@@ -13,6 +13,7 @@ const period = require('./period');
 const identity = require('./identity');
 const measureLib = require('./measure');
 const deputyDay = require('./deputy-day');
+const stamps = require('./stamps');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIOD_ITEMS = 20;
@@ -167,8 +168,22 @@ function readJson(text, validate) {
   return checked.ok ? { ok: parsed } : { invalid: checked.errors.join('; ') };
 }
 
-function readInputs(dir, { readText = files.readText } = {}) {
+// The committed medium baseline: the committed form's validator, then the size and the rule it must carry for the medium size.
+function validateMediumBaseline(obj) {
+  const checked = baseline.validateCommittedBaseline(obj);
+  if (!checked.ok) return checked;
+  if (obj.size !== 'size:medium') return { ok: false, errors: [`size must be size:medium, not ${obj.size}`] };
+  if (obj.rule !== baseline.ruleFor('size:medium')) return { ok: false, errors: ['rule must be the counting rule for size:medium'] };
+  return { ok: true };
+}
+
+const ENGINE_DIR = path.join(__dirname, '..', '..', '..', 'engine');
+
+function readInputs(dir, { readText = files.readText, engineDir = ENGINE_DIR } = {}) {
+  const stampText = readText(path.join(engineDir, 'scored.json'));
   return {
+    baselineMedium: readJson(readText(path.join(engineDir, 'baseline-medium.json')), validateMediumBaseline),
+    stamps: stampText === null ? { ok: false, error: 'scored.json is missing' } : stamps.readStamps(stampText),
     eventsText: readText(path.join(dir, 'events.jsonl')) ?? '',
     weights: readJson(readText(path.join(dir, 'weights.json')), shapes.validateWeights),
     baseline: readJson(readText(path.join(dir, 'baseline.json')), baseline.validateBaseline),
@@ -241,9 +256,20 @@ function timeSplit(events, start, now) {
 // now bound as well as the end.
 const untilOf = (period, now) => Math.min(Date.parse(period.end) - 1, Date.parse(now));
 
+// readInputs' tagged medium baseline -> { median, count, date } | { refused: reason } | null (no file, or not read at all).
+// The weights comparison sits here, with the other readers of the weights.
+function mediumBaseOf(tagged, w) {
+  if (!tagged || tagged.missing) return null;
+  if (tagged.invalid !== undefined) return { refused: `baseline-medium.json is not valid (${files.collapse(tagged.invalid, 160)})` };
+  const b = tagged.ok;
+  if (!w) return { refused: 'no weights file' };
+  if (b.weights !== w.measured) return { refused: `weights of ${files.collapse(b.weights, 40)} against ${files.collapse(w.measured, 40)}` };
+  return { median: b.median, count: b.count, date: b.date };
+}
+
 // The figures' shared inputs, decoded once: readInputs' tagged weights and baseline as the parsed file or null (and
 // the invalid weights file's error), the period window in milliseconds, and the period's loop items and their totals.
-function decode({ facts, weighed, weights, baseline: base }) {
+function decode({ facts, weighed, weights, baseline: base, baselineMedium = null }) {
   const w = weights && weights.ok ? weights.ok : null;
   const valueOf = (e) => {
     const row = weighed.perEvent.get(e);
@@ -258,6 +284,7 @@ function decode({ facts, weighed, weights, baseline: base }) {
   return {
     facts, weighed, w,
     b: base && base.ok ? base.ok : null,
+    mediumBase: mediumBaseOf(baselineMedium, w),
     weightsInvalid: weights && weights.invalid !== undefined ? weights.invalid : null,
     valueOf, workerEvents,
     totalOf: (item) => workerEvents(item).reduce((s, e) => s + valueOf(e), 0),
@@ -586,8 +613,8 @@ function branchFigures({ facts, inWindow }) {
 
 // figures({ facts, weighed, weights, baseline, process }): every number the report prints. `weights` and
 // `baseline` are readInputs' tagged results. No text in it but the notices.
-function figures({ facts, weighed, weights, baseline: base, process: proc, verdicts = null, comparison = null, now }) {
-  const input = decode({ facts, weighed, weights, baseline: base });
+function figures({ facts, weighed, weights, baseline: base, baselineMedium = null, process: proc, verdicts = null, comparison = null, now }) {
+  const input = decode({ facts, weighed, weights, baseline: base, baselineMedium });
   const { measure, verdictOf } = measureFigures(input);
   const guards = { ...guardFigures(input, proc, verdictOf), ...verdictFigures(facts, verdicts, comparison) };
   // one measure block per repository the period's events name; with no period yet, none
@@ -1038,4 +1065,4 @@ function countedEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, decode, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
