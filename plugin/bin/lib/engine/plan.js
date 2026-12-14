@@ -191,6 +191,33 @@ function parsePlan(text, { doneWhen, limits }) {
   return v.ok ? { ok: true, plan } : { ok: false, why: v.errors.join('; ') };
 }
 
+// The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
+// in the changed plan's numbers. They are spliced in place of task `n`; a later task with old number m > n becomes m + k - 1, and in
+// its `after` an x < n stays, x === n becomes every replacement number, x > n becomes x + k - 1. The whole changed plan is then
+// validated. -> { ok: true, plan } | { ok: false, why }
+function parseSplit(text, { plan, n, doneWhen, limits }) {
+  let reply;
+  try {
+    reply = JSON.parse(String(text).trim());
+  } catch (err) {
+    return { ok: false, why: `the reply is not JSON: ${err.message}` };
+  }
+  if (reply === null || typeof reply !== 'object' || !Array.isArray(reply.tasks)) return { ok: false, why: 'the reply is not an object with a tasks list' };
+  if (reply.tasks.length === 0) return { ok: false, why: 'the reply has no tasks: a split replaces the task with at least one' };
+  const at = plan.tasks.findIndex((t) => t.n === n);
+  if (at === -1) return { ok: false, why: `the plan has no task ${n} to split` };
+  const k = reply.tasks.length;
+  const replacement = Array.from({ length: k }, (_, i) => n + i);
+  const moved = (x) => {
+    if (x < n) return [x];
+    return x === n ? replacement : [x + k - 1];
+  };
+  const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
+  const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
+  const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan });
+  return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
+}
+
 // A copy of the plan whose titles and needs' words (the planner's own text, which leaves the machine on an event or a
 // comment) pass the path scrub, then redactOrWithhold, then a cut to the shape's maximum. `files` and `tests` stay as written.
 function scrubPlan(plan, scrub) {
@@ -236,9 +263,8 @@ const runPlan = ({ ctx, try: tryNo, input, doneWhen, signal }) =>
   runReadOnlyPlan({ ctx, step: planStep(ctx.proc), prefix: 'plan', try: tryNo, input, parse: (text) => parsePlan(text, { doneWhen, limits: ctx.proc.limits }), signal });
 
 // The plan.split launch (#7022), name `split-{number}-{starts}`; the reply is the tasks that replace task `n`, read as the changed plan.
-// parse-split lives in plan-check.js, which reads this file, so it is required where it is used.
 const runSplit = ({ ctx, try: tryNo, input, plan, n, doneWhen, signal }) =>
-  runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => require('./plan-check').parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
+  runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
 
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
 // (final, never another try), { passed: true, plan }, or { entry } in the shape tries.familyOf reads: a dead or silent worker
@@ -256,4 +282,4 @@ function planEnd(r) {
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
 const splitEnd = planEnd;
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, scrubPlan, writePlan, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, scrubPlan, writePlan, readPlan };

@@ -8,7 +8,8 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf } = require('../../../plugin/bin/lib/engine/plan-check');
+const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
 
 const proc = shapes.loadProcess();
 const aTask = (n, over = {}) => ({ n, title: `task ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: [], needs: [], ...over });

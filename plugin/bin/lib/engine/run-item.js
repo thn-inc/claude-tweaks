@@ -83,7 +83,7 @@ const { closeTally, readTally } = require('./tally');
 const { lstatType } = require('../path-guard');
 const {
   MACHINE, SetupFault, PUSH_REFUSED_SUFFIX, messageOf, makeState, buildGrantOf, at, stepWord, stepColumn, commitMessage, stopped, stopReason, interruptedEnd, mv, put, running,
-  scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted,
+  scopeOf, endWaits, waitFor, waitSetup, pickGate, hold, withdrawAsking, faulted, without,
 } = require('./item-state');
 const { buildAgain, newStart, takeStart, ensureCopy, establish, bringUpToDate, branchBeforeVisit, closeBuildPackages } = require('./step-start');
 const settings = require('./settings');
@@ -107,7 +107,6 @@ const { redactOrWithhold } = require('../walkthrough/redact');
 const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, IMPLEMENT, COMMIT, AFFECTED, READ } = shapes.STEPS;
 const keyOf = (where) => `${where.station}.${where.step}`;
 
-const without = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(([k]) => !keys.includes(k)));
 const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
 const minutes = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
 const workerBlock = (b) => ({ model: b.model, effort: b.effort, turns: b.turns, firstTurn: b.firstTurn, rewritten: b.rewritten, tokens: b.tokens, byModel: b.byModel });
