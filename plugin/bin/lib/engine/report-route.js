@@ -266,8 +266,7 @@ function basicsOf({ items, landed, totalOf }) {
 // `laneIn`: the session lane's entries of the route inside it (null when the lane was not read); `base`: the route's baseline median or null.
 function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGiven, base, totalOf, workerEvents, blockTokens, nowMs }) {
   const spend = sum(items.map(totalOf));
-  const basics = basicsOf({ items, landed, totalOf });
-  const spendPerMerged = basics.spendPerMerged;
+  const { engineMerged, medianPoints, spendPerMerged } = basicsOf({ items, landed, totalOf });
   const bar = base === null ? null : base / 5;
   const laneMerged = laneIn === null ? null : laneIn.length;
   const both = laneMerged === null || base === null ? null : ratio(spend + base * laneMerged, landed.length + laneMerged);
@@ -278,11 +277,12 @@ function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGive
   const events = items.flatMap((f) => f.events);
   // every hold of the route's items; the ones asked inside the window are the questions, the ones still open at now wait
   const allHolds = items.flatMap((f) => f.events.map((e, i) => [e, i, f]).filter(([e]) => isHold(e)));
-  const holds = allHolds.filter(([e]) => Date.parse(e.at) >= from && Date.parse(e.at) <= end);
+  const inRange = (e) => Date.parse(e.at) >= from && Date.parse(e.at) <= end;
+  const holds = allHolds.filter(([e]) => inRange(e));
   const per = (n) => ratio(n, landed.length);
   const countHolds = (fn) => holds.filter(([e]) => fn(e)).length;
   const buildSide = countHolds((e) => e.reason !== 'accept' && e.reason !== 'guarded-file' && BUILD_SIDE.has(e.station));
-  const editsLeft = events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number' && e.editsLeft >= 1 && Date.parse(e.at) >= from && Date.parse(e.at) <= end).length;
+  const editsLeft = events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number' && e.editsLeft >= 1 && inRange(e)).length;
   const together = per(buildSide + editsLeft);
   const waits = holds.map(([e, i, f]) => waitOf(f.events, i, nowMs));
   const finishedWorker = events.filter((e) => e.kind === 'finished' && workerEvents({ events: [e] }).length > 0);
@@ -310,13 +310,13 @@ function columnOf({ route, items, openHolds, landed, from, end, laneIn, laneGive
   const hasLeft = (x) => x !== undefined && x !== null;
   return {
     spend,
-    engineMerged: basics.engineMerged,
+    engineMerged,
     laneMerged,
     // null when the claims could not be read for any of the entries: an unknown count, not zero
     laneOlder: laneIn === null || laneIn.some((x) => x.olderRelease === null) ? null : laneIn.filter((x) => x.olderRelease === true).length,
     laneGivenBack: laneGiven,
     laneGivenMerged: laneIn === null ? null : laneIn.filter((x) => x.givenBack === true && items.some((f) => f.key === x.key)).length,
-    medianPoints: basics.medianPoints,
+    medianPoints,
     spendPerMerged, baseline: base, bar,
     barVerdict: bar === null || spendPerMerged === null ? null : verdict(spendPerMerged <= bar),
     bothLanes: both,

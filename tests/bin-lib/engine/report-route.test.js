@@ -490,7 +490,6 @@ test('readLane: a search that fails is not read', () => {
 });
 
 test('readLane: the engine account unreadable is not read', () => {
-  const { GithubError } = require(path.join(LIB, 'claim'));
   const g = lane({ nodes: [lnode(5, { comments: [{ body: marker(5), author: { login: 'engine' } }] })] });
   g.engineMatcher = () => () => { throw new GithubError('the engine account', 'HTTP 401', { status: 401 }); };
   assert.deepStrictEqual(readIt(g), { notRead: 'HTTP 401' });
@@ -747,7 +746,6 @@ test('door: claims not read give not read for the wait row only', () => {
   assert.deepStrictEqual(d.laneByReason, []);
 });
 
-
 test('readSessionClaims: key, claimedAt and release per claim; a failed read is notRead; no claimedAt is skipped', () => {
   const none = { api: () => ({ stdout: null, failure: 'x', status: 403, error: 'HTTP 403' }) };
   assert.deepStrictEqual(rr.readSessionClaims({ githubFor: () => none, repos: ['a/b'], since: day(1) }), { notRead: 'HTTP 403' });
@@ -879,7 +877,6 @@ test('door: a failed issue-history read makes only set aside not read', () => {
   assert.strictEqual(d.givenBack.smallCount, 0);
   assert.deepStrictEqual(door([heldStop(906)], { setAside: undefined }).setAside, { notRead: 'the set-aside labels were not read' });
 });
-
 
 // ---- Task 7: yours to do, main failed in the engine, the sandbox check ----
 const madeDirs = [];
@@ -1178,7 +1175,8 @@ test('routeLines: the heading prints its own dates, a closed window says when it
 test('routeLines: the baseline row says why there is no bar, and a missing or refused baseline gives no verdict', () => {
   const base = (over) => lineOf(linesOf(over), '  baseline: the session lane, median');
   assert.ok(base({ mediumBase: null }).endsWith('no baseline for a medium item yet; the bar is not readable'));
-  assert.ok(base({ mediumBase: { thin: 9 } }).endsWith('the baseline is thin: 9 records; the bar is not readable'));  assert.ok(base({ mediumBase: { refused: 'baseline-medium.json is not valid (x)' } }).endsWith('<baseline-medium.json is not valid (x)>; the bar is not readable'));
+  assert.ok(base({ mediumBase: { thin: 9 } }).endsWith('the baseline is thin: 9 records; the bar is not readable'));
+  assert.ok(base({ mediumBase: { refused: 'baseline-medium.json is not valid (x)' } }).endsWith('<baseline-medium.json is not valid (x)>; the bar is not readable'));
   assert.ok(base({ mediumBase: { refused: 'weights of a against b' } }).endsWith('<baseline-medium.json is not valid (weights of a against b)>; the bar is not readable'));
   const none = linesOf({ mediumBase: null, route: { ...FIG.route, medium: colOf({ baseline: null, bar: null, barVerdict: null, bothLanes: null }) }, allIn: { ...FIG.allIn, givenBackCost: null, total: null, perItem: null, guard: null, verdict: null } });
   assert.ok(!/ met/.test(lineOf(none, '  the bar: at most one fifth').slice(40).replace('0.200 met', '')));
