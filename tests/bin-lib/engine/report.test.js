@@ -1435,3 +1435,41 @@ test('a given-back event dated after the period is not in the door block', async
   assert.ok(r.text.includes('network 1 · tool 0 ·'), r.text);
   assert.ok(r.text.includes('at Plan 1 · at Build 0              spent 0.10 on them'), r.text);
 });
+
+const pointsDir = (text) => { const d = tmp(); if (text !== null) fs.writeFileSync(path.join(d, 'weights.json'), text); return d; };
+
+test('itemPoints: weighs the given events with the engine folder\'s weights', () => {
+  const list = [withWorker({ tokens: { input: M, output: M, cacheWrite: 0, cacheRead: 0 } }), withWorker({ tokens: { input: 2 * M, output: 0, cacheWrite: 0, cacheRead: M } })];
+  const dir = pointsDir(JSON.stringify(EXAMPLE_WEIGHTS));
+  const want = [...report.weigh(list, EXAMPLE_WEIGHTS).perEvent.values()].reduce((s, p) => s + p.points, 0);
+  const got = report.itemPoints({ dir, events: list });
+  assert.ok(got > 0, String(got));
+  assert.ok(Math.abs(got - want) < 1e-9, `${got} is not ${want}`);
+});
+
+test('itemPoints: no weights file is null', () => {
+  assert.strictEqual(report.itemPoints({ dir: pointsDir(null), events: [withWorker({})] }), null);
+});
+
+test('itemPoints: a weights file that is not valid is null', () => {
+  assert.strictEqual(report.itemPoints({ dir: pointsDir('{}'), events: [withWorker({})] }), null);
+  assert.strictEqual(report.itemPoints({ dir: pointsDir('not json'), events: [withWorker({})] }), null);
+});
+
+test('itemPoints: a weights.json that is a directory is null', () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, 'weights.json'));
+  assert.strictEqual(report.itemPoints({ dir: d, events: [withWorker({})] }), null);
+});
+
+test('itemPoints: a weights.json that is a link is null, even to a valid weights file', () => {
+  const d = tmp();
+  const real = path.join(tmp(), 'real-weights.json');
+  fs.writeFileSync(real, JSON.stringify(EXAMPLE_WEIGHTS));
+  fs.symlinkSync(real, path.join(d, 'weights.json'));
+  assert.strictEqual(report.itemPoints({ dir: d, events: [withWorker({})] }), null);
+});
+
+test('itemPoints: events with no worker block weigh 0', () => {
+  assert.strictEqual(report.itemPoints({ dir: pointsDir(JSON.stringify(EXAMPLE_WEIGHTS)), events: [ev('finished', {})] }), 0);
+});

@@ -4370,3 +4370,53 @@ test('#7027: a failed order look prints one line and the loop goes on', async (t
   assert.strictEqual(said.length, 1, textOf(c.out));
   assert.ok(said[0].includes('boom') && said[0].includes('looked at again in an hour'));
 });
+
+test('#7030: the loop runs the setting pull request pass once per cycle per repository, with the same memo each cycle', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const calls = [];
+  const c = loopCli(w, { settingPrPass: (a) => { calls.push(a); }, onSleep: (_c, n) => (n > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(calls.length >= 2, 'one call per cycle');
+  assert.ok(calls.every((a) => a.slug === W.SLUG));
+  assert.ok(calls[0].memo instanceof Map);
+  assert.ok(calls.every((a) => a.memo === calls[0].memo), 'one memo for every cycle');
+});
+test('#7030: the setting pull request pass is not called for a repository with a card note', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  w.files.set(CARD_PATH, { text: CARD_OFF, sha7: '3fa9c02' });
+  let n = 0;
+  const c = loopCli(w, { settingPrPass: () => { n++; }, onSleep: (_c, k) => (k > 1 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.strictEqual(n, 0, textOf(c.out));
+});
+test('#7030: a failed setting pull request pass prints one line and the loop goes on', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  let n = 0;
+  const c = loopCli(w, { settingPrPass: () => { n++; throw new claimModule.GithubError('open pull requests of acme/widgets', 'boom'); }, onSleep: (_c, k) => (k > 2 ? 'stop' : null) });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.ok(n >= 2, 'tried again next cycle');
+  const said = c.out.filter((l) => l.includes('the settings pull requests could not be read'));
+  assert.ok(said.length >= 1, textOf(c.out));
+  assert.ok(said[0].includes('boom') && said[0].includes('tried again next cycle'));
+});
+test('#7030: a NoCredentialError from the setting pull request pass goes to the token gate: its wait is written and the repository is left out of the pass', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const calls = [];
+  const c = loopCli(w, {
+    settingPrPass: ({ slug }) => { calls.push(slug); throw Object.assign(new Error(`the GitHub token for ${W.SLUG} was refused`), { name: 'NoCredentialError', refused: true }); },
+    onSleep: (_c, n) => (n > 1 ? 'stop' : null),
+  });
+  assert.strictEqual(await engineCli.run(['run'], c.deps), 130, textOf(c.out));
+  assert.deepStrictEqual(calls, [W.SLUG], 'asked once: the token gate left the repository out of every later pass');
+  assert.strictEqual(credentialWaits(w, W.SLUG).length, 1, textOf(c.out));
+  assert.ok(!c.out.some((l) => l.includes('the settings pull requests could not be read')), textOf(c.out));
+});
+test('#7030: an error that is no GithubError and no NoCredentialError is not swallowed by the setting pull request pass catch', async (t) => {
+  const w = loopWorld(t, { granted: false });
+  const c = loopCli(w, { settingPrPass: () => { throw new TypeError('a bug'); }, onSleep: (_c, n) => (n > 1 ? 'stop' : null) });
+  let result = null;
+  let thrown = null;
+  try { result = await engineCli.run(['run'], c.deps); } catch (err) { thrown = err; }
+  assert.ok(thrown ? /a bug/.test(thrown.message) : (result !== 130 && c.out.some((l) => l.includes('a bug'))), `not swallowed: ${result} ${textOf(c.out)}`);
+  assert.ok(!c.out.some((l) => l.includes('the settings pull requests could not be read')), textOf(c.out));
+});
