@@ -16,3 +16,4 @@
 | 12 | build | SDD ruling — A no-room review read writes no event the report can count: ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 13 | build | SDD ruling — A rebuilt earlier part of a note records a later note's change in its fix range: ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 14 | build | SDD ruling — Medium findings-over-limit hold below the no-room marker guard has no test: ratify or reverse at the Review Console (staged/sdd-ruling-7.md) | open | — |
+| 15 | build/skill | engine-replay-harness extends: the score tool's mirror of a run-item decision moved into a new shared engine module (review-read.js) rather than copied, and a hold's text is matched word for word by a strictEqual test; engine-crash-and-signal-tests extends: a no-room path that writes two files puts its marker in the checkpoint first and finishes from it on re-entry | open | — |
