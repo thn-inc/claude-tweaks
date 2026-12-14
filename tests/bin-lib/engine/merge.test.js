@@ -17,7 +17,7 @@ const { cut } = require('./cut-text');
 const { NoCredentialError } = require(path.join(LIB, 'engine', 'claim'));
 const { PUSH_REFUSED_SUFFIX } = require(path.join(LIB, 'engine', 'item-state'));
 const os = require('node:os');
-const { world, runWith, cliDeps, cardText, MACHINE_ID, SLUG } = require('./engine-world');
+const { world, runWith, cliDeps, cardText, goodIssue, MACHINE_ID, SLUG } = require('./engine-world');
 const engine = require(path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'engine.js'));
 
 const { GH_CAP, bounded, go, edit, FINDINGS, RUN, JOB, PR, opens, kinds, last } = require('./merge-harness');
@@ -1790,4 +1790,76 @@ test('#6956 AC15.2: a hand merge with no draft owed writes no draftOutcome', asy
   Object.assign(w.pulls.get(PR), { state: 'closed', merged: true, mergedBy: BOSS, mergeCommit: 'd'.repeat(40) });
   await go(w);
   assert.ok(!w.events().some((e) => 'draftOutcome' in e));
+});
+
+// ---- the look right after the land (#7027) ----
+
+const WIDER = 'engine-takes-small: on\nengine-takes-wider: on\n';
+// Item #7 becomes a part of order #7000; its closing pull request reads as merged once the world's pull request is.
+function partOf(w) {
+  checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), order: { number: 7000, title: 'The order', body: '' } });
+  w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', labels: [], subIssues: 1 }));
+  const part = w.issues.get(7);
+  part.parent = 7000;
+  Object.defineProperty(part, 'closingPulls', { get: () => [{ number: PR, merged: w.pulls.get(PR).merged === true, baseRefName: 'trunk', repository: { nameWithOwner: SLUG } }] });
+}
+const orderCalls = (w) => w.calls.filter((c) => c.args.some((a) => /subIssues\(first:100/.test(a) || /issues\/7000\/comments/.test(a)));
+
+test('#7027 AC1.3: right after the land, an order whose every part is merged is closed with one comment', async (t) => {
+  const w = await opened(t);
+  partOf(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER, sha7: 'bbbbbbb' });
+  ciRun(w);
+  const r = await go(w);
+  assert.strictEqual(r.end, 'merged');
+  const mine = w.comments.filter((c) => c.number === 7000);
+  assert.deepStrictEqual(mine.map((c) => c.body), ['Every part of this order is merged: #7 (pull request #50). The engine closes this issue. Reopen it if the order is not finished.\n<!-- engine-order-closed acme/widgets#7000 -->']);
+  const close = w.writes.filter((x) => x.method === 'PATCH' && x.path === 'repos/acme/widgets/issues/7000');
+  assert.deepStrictEqual(close.map((x) => [x.fields.state, x.fields.state_reason]), [['closed', 'completed']]);
+  assert.strictEqual(w.issues.get(7000).state, 'CLOSED');
+  assert.ok(w.lines.some((l) => l.includes('acme/widgets: order #7000 is closed: every part is merged')), w.lines.join('\n'));
+});
+test('#7027 AC9.1: right after the land, with the setting line absent, no call is made for the order', async (t) => {
+  const w = await opened(t);
+  partOf(w);
+  ciRun(w);
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(orderCalls(w), []);
+  assert.strictEqual(w.issues.get(7000).state, 'OPEN');
+});
+test('#7027: an item whose admit plan names no order makes no order call after the land', async (t) => {
+  const w = await opened(t);
+  // the admit plan names no order
+  w.issues.set(7000, goodIssue({ number: 7000, title: 'The order', labels: [], subIssues: 1 }));
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER, sha7: 'bbbbbbb' });
+  ciRun(w);
+  assert.strictEqual((await go(w)).end, 'merged');
+  assert.deepStrictEqual(orderCalls(w), []);
+  assert.strictEqual(w.issues.get(7000).state, 'OPEN');
+});
+test('#7027: a failed look after the land leaves the land recorded and says one line', async (t) => {
+  const w = await opened(t);
+  partOf(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER, sha7: 'bbbbbbb' });
+  ciRun(w);
+  // only the order's comments are unreadable: the item's own steps read none
+  const down = { ...w.github, api: (args, call) => (call === 'read the comments of an issue' && args.some((a) => /issues\/7000\//.test(a)) ? { stdout: null, failure: 'http', status: 502, error: 'HTTP 502' } : w.github.api(args, call)) };
+  const r = await go(w, { ctx: { github: down } });
+  assert.strictEqual(r.end, 'merged');
+  assert.ok(w.cp().mergeCommit, 'the land is recorded');
+  assert.strictEqual(w.issues.get(7000).state, 'OPEN');
+  assert.strictEqual(w.lines.filter((l) => /order #7000 could not be read/.test(l)).length, 1, w.lines.join('\n'));
+});
+test('#7027: a token refused right after the land is not swallowed by the look', async (t) => {
+  const w = await opened(t);
+  partOf(w);
+  w.files.set('.claude-tweaks/policy.yml', { text: WIDER, sha7: 'bbbbbbb' });
+  ciRun(w);
+  let refused = 0;
+  const noCredential = { ...w.github, api: (args, call) => { if (call === 'read the comments of an issue' && args.some((a) => /issues\/7000\//.test(a))) { refused++; throw new NoCredentialError('the keychain has no item'); } return w.github.api(args, call); } };
+  const r = await go(w, { ctx: { github: noCredential } });
+  assert.ok(refused > 0, 'the look read the order, and its token was refused');
+  assert.strictEqual(r.end, 'waiting', JSON.stringify(r));
+  assert.ok(w.cp().mergeCommit, 'the land is recorded');
+  assert.strictEqual(w.issues.get(7000).state, 'OPEN');
 });

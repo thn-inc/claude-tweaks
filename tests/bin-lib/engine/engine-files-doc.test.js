@@ -466,6 +466,14 @@ test("the medium route's events section names the plan station's and build's ste
   for (const w of ['`plan.write`', '`plan.check`', '`plan.split`', '`build.task`', '`task`', '`tasks`']) assert.ok(body.includes(w), w);
 });
 
+test('#7027: the Paths table has a closed-orders.json row naming its shape, its cap, its writer and engine status', () => {
+  const row = tableRows(docText(), 'Paths').find((cells) => cells[0] === '`closed-orders.json`');
+  assert.ok(row, 'a Paths row for closed-orders.json');
+  const rest = row.slice(1).join(' | ');
+  for (const k of ['`{v: 1, orders}`', '`repo`', '`number`', '`parts`', '`closedAt`', `at most ${require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).KEEP_PER_REPO}`, 'order-close.js', 'engine status']) assert.ok(rest.includes(k), k);
+  assert.strictEqual(require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'order-close')).CLOSED_ORDERS_FILE, 'closed-orders.json');
+});
+
 test('#7019: the doc names the label edit-left and its door verdict, the decided field editsLeft and the checkpoint key editLeft with its steps', () => {
   const CP = require(path.join(ROOT, 'plugin', 'bin', 'lib', 'engine', 'checkpoint'));
   const text = docText();
