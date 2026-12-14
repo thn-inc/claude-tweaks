@@ -309,27 +309,29 @@ function changedFiles({ exec = defaultRun, github, workDir, base, tree }) {
   return [...new Set(out.split('\0').filter(Boolean))].sort();
 }
 
-// The whole diff of `commit` against `base` as text: no colour, no external diff or text filter, no rename pairing, so the
-// reviewer and the routing of hunks read one text. A diff over the exec's output buffer throws too-large.
-function diffText({ exec = defaultRun, github, workDir, base, commit }) {
+// The one `git diff base commit` both readers below make: no colour, no external diff or text filter, no rename pairing, so
+// the reviewer and the routing of hunks read one text. `pathspec` (the `-- ` tail) is empty for the whole diff. A diff over
+// the exec's output buffer throws too-large.
+function diffOf({ exec, github, workDir, base, commit, pathspec = [] }) {
   checkHex('base', base);
   checkHex('commit', commit);
-  const r = gitIn(workDir, exec, github).call(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--']);
+  const r = gitIn(workDir, exec, github).call(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--', ...pathspec]);
   if (r.error === 'ENOBUFS') throw new WorkspaceError('too-large', 'the diff is larger than the output git may hand back');
   if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git diff failed: ${failText(github, r)}`);
   return r.stdout;
 }
 
-// One file's part of that same diff (#7024): diffText's flags with `-- <path>`, so a piece equals the file's piece of the whole
-// text. A path that is empty or starts with '-' is refused before any git call. Too large and failures as diffText.
+// The whole diff of `commit` against `base` as text.
+function diffText({ exec = defaultRun, github, workDir, base, commit }) {
+  return diffOf({ exec, github, workDir, base, commit });
+}
+
+// One file's part of that same diff (#7024), so a piece equals the file's piece of the whole text. The path is taken
+// literally (`:(literal)`): `[a].js`, `*` or a leading `:` name that file, never a pattern. A path that is empty or starts
+// with '-' is refused before any git call.
 function fileDiff({ exec = defaultRun, github, workDir, base, commit, path: file }) {
-  checkHex('base', base);
-  checkHex('commit', commit);
   if (typeof file !== 'string' || file === '' || file.startsWith('-')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(file))} is not a usable path`);
-  const r = gitIn(workDir, exec, github).call(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--', file]);
-  if (r.error === 'ENOBUFS') throw new WorkspaceError('too-large', 'the diff is larger than the output git may hand back');
-  if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git diff failed: ${failText(github, r)}`);
-  return r.stdout;
+  return diffOf({ exec, github, workDir, base, commit, pathspec: [`:(literal)${file}`] });
 }
 
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by

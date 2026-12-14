@@ -207,6 +207,23 @@ test('fileDiff is one file\'s piece of diffText, and changedFiles lists a commit
   assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: 'untouched.txt' }), '');
 });
 
+test('fileDiff reads its path literally: [a].js beside a.js is its own piece only (#7024)', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.js'), 'plain\n');
+  fs.writeFileSync(path.join(r.workDir, '[a].js'), 'bracket\n');
+  fs.writeFileSync(path.join(r.workDir, 'star*.js'), 'star\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Add', tree });
+  const pieces = splitDiff(ws.diffText({ ...w.ctx(r.workDir), base: r.base, commit: res.commit }));
+  for (const name of ['[a].js', 'a.js', 'star*.js']) {
+    const own = pieces.filter((p) => p.path === name);
+    assert.strictEqual(own.length, 1, name);
+    assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: name }), own[0].text, name);
+  }
+  assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: '*.js' }), '', 'a pattern names no file');
+});
+
 test('fileDiff: ENOBUFS is too-large, another failure git-failed, and an empty or dash-leading path is refused (#7024)', (t) => {
   const w = world(t);
   const r = w.make();
