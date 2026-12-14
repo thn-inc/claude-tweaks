@@ -91,6 +91,13 @@ The scrub, `redactOrWithhold` and `modelWords` steps are one helper, `holds.publ
 all call it. A new comment that carries a model's words calls it too and does not chain the three by hand: #7017's review
 found `wordsOf` was the third hand-written copy of the chain and folded all three into `publicWords`.
 
+`publicWords` cannot tell a withheld text from any other: `modelWords` leaves `WITHHELD_TEXT` readable, so the helper returns
+that fixed string, never null. A caller that shows its own words for a withheld text reads the case off the raw
+`redactOrWithhold` result instead and chains by hand: `planTitles` in `plugin/bin/lib/engine/accept.js` (#7025) shows
+`plan.CANNOT_SHOW` there, as `scrubPlan` in `plan.js` stores it. A second caller with the same need gives `publicWords` a
+withheld-aware form rather than copying that chain. Pin: `tests/bin-lib/engine/accept-medium.test.js`, "a title withheld by
+redaction prints the placeholder".
+
 Reference sites: `fileFinding` in `plugin/bin/lib/engine/findings.js`, `eventReadings` in `plugin/bin/lib/engine/run-item.js`.
 
 ### Runner and file text in a published comment goes in a code span
