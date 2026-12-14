@@ -478,6 +478,7 @@ function watchGiveBack(t) {
 
 test('AC10.3: give-back-large from splitTask calls giveBack with where build, need large and the Build sentence, and writes no hold', async (t) => {
   const seen = watchGiveBack(t);
+  // the give-back path needs the item admitted with wider: true (give-back.js refuses otherwise)
   const w = await mediumAtCheck(t, { wider: true });
   w.queue.push(edit('v1'), ceilingAt('context'));
   const calls = [];
@@ -499,6 +500,7 @@ test('AC11.1: a task visit that sizes over may starts no launch and calls splitT
   const taskMod = require(path.join(LIB, 'engine', 'task'));
   t.mock.method(taskMod, 'sizeTaskVisit', () => ({ fits: false }));
   const seen = watchGiveBack(t);
+  // the give-back path needs the item admitted with wider: true (give-back.js refuses otherwise)
   const w = await mediumAtCheck(t, { wider: true });
   w.queue.push(...edits(5));
   const calls = [];
@@ -507,6 +509,35 @@ test('AC11.1: a task visit that sizes over may starts no launch and calls splitT
   assert.strictEqual(w.launches.length, 0);
   assert.deepStrictEqual(calls, [{ n: 1 }]);
   assert.deepStrictEqual(seen.map((o) => [o.where, o.need, o.built]), [['build', 'large', null]], 'nothing is built');
+});
+
+test('a kill after splitPath\'s split write and before splitTask\'s move: a second engine asks splitTask again once, never relaunches the task on the same input, and the split goes on', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), ceilingAt('context'), ...edits(5));
+  const killed = [];
+  const first = await runToTest(w, { deps: { splitTask: (s, cp, n) => { killed.push(n); throw new Error('killed'); } } });
+  assert.strictEqual(first.end, 'faulted');
+  assert.deepStrictEqual(killed, [2]);
+  const at = w.cp();
+  assert.deepStrictEqual(at.tasks.split, { n: 2, of: 5 }, 'the split write is on disk');
+  assert.deepStrictEqual([at.last.station, at.last.step], ['build', 'task'], 'the split has not begun');
+  assert.strictEqual(w.launches.length, 2);
+  const ceilingInput = w.launches[1].input;
+  secondEngine(w);
+  const calls = [];
+  const r = await runToTest(w, { deps: { splitTask: fakeSplit(w, calls) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.strictEqual(w.launches.filter((l) => l.input === ceilingInput).length, 1, 'no second launch on the same input');
+  assert.deepStrictEqual(w.launches.slice(2).map((l) => l.name), ['task-7-2-3', 'task-7-3-4', 'task-7-4-5', 'task-7-5-6', 'task-7-6-7']);
+  const started = w.events().filter((e) => e.kind === 'started' && e.station === 'build' && e.step === 'task');
+  assert.deepStrictEqual(started.map((e) => [e.task.n, e.task.of]), [[1, 5], [2, 5], [2, 6], [3, 6], [4, 6], [5, 6], [6, 6]]);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.tasks.built, [1, 2, 3, 4, 5, 6]);
+  assert.strictEqual(cp.tasks.split, undefined);
+  assert.strictEqual(cp.tasks.itemTrips, 0);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'finished' && e.step === 'task' && e.outcome === 'ceiling').length, 1, 'the ceiling end counted once');
+  validAll(w);
 });
 
 test('AC7.1: task 2 of 5 at the ceiling, split into two with task 1 built', async (t) => {

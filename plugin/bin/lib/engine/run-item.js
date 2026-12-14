@@ -892,9 +892,15 @@ function sharedOf(s, admitted, step) {
 
 async function taskPhase(s, cp) {
   // a split's plan check has passed: the tasks after the split task are renumbered to the plan it wrote, in one write that
-  // clears `split` (before the split has begun, `last` is still build · task and the split is asked again)
+  // clears `split`. This relies on the passed plan check leaving `last` at plan · check (plan-check.js's split phase); before
+  // the split has begun (a kill after splitPath's split write), `last` is still build · task and the split is asked again.
+  // A waiting split anywhere else is a state no move writes: it fails loudly rather than never renumbering.
   const pending = checkpoint.tasksOf(cp).split;
-  if (pending && cp.last.station === PLAN_CHECK.station && cp.last.step === PLAN_CHECK.step) {
+  const atLast = (where) => cp.last.station === where.station && cp.last.step === where.step;
+  if (pending && !atLast(PLAN_CHECK) && !atLast(TASK)) {
+    throw checkpoint.named('CHECKPOINT_INVALID', `tasks.split (task ${pending.n} of ${pending.of}) waits with last at ${cp.last.station} · ${cp.last.step}, neither plan · check nor build · task`);
+  }
+  if (pending && atLast(PLAN_CHECK)) {
     const newOf = writtenPlan(s).tasks.length;
     put(s, { tasks: checkpoint.renumberAfterSplit(checkpoint.tasksOf(cp), { n: pending.n, of: pending.of, newOf }) });
     cp = checkpoint.readCheckpoint(s.itemDir);
