@@ -146,9 +146,9 @@ test('the third line leaves out the points when the latest run on the route\'s o
 test('a file no row names is scored by no route', () => {
   const tmp = tempRoot();
   stampSmall(tmp);
-  fs.writeFileSync(path.join(tmp, 'plugin/engine/briefs/plan.md'), 'a new brief\n');
+  fs.writeFileSync(path.join(tmp, 'plugin/engine/briefs/other.md'), 'a new brief\n');
   assert.throws(() => assertStampHolds(tmp));
-  assert.ok(checkStamp(tmp).errors.includes("plugin/engine/briefs/plan.md is scored by no route: add it to a route's row in tools/engine-replay-score/stamp.js"));
+  assert.ok(checkStamp(tmp).errors.includes("plugin/engine/briefs/other.md is scored by no route: add it to a route's row in tools/engine-replay-score/stamp.js"));
 });
 
 test('AC2.1: rewriting the stamp after the edit makes it hold again', () => {
@@ -293,9 +293,9 @@ test('recordRun given the checked state stamps that state, not a later read', ()
   assert.deepEqual(checkStamp(tmp).errors, smallMessage('docs/workers/hooks.md changed after the last score of the small route'));
 });
 
-test('the shipped table: the small row scores its two briefs, the Needs fragment and docs/workers, the medium row nothing yet', () => {
+test('the shipped table: the small row scores its two briefs, the Needs fragment and docs/workers, the medium row the plan brief', () => {
   assert.deepEqual(ROUTE_ROWS, {
     small: { files: ['plugin/engine/briefs/implement.md', 'plugin/engine/briefs/needs.md', 'plugin/engine/briefs/review.md'], dirs: ['docs/workers'] },
-    medium: { files: [], dirs: [] },
+    medium: { files: ['plugin/engine/briefs/plan.md'], dirs: [] },
   });
 });

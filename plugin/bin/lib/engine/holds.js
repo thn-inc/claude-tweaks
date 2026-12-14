@@ -163,6 +163,7 @@ const readingLine = (reading) => {
 // run-again names the step it runs again: Test's text at Test, else CI's.
 const effectFor = (pr, station) => (w) => {
   if (w === 'run-again') return WORDS[w][runAgainStep(station)];
+  if (w === 'change' && station === 'plan') return WORDS[w].plan; // a change at a Plan hold runs the planner again (run-item.js planAgain)
   return (pr && pr.open) || !WORDS[w].withoutPr ? WORDS[w].withPr : WORDS[w].withoutPr;
 };
 

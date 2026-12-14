@@ -2117,6 +2117,14 @@ test('status prints the block and writes nothing', (t) => {
   assert.deepStrictEqual(snapshot(w.dir), before);
 });
 
+test('#7021: a medium item at the workspace shows plan · write as its next step', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  const cp = w.cp();
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, route: 'medium', last: { ...cp.last, station: 'schedule', step: 'workspace', try: 0 } }, now(w));
+  assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   plan · write   at its checkpoint']);
+});
+
 test('AC10.1: engine status prints the orders the engine closed as walk 2 draws them', (t) => {
   const w = world(t);
   orderClose.recordClosed(w.dir, { repo: 'thn-inc/claude-tweaks', number: 6980, parts: 5, closedAt: '2026-12-15T10:00:00.000Z' });

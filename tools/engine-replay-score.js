@@ -146,7 +146,9 @@ function scoredState(root, route) {
 
 const firstLineOf = (err) => String((err && err.message) || (err && err.code) || err).split('\n')[0];
 
-function setupOf(root) {
+// `route`: the models of the route's own worker steps (a medium run's carry `write`); a route the process data lacks is
+// refused by the caller, and its models here are the small route's.
+function setupOf(root, route) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
   const proc = loadProcess(path.join(root, 'plugin', 'engine', 'process.json'));
   let policyText = '';
@@ -157,7 +159,11 @@ function setupOf(root) {
     if (!err || err.code !== 'ENOENT') throw err;
   }
   const models = {};
-  for (const [step, value] of Object.entries(modelsFor(proc, parsePolicyModelConfig(policyText)))) {
+  const named = proc.routes && Object.hasOwn(proc.routes, route) ? route : 'small';
+  // The small route's tiers underneath: the harness replays Build through build.implement on every route, so a medium run
+  // keeps `implement` beside the plan station's `write`.
+  const policy = parsePolicyModelConfig(policyText);
+  for (const [step, value] of Object.entries({ ...modelsFor(proc, policy, 'small'), ...modelsFor(proc, policy, named) })) {
     const [model, effort = null] = value.split('/');
     models[step] = { model, effort };
   }
@@ -203,7 +209,7 @@ async function run(argv, given = {}) {
   const hasRow = Object.hasOwn(ROUTE_ROWS, route);
   try {
     let setup;
-    try { setup = setupOf(root); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
+    try { setup = setupOf(root, route); } catch { throw new ScoreError('the process data, policy or project card cannot be read'); }
     const stations = setup.proc.routes && Object.prototype.hasOwnProperty.call(setup.proc.routes, route) && setup.proc.routes[route];
     if (!stations) throw new UsageError(`no route ${route} in the process data`);
     const missing = unreplayable(stations);

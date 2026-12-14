@@ -331,6 +331,24 @@ test('AC12.3: a turn outside READ_PHASES ends behind with the line naming the st
   assert.strictEqual(w.lines[0], stops[0].text);
 });
 
+test('a turn on the medium route before Build names Plan: at the workspace, during the planner and at the Plan check (#7021)', async (t) => {
+  const w = setup(t);
+  w.seed(1);
+  w.waits = () => true;
+  w.current = 'acme/widgets#99';
+  const stops = [];
+  w.runs = async (item, over) => {
+    for (const at of [{ last: { ...STEPS.WORKSPACE, try: 0 }, route: 'medium' }, { last: { ...STEPS.PLAN_WRITE, try: 0 }, route: 'medium' }, { last: { ...STEPS.PLAN_WRITE, try: 1 }, route: 'medium', planState: 'written' }]) {
+      stops.push(await over.beforeStep({}, { ...BASE, item: item.key, ...at }));
+    }
+    return stops[0];
+  };
+  const read = w.read();
+  read.tick();
+  await read.settle();
+  assert.deepStrictEqual(stops.map((s) => s.text.replace('acme/widgets#1: answer carried out; waits for ', '').split(' ')[0]), ['Plan', 'Plan', 'Plan']);
+});
+
 test('AC12.3: a phase the station table does not know yet stops the turn behind and names Review', async (t) => {
   const w = setup(t);
   w.seed(1);
