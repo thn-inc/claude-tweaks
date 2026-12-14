@@ -40,6 +40,7 @@ Its header names its recall limits (a label reached through another local, a com
 
 - many issues: name the label in both `labels` and `unseenAsOff` of `grantStates` (the loop's `SIX` and `UNSEEN_OFF`). A full window with no counted change then keeps `{ on: false, at: null }`; a failed batch or an unreadable permission is still null.
 - one issue: `issueLabelState({ github, slug, number, label, permissions, events })` returns the state and sets `unreadable` instead of throwing, so the caller decides (admit throws `unreadableError(slug, number, login, 'set-aside label')`). Hand it the `events` already read through `pulls.issueEvents`, and `buildGrant` the same `events`, so one read serves the grant and the other label.
+- a second one-issue reader, on a held turn: `answers.js`'s `setAsideHand` (#7015) reads `set-aside` for an item admitted with the setting line on through the same `issueLabelState`, throws the same `unreadableError` when `unreadable` is set, and prints the uncounted notice through `noticeNotCounted(s.sayLine, …)`. A new one-issue reader of a counted label keeps that shape: unreadable throws, never reads as off.
 
 `GRANT_TOKEN` in grant-reads covers `SET_ASIDE`, `'set-aside'` and the three priority literals, so a presence read of them fails the scan as `auto:build` does. `tests/bin-lib/engine/set-aside-label-scan.test.js` separately fails any `plugin/bin` code or `plugin/skills` prose that removes `set-aside`: only an admin takes it off.
 
@@ -69,6 +70,7 @@ The card's `guarded:` list and policy key `merge-sensitive-paths` are one list h
 | Leaving a set-aside or priority label out of `unseenAsOff` | A full window with no counted change reads null, so a long-lived issue drops out as unread instead of standing in line or aside |
 | Running only the touched module's suites | The tree-walking scans (grant-reads, ready-gate callers) are not selected; #6812's build met two such failures (3dce39c77f) |
 | Filtering a listed issue set with `.includes(LABELS.AUTO_BUILD)` because `listOpenIssues`'s `labels:` matches any label | grant-reads fails it; ask the list for the grant label alone and check `ready` locally, leaving the grant to the door (status.js `doorRows`, #7012) |
+| Handing `noticeNotCounted` the item runner's `s.say` | The notice already names the item and `s.say` prefixes `#N` again, so the line names it twice; pass `s.sayLine`, as `run-item.js` does for admit and `answers.js`'s `setAsideHand` does (#7015 review) |
 
 ## Reference
 
