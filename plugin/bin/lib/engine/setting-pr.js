@@ -1,12 +1,27 @@
 'use strict';
 // The setting pull request's texts (#7030): what the engine comments on a pull request that adds or removes
-// `engine-takes-wider: on` in .claude-tweaks/policy.yml, and what it replies after the merge. This file holds the
-// pure texts and helpers only: it reads no file and calls nothing on GitHub. The pass that reads pull requests and posts
-// these texts is added to it later in the same order. The engine never merges, reverts or edits a settings pull request
+// `engine-takes-wider: on` in .claude-tweaks/policy.yml, and what it replies after the merge. The texts and helpers are pure;
+// the pass (settingPrPass, below) reads pull requests, keeps setting-prs.json in the engine folder and posts the texts: its
+// only write call on GitHub is 'comment on an issue'. The engine never merges, reverts or edits a settings pull request
 // and runs nothing from its head; a head file is read as text and parsed by parseFlatLines, nothing more.
+const path = require('node:path');
 const { parseFlatLines } = require('../policy-schema');
 const { neutralizeClosingPhrases } = require('../flow/closing-links');
-const { REASONS, REASON_WORDS } = require('./door');
+const { isOlderRelease } = require('../issues/claims');
+const door = require('./door');
+const pulls = require('./pulls');
+const issues = require('./issues');
+const files = require('./files');
+const paths = require('./paths');
+const stamps = require('./stamps');
+const measure = require('./measure');
+const report = require('./report');
+const { loadRelease } = require('./release');
+const { GithubError } = require('./claim');
+const { sessionClaims } = require('./claim-history');
+const { guardedGlobs } = require('./facts');
+
+const { REASONS, REASON_WORDS } = door;
 
 const WIDER_KEY = 'engine-takes-wider';
 const COUNT_OF = 30;
@@ -68,7 +83,7 @@ function doorBlock(d) {
     .sort((a, b) => b.n - a.n || REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || a.i - b.i);
   const sessionTotal = d.session.reduce((sum, [, n]) => sum + n, 0);
   const lines = [
-    doorRow("the engine's", d.engine, `of those, ${d.guarded} name a guarded path and will stop at Merge for you`),
+    doorRow("the engine's", d.engine, `of those, ${d.namingGuarded} name a guarded path and will stop at Merge for you`),
     doorRow("the session lane's", sessionTotal, reasons.filter((r) => r.n > 0).map((r) => `${REASON_WORDS[r.reason] || r.reason} ${r.n}`).join(' · ')),
     doorRow('name no key files', d.noKeyFiles, "the engine's, and the plan names their files"),
   ];
@@ -160,4 +175,192 @@ function publish(text, scrub) {
   return neutralizeClosingPhrases(scrubbed).text.replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
 }
 
-module.exports = { WIDER_KEY, COUNT_OF, COUNT_DAYS, flatOrNull, lineOn, beforeMarker, afterMarker, ago, beforeText, afterText, publish };
+// ---- the pass ----
+
+const STATE_FILE = 'setting-prs.json';
+const WEEK_MS = 7 * DAY_MS;
+const RELEASE_FORM = /^\d+\.\d+\.\d+$/;
+
+const emptyState = () => ({ v: 1, prs: [] });
+const validRow = (r) => Boolean(r) && typeof r === 'object' && typeof r.repo === 'string' && Number.isInteger(r.pr)
+  && (r.direction === 'on' || r.direction === 'off') && typeof r.replied === 'boolean';
+
+// setting-prs.json -> { v: 1, prs: [{ repo, pr, direction, commentedAt, replied }] }. A file that is missing, cannot be read, does
+// not parse or is not v 1 gives no rows (the markers on GitHub keep a comment from being posted twice); a row of another shape is left out.
+function readState(dir) {
+  let text;
+  try { text = files.readText(path.join(dir, STATE_FILE)); } catch { return emptyState(); }
+  if (text === null) return emptyState();
+  let j;
+  try { j = JSON.parse(text); } catch { return emptyState(); }
+  if (!j || typeof j !== 'object' || j.v !== 1 || !Array.isArray(j.prs)) return emptyState();
+  return { v: 1, prs: j.prs.filter(validRow) };
+}
+
+function writeState(dir, state) {
+  files.writeJsonAtomic(path.join(dir, STATE_FILE), { v: 1, prs: state.prs });
+}
+
+// A failure of the pass that is not GitHub's refusal of a read (a refused post, an own release that is not X.Y.Z): one line, tried next cycle.
+const passFailure = (detail) => Object.assign(new Error(detail), { passFailure: true });
+
+const lastLine = (body) => {
+  const kept = String(body).split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  return kept.length ? kept[kept.length - 1] : '';
+};
+
+// Whether one of the engine's own comments on the pull request ends with the marker.
+function engineMarked(github, slug, n, marker) {
+  const isMine = pulls.engineMatcher(github, slug);
+  return pulls.comments(github, slug, n).some((c) => isMine(c.login) && lastLine(c.body) === marker);
+}
+
+// The settings file at one commit of the repository, parsed: {} when absent, null when it does not parse.
+function flatAt(github, slug, sha) {
+  const read = pulls.fileAtCommit(github, slug, door.POLICY_PATH, sha);
+  return flatOrNull(read === null ? null : read.text);
+}
+
+const dated = (c) => typeof c.claimedAt === 'string' && Number.isFinite(Date.parse(c.claimedAt));
+const newer = (c, than) => than === null || Date.parse(c.claimedAt) > Date.parse(than.claimedAt);
+
+// Everything the before-merge comment prints (beforeText's fields). The door is read with the head's lines as the setting
+// (`policy: head`), so its counts say what the merge will do. A GithubError outside the per-item door reads propagates.
+function gatherComment({ github, slug, pr, direction, head, now, nowMs, who, dir, gather, version }) {
+  const release = version();
+  if (!RELEASE_FORM.test(String(release))) throw passFailure(`the engine's own release reads ${files.oneLine(JSON.stringify(release))}, not X.Y.Z`);
+  const rel = who.release ?? loadRelease({ process: who.process });
+  const stamp = stamps.routeVerdict(rel.stamps, rel.bar, 'medium');
+  const items = issues.listOpenIssues(github, slug, { labels: ['ready'] }).issues
+    .filter((i) => i.parent === null && i.subIssues === 0 && i.labels.includes('size:medium'));
+  const cached = door.cachedFiles(github);
+  const permissions = new Map();
+  const tally = { total: 0, engine: 0, namingGuarded: 0, session: new Map(), noKeyFiles: 0, waits: 0, unread: 0 };
+  for (const i of items) {
+    let out;
+    try {
+      out = gather({ github: cached, slug, number: i.number, permissions, host: who.host, machine: who.machine, now, issue: undefined, policy: head, release: rel });
+    } catch (err) {
+      if (err instanceof GithubError || err instanceof door.DoorSetupError) { tally.total += 1; tally.unread += 1; continue; }
+      throw err;
+    }
+    const v = door.verdict(out.facts, rel);
+    // the grant is the door's (the last change an admin made to auto:build, admin-labels.js): an item with none is not counted
+    if (v.verdict === null && v.outside === 'not-in-line' && v.why === 'not-granted') continue;
+    tally.total += 1;
+    if (v.verdict === 'engine') {
+      const keys = out.facts.keyFiles || [];
+      if (keys.length === 0) { tally.noKeyFiles += 1; continue; }
+      tally.engine += 1;
+      const guarded = guardedGlobs(out.card);
+      if (keys.some((f) => paths.matchesAny(f, guarded))) tally.namingGuarded += 1;
+    } else if (v.verdict === 'session') {
+      tally.session.set(v.reason, (tally.session.get(v.reason) || 0) + 1);
+    } else tally.waits += 1;
+  }
+
+  // a failed claims read throws: no comment this cycle
+  const list = sessionClaims(github, slug, { since: new Date(nowMs - WEEK_MS).toISOString() });
+  const claims = { last: null, current: 0, older: 0, lastOlder: null };
+  for (const c of list) {
+    const old = isOlderRelease(c.release, release);
+    if (old) claims.older += 1; else claims.current += 1;
+    if (!dated(c)) continue; // a claim with no readable time counts, but is never the last one named
+    if (newer(c, claims.last)) claims.last = c;
+    if (old && newer(c, claims.lastOlder)) claims.lastOlder = c;
+  }
+
+  let count = null;
+  try {
+    const read = report.readEvents(files.readText(path.join(dir, 'events.jsonl')) ?? '', { process: who.process });
+    const mark = measure.markOf(read.events, slug);
+    count = mark === null ? null : { markedAt: mark.markedAt, merged: measure.countSince({ facts: report.itemFacts(read.events), repo: slug, mark, isLand: report.isLand }).merged };
+  } catch { count = null; } // the count's lines are printed only when the mark can be read; the comment is still posted
+
+  return {
+    slug, pr, direction, release, stamp, nowMs, count, claims,
+    door: { ...tally, session: [...tally.session.entries()] },
+  };
+}
+
+// One cycle over one repository's settings pull requests (#7030): the before-merge comment on an open pull request that adds or
+// removes the line, and the reply once it merged. `say(line)` prints (the caller scrubs for the terminal); `scrub` is the event
+// scrubber for posted text; `memo` (a Map the caller keeps across cycles) holds the pull requests read quiet at a head and base.
+// `deps.gather` stands in for door.gatherDoor, `deps.version` for files.engineVersion. A NoCredentialError is rethrown.
+function settingPrPass({ github, slug, dir, now, doorWho, say, scrub, memo, repos, deps = {} }) {
+  try {
+    passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather: deps.gather || door.gatherDoor, version: deps.version || files.engineVersion });
+  } catch (err) {
+    if (err instanceof GithubError || (err && err.passFailure === true)) {
+      say(`${slug}: the settings pull requests could not be read (${files.oneLine(err.message)}); tried again next cycle`);
+      return;
+    }
+    throw err;
+  }
+}
+
+function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, gather, version }) {
+  const nowMs = files.msOf(now);
+  const state = readState(dir);
+  const open = pulls.openPulls(github, slug);
+  const openNumbers = new Set(open.map((p) => p.number));
+  const known = (n) => state.prs.some((r) => r.repo === slug && r.pr === n);
+
+  for (const p of open) {
+    if (known(p.number) || !p.headSha || !p.baseSha) continue;
+    const key = `${slug}#${p.number}`;
+    const seen = memo.get(key);
+    if (seen && seen.headSha === p.headSha && seen.baseSha === p.baseSha) continue;
+    const quiet = () => memo.set(key, { headSha: p.headSha, baseSha: p.baseSha });
+    if (!pulls.pullFiles(github, slug, p.number).some((f) => f.path === door.POLICY_PATH)) { quiet(); continue; }
+    const base = flatAt(github, slug, p.baseSha);
+    const head = flatAt(github, slug, p.headSha); // a fork's head commit is readable on this repository
+    if (head === null) {
+      const said = `${key} head ${p.headSha}`;
+      if (!memo.has(said)) {
+        memo.set(said, true);
+        say(`${key}: the settings file at the pull request's head does not parse; read again next cycle`);
+      }
+      continue;
+    }
+    if (lineOn(base) === lineOn(head)) { quiet(); continue; }
+    const direction = lineOn(head) ? 'on' : 'off';
+    if (!engineMarked(github, slug, p.number, beforeMarker(slug, p.number))) {
+      const who = doorWho();
+      const f = gatherComment({ github, slug, pr: p.number, direction, head, now, nowMs, who, dir, gather, version });
+      const posted = pulls.postComment(github, slug, p.number, publish(beforeText(f), scrub));
+      if (!posted.ok) throw passFailure(posted.detail);
+    }
+    state.prs.push({ repo: slug, pr: p.number, direction, commentedAt: new Date(nowMs).toISOString(), replied: false });
+    writeState(dir, state);
+  }
+
+  for (const row of state.prs.filter((r) => r.repo === slug && !r.replied && !openNumbers.has(r.pr))) {
+    const pr = pulls.pull(github, slug, row.pr);
+    if (pr.state === 'open') continue; // listed open again next cycle
+    if (!pr.merged) {
+      state.prs = state.prs.filter((r) => r !== row);
+      writeState(dir, state);
+      continue;
+    }
+    if (pr.mergeCommit === null) continue;
+    const target = row.direction === 'on';
+    const at = flatAt(github, slug, pr.mergeCommit);
+    const parent = pulls.commitParent(github, slug, pr.mergeCommit); // the merge commit's first parent, never the pull's base.sha
+    const before = parent === null ? {} : flatAt(github, slug, parent);
+    if (lineOn(at) === target && lineOn(before) !== target && !engineMarked(github, slug, row.pr, afterMarker(slug, row.pr))) {
+      const list = repos === undefined ? paths.readRepositories(dir) : repos;
+      const missing = list.filter((other) => other !== slug).filter((other) => {
+        const read = door.readSetting(github, other);
+        return read.settingUnread || !lineOn(read.flat);
+      });
+      const text = afterText({ slug, pr: row.pr, direction: row.direction, missing, mergedAt: pr.mergedAt || new Date(nowMs).toISOString() });
+      const posted = pulls.postComment(github, slug, row.pr, publish(text, scrub));
+      if (!posted.ok) throw passFailure(posted.detail);
+    }
+    row.replied = true;
+    writeState(dir, state);
+  }
+}
+
+module.exports = { WIDER_KEY, COUNT_OF, COUNT_DAYS, flatOrNull, lineOn, beforeMarker, afterMarker, ago, beforeText, afterText, publish, settingPrPass, readState, writeState, STATE_FILE };

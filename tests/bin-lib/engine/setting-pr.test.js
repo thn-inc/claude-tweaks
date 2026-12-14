@@ -14,7 +14,7 @@ const MARKER = '<!-- engine-setting-pr claude-tweaks#7200 before -->';
 const fixture = (over = {}) => ({
   slug: 'thn-inc/claude-tweaks', pr: 7200, direction: 'on', release: '6.201.0',
   stamp: { verdict: 'met', runs: [{ passes: 10, of: 12 }, { passes: 9, of: 12 }] },
-  door: { total: 51, engine: 41, guarded: 28, session: [['scored-file', 2], ['no-write-path', 1]], noKeyFiles: 7, waits: 0, unread: 0 },
+  door: { total: 51, engine: 41, namingGuarded: 28, session: [['scored-file', 2], ['no-write-path', 1]], noKeyFiles: 7, waits: 0, unread: 0 },
   claims: { last: { claimedAt: new Date(NOW - 3 * H).toISOString() }, current: 41, older: 3, lastOlder: { claimedAt: new Date(NOW - 5 * 24 * H).toISOString(), issue: 5288 } },
   count: null, nowMs: NOW, ...over,
 });
@@ -48,7 +48,7 @@ test('(c) no older claim: 0 claims, no tail, no warning lines', () => {
 });
 
 test('(d) unread items: the line follows the door block; a wait row shows when waits > 0', () => {
-  const door = { total: 51, engine: 39, guarded: 26, session: [['scored-file', 2], ['no-write-path', 1]], noKeyFiles: 7, waits: 0, unread: 2 };
+  const door = { total: 51, engine: 39, namingGuarded: 26, session: [['scored-file', 2], ['no-write-path', 1]], noKeyFiles: 7, waits: 0, unread: 2 };
   const out = lines(sp.beforeText(fixture({ door })));
   const i = out.findIndex((l) => l.startsWith('  name no key files'));
   assert.strictEqual(out[i + 1], '2 of these items could not be read and are not counted above.');
@@ -133,4 +133,415 @@ test('markers use the repository name after the slash; ago floors', () => {
   assert.strictEqual(at(48 * H - 1), '47 h');
   assert.strictEqual(at(48 * H), '2 days');
   assert.strictEqual(at(5.9 * 24 * H), '5 days');
+});
+
+// ---- the pass (#7030 Task 4) ----
+const claim = require('../../../plugin/bin/lib/engine/claim');
+const door = require('../../../plugin/bin/lib/engine/door');
+const shapes = require('../../../plugin/bin/lib/engine/shapes');
+const events = require('../../../plugin/bin/lib/engine/events');
+const { readStamps } = require('../../../plugin/bin/lib/engine/stamps');
+const { PROTECTED_NAMES } = require('../../../plugin/bin/lib/engine/sandbox');
+
+const SLUG = 'thn-inc/claude-tweaks';
+const OTHER = 'thn-inc/dispatch';
+const FORK = 'someone/claude-tweaks-fork';
+const ENGINE = 'engine-bot';
+const POLICY = '.claude-tweaks/policy.yml';
+const SMALL_ON = 'engine-takes-small: on\n';
+const WIDE_ON = 'engine-takes-small: on\nengine-takes-wider: on\n';
+const PROC = shapes.loadProcess();
+const SCORED = 'plugin/engine/process.json';
+const STAMP = readStamps(JSON.stringify({ v: 2, routes: {
+  small: { hash: 'h', scored: [], files: {}, runs: [{ date: '2026-12-12', items: 'small', of: 12, passes: 2, points: 1 }] },
+  medium: { hash: 'h', scored: [SCORED], files: {}, against: { route: 'small', hash: 'h', passes: 2 }, runs: [10, 9].map((p) => ({ date: '2026-12-12', items: 'medium', of: 12, passes: p, points: 1 })) },
+} }));
+const REL = { process: PROC, stamps: STAMP, bar: { v: 1, medium: { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 } }, protectedNames: PROTECTED_NAMES };
+const MEDIUM = ['ready', 'size:medium', 'auto:build'];
+const reply = (stdout) => ({ stdout, failure: null, status: null });
+const jsonLines = (rows) => reply(rows.map((x) => JSON.stringify(x)).join('\n'));
+const flag = (args, key) => { const a = args.find((x, k) => x.startsWith(key + '=') && args[k - 1] === '-f'); return a === undefined ? null : a.slice(key.length + 1); };
+const repoPath = (args) => args.find((a) => /^repos\//.test(a)) || args[0];
+
+// The door outcome of one fixture item: its key files decide the real verdict (a scored file, a no-write path, a guarded path, none).
+const doorFacts = (number, keyFiles, policy, labels = MEDIUM) => ({
+  repo: SLUG, number,
+  issue: { state: 'OPEN', labels, body: 'A body.\n', parent: null, subIssues: 0 },
+  claim: 'none', claimDetail: null, granted: labels.includes('auto:build'), setAside: false, editLeft: false, blockedBy: [], givenBack: null,
+  card: { screens: [], conventions: [] }, keyFiles, keyFileSizes: keyFiles.map((p) => ({ path: p, chars: 100 })), conventionChars: 0,
+  ...door.settingOf(policy, false),
+});
+const CARD = { guarded: ['src/guarded/**'], screens: [], conventions: [] };
+// The acceptance fixture's 51 items: 28 guarded and 13 plain engine items, 2 scored, 1 no-write, 7 with no key files.
+function acItems() {
+  const out = {};
+  let n = 6000;
+  const put = (count, keyFiles) => { for (let i = 0; i < count; i++) out[n++] = { labels: MEDIUM, keyFiles }; };
+  put(28, ['src/guarded/a.js']); put(13, ['src/a.js']); put(2, [SCORED]); put(1, ['.vscode/settings.json']); put(7, []);
+  out[7000] = { labels: MEDIUM, keyFiles: ['src/a.js'], parent: 1 }; // a part: not counted
+  out[7001] = { labels: ['ready', 'size:low', 'auto:build'], keyFiles: ['src/a.js'] }; // not medium
+  out[7002] = { labels: ['ready', 'size:medium'], keyFiles: ['src/a.js'] }; // no grant: the door's not-in-line, not counted
+  return out;
+}
+const NOW_MS = NOW;
+// 41 claims from 6.201.0 (the newest 3 h ago) and 3 older (the newest on #5288 five days ago, one with no time).
+function acClaims() {
+  const list = [{ issue: 5290, claimedAt: null, release: '6.100.0' }]; // first: a claim with no time is never the last one named
+  for (let i = 0; i < 41; i++) list.push({ issue: 5000 + i, claimedAt: new Date(NOW_MS - 3 * H - i * H).toISOString(), release: '6.201.0' });
+  list.push({ issue: 5288, claimedAt: new Date(NOW_MS - 5 * 24 * H).toISOString(), release: '6.199.0' });
+  list.push({ issue: 5289, claimedAt: new Date(NOW_MS - 6 * 24 * H).toISOString(), release: null });
+  return list;
+}
+
+function fakeWorld({ prs = [], filesAt = {}, parents = {}, pullsState = {}, prFiles = {}, items = {}, claims = [], mains = { [OTHER]: WIDE_ON }, unread = [] } = {}) {
+  const w = { calls: [], paths: [], posts: [], said: [], down: {}, comments: {}, prs, filesAt, parents, pullsState, prFiles, items, claims, mains, nextId: 100 };
+  w.github = {
+    api(args, call) {
+      w.calls.push(call);
+      w.paths.push(repoPath(args));
+      if (w.down[call]) return { stdout: null, failure: null, status: 502, error: 'gh: Bad Gateway (HTTP 502)' };
+      const p = repoPath(args);
+      const n = Number((/\/(?:pulls|issues)\/(\d+)/.exec(p) || [])[1]);
+      if (call === 'list open pull requests') return jsonLines(w.prs.map((x) => ({ number: x.number, title: 't', head: { sha: x.head, repo: { full_name: x.fork || SLUG } }, base: { sha: x.base } })));
+      if (call === 'list the files of a pull request') return jsonLines((w.prFiles[n] || [POLICY]).map((filename) => ({ filename, patch: '', sha: 'b' })));
+      if (call === 'read a file at a commit') {
+        const ref = decodeURIComponent(/\?ref=(.*)$/.exec(p)[1]);
+        if (w.filesAt[ref] === undefined || w.filesAt[ref] === null) return { stdout: '', failure: null, status: 404, error: 'Not Found' };
+        return reply(JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(w.filesAt[ref]).toString('base64') }));
+      }
+      if (call === 'read a commit') { const sha = /commits\/([^/?]+)$/.exec(p)[1]; return reply(JSON.stringify({ parents: w.parents[sha] ? [{ sha: w.parents[sha] }] : [] })); }
+      if (call === 'read a pull request') {
+        const s = w.pullsState[n];
+        return reply(JSON.stringify({ number: n, state: s.state, merged: s.merged === true, merge_commit_sha: s.mergeCommit || null, merged_at: s.mergedAt || null, head: { sha: 'h' }, base: { ref: 'main', sha: s.baseSha || 'x' } }));
+      }
+      if (call === 'read the comments of an issue') return jsonLines((w.comments[n] || []).map((c) => ({ id: c.id, user: { login: c.login, type: 'Bot' }, body: c.body })));
+      if (call === 'comment on an issue') {
+        const body = flag(args, 'body');
+        w.posts.push({ n, body });
+        (w.comments[n] = w.comments[n] || []).push({ id: w.nextId++, login: ENGINE, body });
+        return reply(JSON.stringify({ id: w.nextId }));
+      }
+      if (call === 'list open issues') {
+        const nodes = Object.entries(w.items).map(([num, i]) => ({ number: Number(num), title: 't', labels: { nodes: i.labels.map((name) => ({ name })) }, parent: i.parent ? { number: i.parent } : null, subIssues: { totalCount: 0 } }));
+        return reply(JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }));
+      }
+      if (call === 'read the claims branch') return jsonLines(w.claims.map((c, i) => ({ sha: 'c' + i, message: 'Claim issue #' + c.issue, date: c.claimedAt })));
+      if (call === 'read the claim') {
+        const i = Number(/ref=c(\d+)$/.exec(p)[1]);
+        const c = w.claims[i];
+        const blob = { runId: 'session-' + i, ...(c.claimedAt ? { claimedAt: c.claimedAt } : {}), ...(c.release ? { release: c.release } : {}) };
+        return reply(JSON.stringify({ content: JSON.stringify(blob), sha: 'b' + i }));
+      }
+      throw new Error('unexpected call: ' + call);
+    },
+    fileAtMain(slug, p) {
+      w.calls.push('file at main');
+      w.paths.push(slug + ':' + p);
+      if (p !== POLICY) return null;
+      return w.mains[slug] === undefined ? null : { text: w.mains[slug], sha7: 'abc1234' };
+    },
+    engineMatcher: () => (actor) => claim.isEngineLogin(ENGINE, actor, 'fixed'),
+  };
+  w.gather = (args) => {
+    const i = w.items[args.number];
+    if (unread.includes(args.number)) throw new claim.GithubError('issue', 'down');
+    return { facts: doorFacts(args.number, i.keyFiles, args.policy, i.labels), card: CARD };
+  };
+  return w;
+}
+function passDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'setting-pr-pass-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+// One pass: the AC1 release and clock, the world's gather seam.
+const run = (w, dir, { memo = new Map(), repos = [SLUG, OTHER], nowMs = NOW_MS } = {}) => sp.settingPrPass({
+  github: w.github, slug: SLUG, dir, now: () => new Date(nowMs), memo, repos,
+  doorWho: () => ({ host: 'h', machine: null, now: () => new Date(nowMs), process: PROC, release: REL }),
+  say: (l) => w.said.push(l), scrub: pathScrubber(dir), deps: { gather: w.gather, version: () => '6.201.0' },
+});
+const acWorld = (o = {}) => fakeWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }], filesAt: { b1: SMALL_ON, h1: WIDE_ON }, items: acItems(), claims: acClaims(), ...o });
+
+test('(1) the AC1 fixture posts exactly the acceptance comment once and writes its state row', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  run(w, dir);
+  assert.deepStrictEqual(w.posts.map((p) => p.n), [7200]);
+  assert.strictEqual(w.posts[0].body, SPEC_BLOCK + '\n' + MARKER);
+  assert.deepStrictEqual(sp.readState(dir).prs, [{ repo: SLUG, pr: 7200, direction: 'on', commentedAt: new Date(NOW_MS).toISOString(), replied: false }]);
+  assert.deepStrictEqual(w.said, []);
+});
+
+test('(2) a second pass posts nothing; a new head sha with changed counts posts nothing', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  run(w, dir, { memo });
+  w.prs[0].head = 'h2'; w.filesAt.h2 = WIDE_ON + 'other: x\n'; delete w.items[6000];
+  run(w, dir, { memo });
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+});
+
+test('(3) a head file that does not parse: no comment, one line per head sha, read again each pass', (t) => {
+  const w = acWorld({ filesAt: { b1: SMALL_ON, h1: 'garbage line' } });
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  const reads = w.calls.filter((c) => c === 'read a file at a commit').length;
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(w.said, [SLUG + "#7200: the settings file at the pull request's head does not parse; read again next cycle"]);
+  assert.strictEqual(w.calls.filter((c) => c === 'read a file at a commit').length, reads * 2, 'read again on the next pass');
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+});
+
+test('(4) a policy change without the line: no comment, and the next pass reads no file (memo)', (t) => {
+  const w = acWorld({ filesAt: { b1: SMALL_ON, h1: SMALL_ON + 'other: 1\n' } });
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  const before = w.calls.length;
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 0);
+  assert.deepStrictEqual(w.calls.slice(before), ['list open pull requests']);
+  // a pull request that touches no settings file is quiet too
+  const v = acWorld({ prFiles: { 7200: ['src/a.js'] } });
+  run(v, passDir(t), { memo: new Map() });
+  assert.strictEqual(v.posts.length, 0);
+  assert.ok(!v.calls.includes('read a file at a commit'));
+});
+
+test('(5) a fork pull request gets the comment, and no call path names the fork', (t) => {
+  const w = acWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1', fork: FORK }] });
+  run(w, passDir(t));
+  assert.strictEqual(w.posts.length, 1);
+  assert.ok(w.paths.every((p) => !p.includes(FORK) && !p.includes('someone/')), w.paths.find((p) => p.includes('someone')));
+});
+
+test('(6) policy.yml created at head gives the on comment; deleted at head with base on gives the off comment', (t) => {
+  const created = acWorld({ filesAt: { h1: WIDE_ON } });
+  run(created, passDir(t));
+  assert.strictEqual(created.posts.length, 1);
+  assert.ok(created.posts[0].body.startsWith('This pull request switches the wider route on in '));
+  const deleted = acWorld({ filesAt: { b1: WIDE_ON } });
+  const dir = passDir(t);
+  run(deleted, dir);
+  assert.strictEqual(deleted.posts.length, 1);
+  assert.ok(deleted.posts[0].body.startsWith('This pull request switches the wider route off in '));
+  assert.ok(deleted.posts[0].body.includes('Once this merges, medium items stay with the session lane'));
+  assert.ok(deleted.posts[0].body.includes("  the session lane's    51 · not small 51"), 'the door read with the head line off');
+  assert.strictEqual(sp.readState(dir).prs[0].direction, 'off');
+});
+
+// Comment on the open pull request, then merge it: the pull request leaves the open list and reads merged at \`mergeCommit\`.
+function mergeAfterComment(t, w, { mergeCommit = 'm1', parent = 'p1', direction = 'on' } = {}) {
+  const dir = passDir(t);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.strictEqual(sp.readState(dir).prs[0].direction, direction);
+  w.prs = [];
+  w.pullsState[7200] = { state: 'closed', merged: true, mergeCommit, mergedAt: '2027-01-12T08:00:00Z', baseSha: 'b1' };
+  w.parents[mergeCommit] = parent;
+  return dir;
+}
+const AFTER = '<!-- engine-setting-pr claude-tweaks#7200 after -->';
+
+test('(7) the addition reverted before the merge: no reply, the row is marked replied', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: SMALL_ON, p1: SMALL_ON });
+  run(w, dir);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+});
+
+test('(7b) main gained the line through another pull request first: merge commit and its first parent both on, no reply', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: WIDE_ON }); // b1 (the pull's base.sha) is off: base.sha alone would have replied
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+  assert.ok(w.paths.some((p) => p.endsWith('?ref=p1')) && !w.paths.slice(-5).some((p) => p.endsWith('?ref=b1')));
+});
+
+test('(7c) a quiet pull request whose base moves so the line now changes is commented on the next pass', (t) => {
+  const w = acWorld({ filesAt: { b1: WIDE_ON, h1: WIDE_ON } });
+  const dir = passDir(t);
+  const memo = new Map();
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 0);
+  w.prs[0].base = 'b2'; w.filesAt.b2 = SMALL_ON;
+  run(w, dir, { memo });
+  assert.strictEqual(w.posts.length, 1);
+});
+
+test('(8) the reply: the other repository on gives the second form; absent there, the first form names it', (t) => {
+  const on = acWorld();
+  const dir = mergeAfterComment(t, on);
+  Object.assign(on.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(on, dir);
+  assert.strictEqual(on.posts[1].body, sp.afterText({ slug: SLUG, pr: 7200, direction: 'on', missing: [], mergedAt: '2027-01-12T08:00:00Z' }));
+  assert.ok(on.posts[1].body.includes("The measure's four weeks run from this merge, 2027-01-12."));
+  const absent = acWorld({ mains: {} });
+  const d2 = mergeAfterComment(t, absent);
+  Object.assign(absent.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(absent, d2);
+  assert.ok(absent.posts[1].body.includes("They run from the same merge in thn-inc/dispatch."));
+  assert.strictEqual(sp.readState(d2).prs[0].replied, true);
+});
+
+test('(9) an off pull request merged gets the off reply', (t) => {
+  const w = acWorld({ filesAt: { b1: WIDE_ON, h1: SMALL_ON } });
+  const dir = mergeAfterComment(t, w, { direction: 'off' });
+  Object.assign(w.filesAt, { m1: SMALL_ON, p1: WIDE_ON });
+  run(w, dir);
+  assert.strictEqual(w.posts[1].body, sp.afterText({ slug: SLUG, pr: 7200, direction: 'off', mergedAt: '2027-01-12T08:00:00Z' }));
+});
+
+test('(10) a restart (a fresh memo, the same folder) replies once', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(w, dir, { memo: new Map() });
+  run(w, dir, { memo: new Map() });
+  assert.strictEqual(w.posts.length, 2);
+  // the reply posted, its row write lost: the after marker marks it replied with nothing posted
+  const row = sp.readState(dir);
+  row.prs[0].replied = false;
+  sp.writeState(dir, row);
+  run(w, dir, { memo: new Map() });
+  assert.strictEqual(w.posts.length, 2);
+  assert.strictEqual(sp.readState(dir).prs[0].replied, true);
+});
+
+test('(11) closed unmerged: the row is dropped and nothing is posted', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  w.pullsState[7200] = { state: 'closed', merged: false };
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 1);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+});
+
+test('(12) the comment posted, its state write lost: the next pass finds the marker, posts nothing, writes the row', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  run(w, dir);
+  fs.rmSync(path.join(dir, sp.STATE_FILE));
+  run(w, dir, { memo: new Map() });
+  assert.strictEqual(w.posts.length, 1);
+  assert.strictEqual(sp.readState(dir).prs.length, 1);
+  // a comment by someone else ending with the marker does not count
+  const v = acWorld();
+  v.comments[7200] = [{ id: 1, login: 'mallory', body: 'x\n' + MARKER }];
+  run(v, passDir(t));
+  assert.strictEqual(v.posts.length, 1);
+});
+
+test('(13) the door unread for 2 of 51: the unread line, the comment still posted', (t) => {
+  const w = fakeWorld({ prs: [{ number: 7200, head: 'h1', base: 'b1' }], filesAt: { b1: SMALL_ON, h1: WIDE_ON }, items: acItems(), claims: acClaims(), unread: [6000, 6001] });
+  run(w, passDir(t));
+  assert.strictEqual(w.posts.length, 1);
+  const body = w.posts[0].body;
+  assert.ok(body.includes("The door over this repository's 51 granted"));
+  assert.ok(body.includes("  the engine's          39 · of those, 26 name a guarded path"));
+  assert.ok(body.includes('\n2 of these items could not be read and are not counted above.\n'));
+});
+
+const mark = (value, minutes = 0) => ({ minutes, kind: 'decided', repo: SLUG, item: null, station: 'accept', decision: 'set', setting: 'count-mark', value, by: 'maintainer', ...(value === 'here' ? { markedAt: '2026-12-12T09:00:00.000Z' } : {}), settingsIssue: 1, settingsComment: 55 });
+function writeEvents(dir, list) {
+  const T0 = Date.parse('2026-12-12T09:00:00Z');
+  for (const { minutes, ...event } of list) events.appendEvent({ dir, event, now: () => new Date(T0 + minutes * 60000), account: 'a1' });
+}
+const merged = (count) => {
+  const out = [];
+  for (let k = 1; k <= count; k++) {
+    out.push({ minutes: 10 * k, kind: 'planned', repo: SLUG, item: 100 + k, process: 'build-an-item@1', route: 'small', stations: ['schedule', 'build'], card: 'c1', models: {}, mode: 'loop' });
+    out.push({ minutes: 10 * k + 5, kind: 'finished', repo: SLUG, item: 100 + k, station: 'merge', step: 'land', try: 1, outcome: 'passed' });
+  }
+  return out;
+};
+
+test('(14) the count mark: here and 22 merged gives the two lines; gone leaves them out', (t) => {
+  const here = passDir(t);
+  writeEvents(here, [mark('here'), ...merged(22)]);
+  const w = acWorld();
+  run(w, here);
+  assert.strictEqual(w.posts[0].body, [SPEC_BLOCK, ...COUNT_LINES, MARKER].join('\n'));
+  const gone = passDir(t);
+  writeEvents(gone, [mark('here'), ...merged(22), mark('gone', 9999)]);
+  const v = acWorld();
+  run(v, gone);
+  assert.strictEqual(v.posts[0].body, SPEC_BLOCK + '\n' + MARKER);
+  // an events file that cannot be read leaves the count out, and the comment is still posted
+  const broken = passDir(t);
+  fs.mkdirSync(path.join(broken, 'events.jsonl'));
+  const b = acWorld();
+  run(b, broken);
+  assert.strictEqual(b.posts[0].body, SPEC_BLOCK + '\n' + MARKER);
+});
+
+test('(15) Proof(auth): every call is a read of CALL_PERMISSIONS except the one comment write, over a before and after run', (t) => {
+  const w = acWorld();
+  const dir = mergeAfterComment(t, w);
+  Object.assign(w.filesAt, { m1: WIDE_ON, p1: SMALL_ON });
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 2);
+  const named = [...new Set(w.calls.filter((c) => c !== 'file at main'))].sort();
+  for (const c of named) {
+    assert.ok(Object.prototype.hasOwnProperty.call(claim.CALL_PERMISSIONS, c), c);
+    if (c !== 'comment on an issue') assert.strictEqual(claim.CALL_PERMISSIONS[c].level, 'read', c);
+  }
+  assert.ok(named.includes('comment on an issue'));
+  assert.deepStrictEqual(named.filter((c) => claim.CALL_PERMISSIONS[c].level !== 'read'), ['comment on an issue']);
+  assert.strictEqual(claim.CALL_PERMISSIONS['comment on an issue'].level, 'write');
+  assert.ok(w.paths.every((p) => !p.includes('someone/')));
+});
+
+test('(16) the open list is read on every page: a settings pull request on the second page is commented', (t) => {
+  const prs = [];
+  for (let i = 0; i < 100; i++) prs.push({ number: 8000 + i, head: 'x' + i, base: 'y' + i });
+  prs.push({ number: 7200, head: 'h1', base: 'b1' });
+  const w = acWorld({ prs, prFiles: Object.fromEntries(prs.slice(0, 100).map((p) => [p.number, ['src/a.js']])) });
+  const seen = [];
+  const api = w.github.api;
+  w.github.api = (args, call) => { if (call === 'list open pull requests') seen.push(args); return api(args, call); };
+  run(w, passDir(t));
+  assert.ok(seen[0].includes('--paginate'));
+  assert.deepStrictEqual(w.posts.map((p) => p.n), [7200]);
+});
+
+test('a failed read ends the pass with one line, a NoCredentialError is rethrown, a refused post writes no row', (t) => {
+  const w = acWorld();
+  w.down['read the claims branch'] = true;
+  const dir = passDir(t);
+  run(w, dir);
+  assert.strictEqual(w.posts.length, 0);
+  assert.strictEqual(w.said.length, 1);
+  assert.match(w.said[0], /^thn-inc\/claude-tweaks: the settings pull requests could not be read \(.+\); tried again next cycle$/);
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  const c = acWorld();
+  c.github.api = () => { throw new claim.NoCredentialError('no token'); };
+  assert.throws(() => run(c, passDir(t)), (e) => e.name === 'NoCredentialError');
+  const r = acWorld();
+  r.down['comment on an issue'] = true;
+  const d3 = passDir(t);
+  run(r, d3);
+  assert.strictEqual(r.said.length, 1);
+  assert.deepStrictEqual(sp.readState(d3).prs, []);
+});
+
+test('readState: missing, unparseable or another version gives no rows', (t) => {
+  const dir = passDir(t);
+  assert.deepStrictEqual(sp.readState(dir), { v: 1, prs: [] });
+  fs.writeFileSync(path.join(dir, sp.STATE_FILE), '{nope');
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  fs.writeFileSync(path.join(dir, sp.STATE_FILE), JSON.stringify({ v: 2, prs: [{ repo: SLUG, pr: 1, direction: 'on', commentedAt: 'x', replied: false }] }));
+  assert.deepStrictEqual(sp.readState(dir).prs, []);
+  sp.writeState(dir, { v: 1, prs: [{ repo: SLUG, pr: 1, direction: 'on', commentedAt: 'x', replied: false }] });
+  assert.strictEqual(sp.readState(dir).prs.length, 1);
 });
