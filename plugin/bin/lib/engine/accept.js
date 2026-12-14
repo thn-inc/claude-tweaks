@@ -115,17 +115,18 @@ function planLines(titles) {
   if (!Array.isArray(titles) || titles.length === 0) return [];
   const words = ['The', 'plan:'];
   titles.forEach((title, i) => {
-    const w = [];
-    // a standalone `·` in a title is glued to the word after it, so it can never end a line (a trailing one stays as is)
-    for (const x of String(title).split(/\s+/).filter((x) => x !== '')) {
-      if (w.length > 0 && w[w.length - 1] === '·') w[w.length - 1] = `· ${x}`;
-      else w.push(x);
-    }
+    const w = String(title).split(/\s+/).filter((x) => x !== '');
     w[0] = `${i > 0 ? '· ' : ''}${i + 1} ${w[0] ?? ''}`;
     words.push(...w);
   });
-  const lines = [words[0]];
-  for (const word of words.slice(1)) {
+  // a standalone `·` word joins the word after it, whichever title that is, so no line can end on it (only the very last word stays alone)
+  const glued = [];
+  for (const x of words) {
+    if (glued.length > 0 && glued[glued.length - 1] === '·') glued[glued.length - 1] = `· ${x}`;
+    else glued.push(x);
+  }
+  const lines = [glued[0]];
+  for (const word of glued.slice(1)) {
     const last = lines[lines.length - 1];
     if (last.length + 1 + word.length <= PLAN_WIDTH) lines[lines.length - 1] = `${last} ${word}`;
     else lines.push(`  ${word}`);

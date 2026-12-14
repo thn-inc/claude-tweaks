@@ -80,6 +80,14 @@ test('plan lines: a title\'s own "·" word never ends a line', () => {
   assert.deepStrictEqual(planLines(['parse ·']), ['The plan: 1 parse ·']);
 });
 
+test('plan lines: a title\'s trailing "·" word is glued to the next title\'s first word', () => {
+  // "The plan: 1 " + 96 + " ·" fills the line to exactly 110; the old per-title glue left that "·" as a last word and ended the line on it
+  const lines = planLines(['x'.repeat(96) + ' ·', 'next one']);
+  assert.ok(lines.every((l) => l.length <= 110));
+  assert.ok(lines.every((l) => !l.endsWith('·')));
+  assert.strictEqual(lines[1], '  · · 2 next one');
+});
+
 test('plan lines: none for null or no tasks', () => {
   assert.deepStrictEqual(planLines(null), []);
   assert.deepStrictEqual(planLines([]), []);
