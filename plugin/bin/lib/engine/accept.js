@@ -82,22 +82,48 @@ function itemEventsOf(all, slug, number) {
 // `{Route} route · {S} stations, {trips}, {restarts} · {W} workers`, from the item's events: the planned stations less
 // Accept, the trips back with their reasons in first-seen order, the restarts, and the workers (every started worker ends
 // in exactly one event carrying a `worker` block, docs/engine-files.md). `route` defaults to the planned event's.
-function routeLine(events, route) {
+function routeLine(events, route, extra) {
   const planned = events.filter((e) => e.kind === 'planned').pop() || null;
   const name = String(route ?? (planned && planned.route) ?? 'unknown');
+  // The medium route's own lines (tasks, `a finding`, points) print only when the caller passes `{ points }`; without it the line is the small route's form.
+  const medium = name === 'medium' && extra !== undefined && extra !== null;
   const stations = planned && Array.isArray(planned.stations) ? planned.stations.filter((x) => x !== 'accept').length : 0;
   const reasons = [];
   let trips = 0;
   for (const e of events.filter(shapes.isTripBack)) {
     trips += 1;
-    const reason = String(e.reason ?? '').replace(/-/g, ' ');
+    const reason = medium && e.reason === 'finding' ? 'a finding' : String(e.reason ?? '').replace(/-/g, ' ');
     if (!reasons.includes(reason)) reasons.push(reason);
   }
   const restarts = events.filter((e) => e.kind === 'interrupted' && e.reason === 'engine-restart').length;
   const workers = events.filter((e) => e.worker !== null && typeof e.worker === 'object').length;
   const trip = trips === 0 ? 'no trip back' : `${trips} ${trips === 1 ? 'trip' : 'trips'} back (${reasons.join(', ')})`;
   const restart = restarts === 0 ? 'no restart' : counted(restarts, 'restart');
-  return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
+  if (!medium) return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
+  let tasks = 0;
+  for (const e of events) if (e.task !== null && typeof e.task === 'object' && Number.isInteger(e.task.of)) tasks = e.task.of;
+  const pointsLine = typeof extra.points === 'number' ? `${extra.points.toFixed(2)} points` : 'points not known';
+  return `Medium route · ${counted(stations, 'station')}, ${counted(tasks, 'task')}, ${trip}, ${restart} · ${counted(workers, 'worker')}\n  · ${pointsLine}`;
+}
+
+// The plan's task titles as lines: `The plan: 1 {title} · 2 {title} ...`, filled greedily to 110 characters (indent counted),
+// broken at a space, never directly after a `·`, each continuation indented two spaces. Titles come already cleaned.
+const PLAN_WIDTH = 110;
+function planLines(titles) {
+  if (!Array.isArray(titles) || titles.length === 0) return [];
+  const words = ['The', 'plan:'];
+  titles.forEach((title, i) => {
+    const w = String(title).split(/\s+/).filter((x) => x !== '');
+    w[0] = `${i > 0 ? '· ' : ''}${i + 1} ${w[0] ?? ''}`;
+    words.push(...w);
+  });
+  const lines = [words[0]];
+  for (const word of words.slice(1)) {
+    const last = lines[lines.length - 1];
+    if (last.length + 1 + word.length <= PLAN_WIDTH) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(`  ${word}`);
+  }
+  return lines;
 }
 
 // The handoff card's Did, Changed and Decided lines: the text after each label, or null. Lines split on \r?\n.
@@ -941,5 +967,5 @@ function ageText(ms) {
 }
 
 module.exports = {
-  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, keptEditsByItem, keptEditsLeft, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
+  pendingAccepts, ageText, ACCEPT_OFFERS, AGAIN_OFFERS, USAGE_WIDTH, REPLY_ACCEPT, OPEN_MS, markerLine, againText, askAgain, itemEvents, routeLine, planLines, cardFields, questionText, gather, LEFT_FOR_YOU, EDIT_ON_GITHUB, collectEdits, leftForYouLines, leftForYouOf, editsLeftOf, keptEditsByItem, keptEditsLeft, standInComment, ACCEPT_RULE, verdictFromLabels, labelVerdict, askAccept, takeOutStep, runAccept, carryVerdict,
 };
