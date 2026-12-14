@@ -85,8 +85,7 @@ function itemEventsOf(all, slug, number) {
 function routeLine(events, route, extra) {
   const planned = events.filter((e) => e.kind === 'planned').pop() || null;
   const name = String(route ?? (planned && planned.route) ?? 'unknown');
-  // The medium route's own lines (tasks, `a finding`, points) print only when the caller passes `{ points }`; without it the line is the small route's form.
-  const medium = name === 'medium' && extra !== undefined && extra !== null;
+  const medium = name === 'medium';
   const stations = planned && Array.isArray(planned.stations) ? planned.stations.filter((x) => x !== 'accept').length : 0;
   const reasons = [];
   let trips = 0;
@@ -102,7 +101,7 @@ function routeLine(events, route, extra) {
   if (!medium) return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
   let tasks = 0;
   for (const e of events) if (e.task !== null && typeof e.task === 'object' && Number.isInteger(e.task.of)) tasks = e.task.of;
-  const pointsLine = typeof extra.points === 'number' ? `${extra.points.toFixed(2)} points` : 'points not known';
+  const pointsLine = extra && typeof extra.points === 'number' ? `${extra.points.toFixed(2)} points` : 'points not known';
   return `Medium route · ${counted(stations, 'station')}, ${counted(tasks, 'task')}, ${trip}, ${restart} · ${counted(workers, 'worker')}\n  · ${pointsLine}`;
 }
 
