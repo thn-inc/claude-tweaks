@@ -1768,6 +1768,22 @@ test("a note whose task is split is read from the files of every part: the fix r
   assert.strictEqual(r.line.findings.findings[0].state, 'fixed');
 });
 
+test("a split note's first part built again after the whole change's Test failed is in the fix read: the fix's range ends at its commit", async () => {
+  const two = { v: 1, tasks: [task(4, ['src/a.js']), task(5, ['src/b.js'])] };
+  const tasks = taskLauncher({ splitReply: () => JSON.stringify(two), taskEnd: (n, k) => (n === 4 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const l = reviewing(tasks, (k) => (k === 1 ? openReply() : FIXED_REPLY));
+  // the whole change's Test after both parts fails in src/a.js: taskOfFailure names the first part (task 4), the highest naming it
+  const failing = { outcome: 'failed', output: 'test at src/a.js:3:1\n✖ the empty case (1.2ms)\n  AssertionError: expected 1\n' };
+  const runner = fakeRunner((k) => (k === 7 ? failing : { outcome: 'passed', output: '' }));
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(tasks).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3', 'task-42-4', 'task-42-4', 'task-42-5', 'task-42-4']);
+  assert.strictEqual(l.reviews.length, 2);
+  const fix = diffOf(l.reviews[1].input);
+  assert.ok(/^\+task 4 try 3$/m.test(fix), "the rebuilt part's line is in the fix read");
+  assert.ok(/^\+task 4 try 2$/m.test(fix) && /^\+task 5 try 1$/m.test(fix), "both parts' lines are still in it");
+});
+
 test('limits.medium.reviewReads above 1 is not scored half: the run stops before any worker', async () => {
   const proc = JSON.parse(JSON.stringify(PROC));
   proc.limits.medium.reviewReads = 2;

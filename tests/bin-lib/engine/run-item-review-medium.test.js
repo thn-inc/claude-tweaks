@@ -101,8 +101,41 @@ test('AC4.1: a first file that alone does not fit launches no review', async (t)
   assert.deepStrictEqual(cp.reviewReads, { change: 1, fix: 0 });
   assert.strictEqual(cp.reviewed, true);
   assert.strictEqual(reviewRead(w).length, 0, 'no worker started, so no event at review · read');
-  assert.strictEqual(fs.existsSync(path.join(w.itemDir, 'findings.json')), false, 'nothing merged into findings.json');
+  // no reply is merged; the findings file is written with nothing open, so Merge's facts step can read "no serious finding open"
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8')).findings, []);
+  assert.strictEqual(findingsMod.noOpenFinding(w.itemDir), true);
   assert.ok(w.lines.some((l) => /0 of 2 files.*not read: src\/a\.js, src\/b\.js/.test(l)), w.lines.join('\n'));
+  validAll(w);
+  // on through Merge's facts step to Accept: the item is merged, and the acceptance comment's Review line names every file unread
+  w.untilMerge = false;
+  const merged = await go(w, { deps: { beforeStep: (s, c) => (checkpointMod.phaseOf(c) === 'accept' ? { end: 'at-accept' } : null) } });
+  assert.ok(['merged', 'at-accept'].includes(merged.end), JSON.stringify(merged));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'waiting').length, 0, 'Merge waits on nothing');
+  fs.appendFileSync(path.join(w.seed, 'src', 'a.js'), '// the change\n');
+  w.sh(w.seed, 'commit', '-am', 'Do a thing (#7)');
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  acceptFixture.writeCp(w, { mergeCommit: w.sh(w.seed, 'rev-parse', 'HEAD') });
+  w.issues.get(7).state = 'CLOSED';
+  await acceptFixture.run(w);
+  const asked = w.comments.filter((c) => c.login === 'engine-bot' && c.body.includes('<!-- engine-accept'));
+  assert.strictEqual(asked.length, 1, JSON.stringify(w.comments.map((c) => c.body.slice(0, 80))));
+  const line = asked[0].body.split('\n').find((l) => l.startsWith('Review:'));
+  assert.strictEqual(line, 'Review: 0 of 2 files read in one read; not read: src/a.js, src/b.js · no note left as is. No defect found outside this item.');
+});
+
+test('a change read with no room lists the findings already open, in the one findings write: nothing is left open for Merge', async (t) => {
+  const w = await mediumAtReview(t, { 'src/a.js': 125000 });
+  // an open finding from an earlier read (as after a change answer's read again)
+  const open = { id: 'f1', inside: true, ship: false, where: 'src/a.js:2', text: 'Guard the empty case.', state: 'open' };
+  findingsMod.writeFindings(w.itemDir, { v: 1, readings: READINGS, findings: [open, { ...open, id: 'f2', state: 'fixed' }] });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  const doc = JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));
+  assert.deepStrictEqual(doc.findings.map((f) => [f.id, f.state]), [['f1', 'listed'], ['f2', 'fixed']]);
+  assert.deepStrictEqual(doc.readings, READINGS, 'the earlier readings stay');
+  assert.strictEqual(findingsMod.noOpenFinding(w.itemDir), true);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'sent-back'), [], 'no note is made a task');
   validAll(w);
 });
 
@@ -891,5 +924,37 @@ test('a merge from main between a split note\'s tasks leaves main\'s files out o
   assert.deepStrictEqual(seven.map((e) => e.branchState), ['brought-up-to-date'], 'main was merged in before the second split task');
   const [f1] = w.cp().reviewFix.notes;
   assert.deepStrictEqual([f1.files, f1.partFiles], [['src/c.js', 'src/e.js'], undefined], 'never main\'s m.txt');
+  validAll(w);
+});
+
+test('a split note\'s first part rebuilt after the whole change\'s Test failed moves its fix range to the rebuilt commit: the fix read holds the rebuild', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  const start = w.cp().reviewFix.notes[0].start;
+  // task 6 split into a part on src/c.js and a part on src/e.js, so a failure naming src/c.js names the first part alone
+  const apart = (s, cp, n) => {
+    const plan = splitInTwo(planOf(w), n);
+    plan.tasks[n - 1] = { ...plan.tasks[n - 1], files: ['src/c.js'] };
+    plan.tasks[n] = { ...plan.tasks[n], files: ['src/e.js'] };
+    planMod.writePlan(w.itemDir, plan);
+    const now = checkpointMod.readCheckpoint(w.itemDir);
+    checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(now, { last: AT_CHECK, ends: [], splits: (now.splits || 0) + 1 }), new Date(w.now));
+    return null;
+  };
+  w.queue.push(ceilingAtContext(), fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/e.js': 400 }), fixWrites({ 'src/c.js': 600 }));
+  // the two parts' Tests pass; the whole change's fails in src/c.js, so the first part is built again
+  w.testQueue.push({}, {}, { result: { outcome: 'failed', output: 'test at src/c.js:3:1\n✖ the empty case (1.2ms)\n  AssertionError: expected 1\n' } });
+  assert.strictEqual((await go(w, { deps: { splitTask: apart, beforeStep: afterTest } })).end, 'tested');
+  assert.deepStrictEqual(sentBack(w).map((e) => [e.reason, e.task.n]), [['finding', 6], ['tests-failed', 6]]);
+  const tested = w.cp();
+  const [note] = tested.reviewFix.notes;
+  assert.deepStrictEqual([note.from, note.to, note.files, note.partFiles], [start, tested.commit, ['src/c.js', 'src/e.js'], undefined], 'the range ends at the rebuilt part\'s commit');
+  w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const diff = diffOf(w.reviewLaunches[1].input);
+  assert.ok(diff.includes('c.js 00000005'), 'the rebuilt part\'s change is read');
+  assert.strictEqual(diff.trimEnd(), w.sh(path.join(w.itemDir, 'work'), 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', start, tested.commit, '--', 'src/c.js', 'src/e.js'));
   validAll(w);
 });

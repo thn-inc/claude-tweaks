@@ -1063,7 +1063,8 @@ function builtWords(tasks, plan) {
 
 // A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move. The last task
 // of a review note (#7024) records its fix in the same move: from its `start` to the tested commit, its files and its card; an
-// earlier task a split made of the note adds its own files to the note's `partFiles` in that move.
+// earlier task a split made of the note adds its own files to the note's `partFiles` in that move. A task of a note whose fix is
+// recorded already (built again after the whole change's Test) moves the fix's `to` to its tested commit and adds its files.
 function taskPassed(s, cp, { plan, ms, fields, tree }) {
   const tasks = checkpoint.tasksOf(cp);
   const n = tasks.current;
@@ -1074,10 +1075,14 @@ function taskPassed(s, cp, { plan, ms, fields, tree }) {
     try {
       // each task of a note a split made tasks n..last of adds the files it changed itself (taskChanged: never what main brought
       // in) to the note's partFiles; the last records the fix with all of them as its files
-      const files = [...new Set([...(note.partFiles || []), ...taskChanged(s, cp, tree)])].sort();
-      fixed = (note.last || note.n) === n
-        ? { reviewFix: withNote(cp.reviewFix, note.id, { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '', partFiles: undefined }) }
-        : { reviewFix: withNote(cp.reviewFix, note.id, { partFiles: files }) };
+      const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...taskChanged(s, cp, tree)])].sort();
+      let patch;
+      // a note whose range is recorded and one of whose tasks passes again (a whole change's Test failure sent back to an earlier
+      // part, taskOfFailure): the range ends at this commit and holds this task's files too
+      if (note.to !== undefined) patch = { to: cp.commit, files };
+      else if ((note.last || note.n) === n) patch = { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '', partFiles: undefined };
+      else patch = { partFiles: files };
+      fixed = { reviewFix: withNote(cp.reviewFix, note.id, patch) };
     } catch (err) {
       // as a trip's preparation: `engine` is cleared (no restart is counted) and the step is a fault of the setup, repeated next run
       try { put(s, { engine: null }); } catch { /* the error below is the one that matters */ }
@@ -1543,8 +1548,13 @@ async function reviewPhase(s, cp) {
     const card = cp.startCard === undefined || cp.startCard === null ? null : cp.startCard;
     const read = mediumRead(s, cp, { base: cp.base, commit: cp.commit, card, finding: open.length ? findings.findingMaterial(doc) : undefined, earlierTry });
     if (read.none) {
-      // no worker: every file is left, the change read is spent, and nothing is merged into findings.json; `last` at the read
-      // with one try more than its ends, so the next step is Merge's open (checkpoint.phaseOf)
+      // no worker: every file is left and the change read is spent. No reply is merged, but findings.json is written with nothing
+      // open, so Merge's "no serious finding open" reads it: the doc as it is (a finding still open from an earlier read, as after
+      // a change answer, listed in the same write), else an empty one. Written before the checkpoint, so a kill between the two
+      // writes it again. `last` at the read with one try more than its ends, so the next step is Merge's open (checkpoint.phaseOf)
+      const unread = doc === null ? { v: 1, readings: NO_READINGS, findings: [] } : doc;
+      for (const f of findings.openFindings(unread)) f.state = 'listed';
+      try { findings.writeFindings(s.itemDir, unread); } catch (err) { throw new SetupFault(messageOf(err), READ); }
       put(s, { reviewLeft: read.left, reviewFiles: read.files, reviewReads: { change: 1, fix: 0 }, reviewed: true, last: { ...READ, try: tryNo }, ends });
       s.say(collapse(`${stepColumn(READ)}no room beside the brief, card, plan and findings for the first file: 0 of ${read.files} files read; not read: ${read.left.join(', ')}`, 400));
       return null;
@@ -1666,6 +1676,11 @@ function mediumRead(s, cp, { base, commit, paths = null, card, finding, earlierT
 
 // The pieces of the change (review-read.js's changePieces, shared with the replay harness) of the item's working copy.
 const changePieces = (s, range) => reviewRead.changePieces(at(s), range);
+
+// The readings of a findings file no reviewer wrote (a change read with no room for its first file, #7024): nothing was read, so
+// nothing is said; no reader takes its readings for a reviewer's (Accept reads them from the read's finished event, Merge's
+// question shows `asked` only when it is not empty).
+const NO_READINGS = Object.freeze({ instruction: { yes: false, why: '' }, sensitive: { yes: false, why: '' }, asked: '' });
 
 // The item's findings.json, or null when there is none; one that is there but unreadable is a fault of the setup at review·read.
 function readDoc(s) {

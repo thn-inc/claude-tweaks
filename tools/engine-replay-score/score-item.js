@@ -527,10 +527,12 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         // run-item's taskPassed: the last task of a review note records its fix, from `start` to the tested commit, with its files and card
         const note = noteOf(fix, n);
         // each task of a note a split made of it adds the files it changed itself to the note's partFiles; the last records the fix
-        // with all of them as its files, and clears them
+        // with all of them as its files, and clears them; a task of a note whose fix is recorded (built again after the whole
+        // change's Test sent it back) moves the fix's `to` to its commit and adds its files
         if (note) {
-          const files = [...new Set([...(note.partFiles || []), ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
-          if ((note.last || note.n) === n) withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '', partFiles: undefined });
+          const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
+          if (note.to !== undefined) withNote(note.id, { to: commit, files });
+          else if ((note.last || note.n) === n) withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '', partFiles: undefined });
           else withNote(note.id, { partFiles: files });
         }
         tasks = { ...tasks, built: [...tasks.built, n] };
@@ -1074,7 +1076,8 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       : (open.length ? { diff, finding: findings.findingMaterial(doc) } : { diff });
     const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit, route });
     reviewBlocks.push(...read.blocks);
-    // reviewPhase's no-room end: no worker, nothing merged into findings, the change read spent
+    // reviewPhase's no-room end: no worker, no reply merged, the change read spent (the engine writes findings.json with nothing
+    // open for Merge's facts, its open findings listed; here doc is still null, the change being read once, before any note)
     changeReads = 1;
     if (read.none) break;
     const prev = doc;
