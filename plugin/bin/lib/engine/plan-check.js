@@ -1,7 +1,8 @@
 'use strict';
 // The plan check (#7022): after the planner visit writes plan.json and before any build visit, one verdict on the plan.
 //  - checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) is pure: it reads only its arguments
-//    and calls only the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below).
+//    and calls the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below) and two pure path
+//    helpers (blast-radius's canonicalPath, shapes's isRepoRelative).
 //  - Closed set: the verdict is exactly one of
 //      { kind: 'passed' }
 //      { kind: 'split', tasks }                                  tasks that do not fit a build visit, in number order
@@ -140,11 +141,11 @@ const atPlanWrite = (cp) => cp.last.station === STEPS.PLAN_WRITE.station && cp.l
 // The split of task `n` begins (plan · split, try 0): one move, with `event` when the caller has one (the plan check's
 // finished event), else the checkpoint alone. The plan visit's ends are kept on `planEnds` while the split runs (from `ends`
 // when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them. `splitFrom`
-// is the sha256 of the plan being split: a restart that finds plan.json changed knows the split passed and only its closing
+// is the sha256 of the plan being split (left out when no plan.json can be read): a restart that finds plan.json changed knows the split passed and only its closing
 // move was lost (run-item.js recoverRestart), and never splits the changed plan again.
 function startSplit(s, cp, n, { event } = {}) {
   const patch = {
-    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, splitFrom: planSha(s.itemDir), planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
+    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, splitFrom: planSha(s.itemDir) || undefined, planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
     restarts: without(cp.restarts, [`${STEPS.PLAN_SPLIT.station}.${STEPS.PLAN_SPLIT.step}`, 'silences']),
   };
   return event ? mv(s, patch, event) : put(s, patch);
