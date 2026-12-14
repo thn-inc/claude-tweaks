@@ -116,6 +116,21 @@ test('a pass made with another command or install command is not comparable', ()
   assert.strictEqual(bs.readBases(dir).repos[REPO].lastPass.command, 'npm run t');
 });
 
+test('recordPass keeps each recorded pass in passes, oldest first, the last 60 days only', () => {
+  const dir = tmp();
+  const day = (d) => new Date(Date.parse('2026-10-01T00:00:00.000Z') + d * 864e5).toISOString();
+  bs.recordPass(dir, REPO, { ...PASS, base: A, endedAt: day(0) });
+  bs.recordPass(dir, REPO, { ...PASS, base: F, endedAt: day(30) });
+  assert.strictEqual(bs.recordPass(dir, REPO, { ...PASS, base: A, endedAt: day(10) }), false); // older than the last pass: not recorded
+  assert.deepStrictEqual(bs.readBases(dir).repos[REPO].passes, [{ base: A, at: day(0) }, { base: F, at: day(30) }]);
+  bs.recordPass(dir, REPO, { ...PASS, base: A, endedAt: day(61) });
+  assert.deepStrictEqual(bs.readBases(dir).repos[REPO].passes, [{ base: F, at: day(30) }, { base: A, at: day(61) }]);
+  // the field is additive: another write keeps it and the file still reads
+  bs.recordFailing(dir, REPO, failing());
+  assert.strictEqual(bs.readBases(dir).repos[REPO].passes.length, 2);
+  assert.ok(bs.readBasesChecked(dir).state);
+});
+
 test('failing is recorded, read and cleared, and a pass is kept beside it', () => {
   const dir = tmp();
   bs.recordPass(dir, REPO, PASS);

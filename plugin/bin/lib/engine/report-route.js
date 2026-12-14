@@ -13,28 +13,48 @@ const { isReleaseVersion } = require('../plugin-version');
 const { markerNeed, lastLine } = require('./given-back-marker');
 const { parseBaseFailedMarker } = require('./base-failed-marker');
 const baseState = require('./base-state');
-const { engineLabelState } = require('./admin-labels');
+const { engineLabelState, issueLabelState, unreadableError } = require('./admin-labels');
+const issues = require('./issues');
+const files = require('./files');
+const { REASON_WORDS, REASONS } = require('./door');
+const { NEED_LINE } = require('./holds');
+const { LABELS } = require('../issues/record-vocabulary');
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 const MEDIUM_LANDS = 20;
+
+// Shared with report.js, which requires this file at its top (so they live here, where neither load waits on the other).
+const DASH = '—';
+const sum = (list) => list.reduce((s, x) => s + x, 0);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const isLand = (e) => e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed';
+// A failed GitHub read (the host's or the credential's) is a row's "not read"; anything else is a fault of the report.
+const isReadFault = (err) => err instanceof GithubError || err instanceof NoCredentialError;
+const notReadOf = (err) => ({ notRead: err.status ? `HTTP ${err.status}` : err.message });
+// GitHub's search answers at most 1,000 results, however many pages are asked for.
+const SEARCH_CAP = 1000;
 
 // True when the policy text holds the flat line `engine-takes-wider: on`.
 function settingHolds(text) {
   return typeof text === 'string' && parseFlatLines(text)['engine-takes-wider'] === 'on';
 }
 
-const HISTORY_QUERY = 'query($owner:String!,$name:String!,$path:String!,$endCursor:String){ repository(owner:$owner,name:$name){ defaultBranchRef{ name target{ ... on Commit{ history(path:$path, first:100, after:$endCursor){ pageInfo{ hasNextPage endCursor } nodes{ oid committedDate file(path:$path){ object{ ... on Blob{ text } } } } } } } } } }';
+const historyQuery = (node) => `query($owner:String!,$name:String!,$path:String!,$endCursor:String){ repository(owner:$owner,name:$name){ defaultBranchRef{ name target{ ... on Commit{ history(path:$path, first:100, after:$endCursor){ pageInfo{ hasNextPage endCursor } nodes{ ${node} } } } } } } }`;
+const HISTORY_QUERY = historyQuery('oid committedDate file(path:$path){ object{ ... on Blob{ text } } }');
+// the commit dates alone, for a reader that needs no file text
+const DATES_QUERY = historyQuery('oid committedDate');
 
 // -> [{ sha, at, text }]: main's commits that touched `path`, oldest first, one paged GraphQL query for the lot (`at`: the commit date;
-// `text`: the file as that commit left it, null where the commit deleted it or it is no text). Throws the client's error.
-function fileHistory({ github, slug, path }) {
+// `text`: the file as that commit left it, null where the commit deleted it or it is no text). `withText` false asks GitHub for no file text,
+// and every `text` is null. Throws the client's error.
+function fileHistory({ github, slug, path, withText = true }) {
   checkSlug(slug);
   const what = `the history of ${path} at ${slug}`;
   const [owner, name] = slug.split('/');
   const rows = [];
   let cursor = null;
   for (;;) {
-    const out = pulls.must(github, what, ['graphql', '-f', `query=${HISTORY_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `path=${path}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'read the history of a file on main');
+    const out = pulls.must(github, what, ['graphql', '-f', `query=${withText ? HISTORY_QUERY : DATES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `path=${path}`, ...(cursor === null ? [] : ['-f', `endCursor=${cursor}`])], 'read the history of a file on main');
     const page = pulls.json(what, out);
     const errors = page && Array.isArray(page.errors) ? page.errors : [];
     if (errors.length) throw new GithubError(what, errors.map((e) => (e && e.message) || 'an error').join('; ').replace(/\s+/g, ' '));
@@ -44,7 +64,7 @@ function fileHistory({ github, slug, path }) {
     for (const n of history.nodes) {
       if (!n || typeof n.oid !== 'string' || typeof n.committedDate !== 'string') throw new GithubError(what, 'GitHub answered with a commit that has no sha or date');
       const blob = n.file && n.file.object;
-      rows.push({ sha: n.oid, at: n.committedDate, text: blob && typeof blob.text === 'string' ? blob.text : null });
+      rows.push({ sha: n.oid, at: n.committedDate, text: withText && blob && typeof blob.text === 'string' ? blob.text : null });
     }
     const info = history.pageInfo;
     if (!info || info.hasNextPage !== true) break;
@@ -73,8 +93,11 @@ function windowOf({ merges, mediumLands, now }) {
   const lands = mediumLands.filter((l) => repos.includes(l.repo)).map((l) => new Date(l.at).getTime()).filter((t) => t >= earliest).sort((a, b) => a - b);
   let end = start + WINDOW_MS;
   if (lands.length >= MEDIUM_LANDS) end = Math.min(end, lands[MEDIUM_LANDS - 1]);
+  // the 20th land, counted from the earlier merge, can fall before the later one: the window is then born closed, ending where it starts
+  const bornClosed = end < start;
+  if (bornClosed) end = start;
   const iso = (t) => new Date(t).toISOString();
-  return { state: 'on', start: iso(start), earliest: iso(earliest), end: iso(end), open: new Date(now).getTime() <= end, repos };
+  return { state: 'on', start: iso(start), earliest: iso(earliest), end: iso(end), open: !bornClosed && new Date(now).getTime() <= end, repos };
 }
 
 // Reads each repository's setting merge, then windowOf. Any repository's read failing is { state: 'unread', reason }.
@@ -85,17 +108,18 @@ function readWindow({ githubFor, repos, mediumLands, now }) {
       const got = firstCommitHolding({ github: githubFor(repo), slug: repo, path: POLICY_PATH, holds: settingHolds });
       merges.push({ repo, at: got === null ? null : got.at });
     } catch (err) {
-      if (err instanceof GithubError || err instanceof NoCredentialError) return { state: 'unread', reason: err.status ? `HTTP ${err.status}` : err.message };
+      if (isReadFault(err)) return { state: 'unread', reason: notReadOf(err).notRead };
       throw err;
     }
   }
   return windowOf({ merges, mediumLands, now });
 }
 
-const LANE_QUERY = 'query($q:String!,$endCursor:String){ search(query:$q, type:ISSUE, first:50, after:$endCursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on Issue{ number closedAt stateReason parent{ number } labels(first:20){ nodes{ name } } timelineItems(itemTypes:[CLOSED_EVENT], last:1){ nodes{ ... on ClosedEvent{ closer{ __typename ... on PullRequest{ number merged mergedAt } } } } } comments(last:100){ nodes{ body author{ login } } } } } } }';
+const LANE_QUERY = 'query($q:String!,$endCursor:String){ search(query:$q, type:ISSUE, first:50, after:$endCursor){ issueCount pageInfo{ hasNextPage endCursor } nodes{ ... on Issue{ number closedAt stateReason parent{ number } labels(first:20){ nodes{ name } } timelineItems(itemTypes:[CLOSED_EVENT], last:1){ nodes{ ... on ClosedEvent{ closer{ __typename ... on PullRequest{ number merged mergedAt } } } } } comments(last:100){ nodes{ body author{ login } } } } } } }';
 const SIZE_OF = { 'size:low': 'small', 'size:medium': 'medium' };
 
-// One repository's closed-as-completed issues since `since` (a date), paged: -> [issue node]. Throws the client's error.
+// One repository's closed-as-completed issues since `since` (a date), paged: -> [issue node]. Throws the client's error, and a GithubError when
+// the search holds more than GitHub answers (its 1,000-result cap): the issues past it would be missed, so the row is not read.
 function closedIssues({ github, slug, since }) {
   checkSlug(slug);
   const what = `the closed issues of ${slug}`;
@@ -109,6 +133,8 @@ function closedIssues({ github, slug, since }) {
     if (errors.length) throw new GithubError(what, errors.map((e) => (e && e.message) || 'an error').join('; ').replace(/\s+/g, ' '));
     const search = page && page.data && page.data.search;
     if (!search || !Array.isArray(search.nodes)) throw new GithubError(what, 'GitHub answered without the search');
+    if (!Number.isInteger(search.issueCount)) throw new GithubError(what, 'GitHub answered without the count of the search');
+    if (search.issueCount > SEARCH_CAP) throw new GithubError(what, `the search holds ${search.issueCount} issues, more than the ${SEARCH_CAP} GitHub answers`);
     nodes.push(...search.nodes.filter((n) => n && Number.isInteger(n.number)));
     const info = search.pageInfo;
     if (!info || info.hasNextPage !== true) break;
@@ -139,7 +165,7 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
     try {
       nodes = closedIssues({ github, slug: repo, since });
     } catch (err) {
-      if (err instanceof GithubError || err instanceof NoCredentialError) return { notRead: err.status ? `HTTP ${err.status}` : err.message };
+      if (isReadFault(err)) return notReadOf(err);
       throw err;
     }
     let claims = null; // issue number -> the newest claim, null when unread
@@ -159,7 +185,7 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
         claims = new Map();
         for (const c of sessionClaims(github, repo, { since })) if (!claims.has(c.issue)) claims.set(c.issue, c);
       } catch (err) {
-        if (err instanceof GithubError || err instanceof NoCredentialError) claims = false;
+        if (isReadFault(err)) claims = false;
         else throw err;
       }
       return claims;
@@ -178,13 +204,15 @@ function readLane({ githubFor, repos, since, until, engineMerged, givenBackKeys,
       try {
         marked = comments.some((c) => c && c.author && isMine(c.author.login) && markerNeed(lastLine(c.body), repoName, n.number) !== null);
       } catch (err) { // the engine's own account is read on the first comparison
-        if (err instanceof GithubError || err instanceof NoCredentialError) return { notRead: err.status ? `HTTP ${err.status}` : err.message };
+        if (isReadFault(err)) return notReadOf(err);
         throw err;
       }
       const isGiven = given.has(key) || marked;
       const all = claimsOf();
       const claim = all === false ? undefined : all.get(n.number);
       let older = null;
+      // the spec: "a claim with no release counts as an older release". A merge with no claim read for it, or a release that is no release
+      // number (this engine's own included), cannot be shown to be this release or newer, so it counts the same way
       if (all !== false) older = !claim || !isReleaseVersion(claim.release) || !isReleaseVersion(engineRelease) ? true : isOlderRelease(claim.release, engineRelease);
       const entry = { key, number: n.number, closedAt: n.closedAt, order: n.parent && Number.isInteger(n.parent.number) ? n.parent.number : null, olderRelease: older, givenBack: isGiven };
       bySize[size].push(entry);
@@ -209,15 +237,16 @@ function routeOf(item) {
 // True when any of the item's events carries an order: the item is a part of one.
 const isPart = (item) => item.events.some((e) => e.order !== null && e.order !== undefined);
 
-const sum = (list) => list.reduce((s, x) => s + x, 0);
 const ratio = (n, d) => (d > 0 ? n / d : null);
 const BUILD_SIDE = new Set(['plan', 'build', 'test', 'review']);
 const isHold = (e) => e.kind === 'held';
 const endsHold = (e) => e.kind === 'decided' || e.kind === 'stopped';
+// The spec's guards: small items given back at most 1 in 10 of those taken; medium items "given back or stopped" at most 1 in 5. Only the
+// medium guard counts stopped items: the medium route is the one on trial, and a stopped medium item is as much a miss as one given back.
 const GUARD = { small: { limit: 1 / 10, stoppedCounts: false }, medium: { limit: 1 / 5, stoppedCounts: true } };
 
 const landAtOf = (f) => {
-  const land = f.events.find((e) => e.kind === 'finished' && e.station === 'merge' && e.step === 'land' && e.outcome === 'passed');
+  const land = f.events.find(isLand);
   return land ? Date.parse(land.at) : null;
 };
 const verdict = (ok) => (ok === null ? null : (ok ? 'met' : 'not met'));
@@ -397,8 +426,6 @@ function allInFigures({ medium, scoring, mediumBase, window }) {
 }
 
 const SCORED_PATH = 'plugin/engine/scored.json';
-const notReadOf = (err) => ({ notRead: err.status ? `HTTP ${err.status}` : err.message });
-const isReadFault = (err) => err instanceof GithubError || err instanceof NoCredentialError;
 
 // issues: [{ slug, number }] -> Map of `${slug}#${number}` to the time the issue was first labelled `ready` (null when never), or { notRead }.
 function readyAtOf({ githubFor, issues }) {
@@ -434,7 +461,7 @@ function readOtherActs({ githubFor, repos, window, stamps, readyAt }) {
   let stampsCommitted = 0;
   for (const repo of repos) {
     try {
-      stampsCommitted += fileHistory({ github: githubFor(repo), slug: repo, path: SCORED_PATH }).filter((c) => inWindow(Date.parse(c.at))).length;
+      stampsCommitted += fileHistory({ github: githubFor(repo), slug: repo, path: SCORED_PATH, withText: false }).filter((c) => inWindow(Date.parse(c.at))).length;
     } catch (err) {
       if (isReadFault(err)) { stampsCommitted = notReadOf(err); break; }
       throw err;
@@ -444,32 +471,59 @@ function readOtherActs({ githubFor, repos, window, stamps, readyAt }) {
 }
 
 const DAY = 24 * 3600e3;
-// Items stopped while held (a held event, then a decided 'stop' before any other decided) whose issue was labelled `set-aside` between the two.
-// Only those items' histories are read, once each; a failed read makes the figure { notRead }.
-function setAsideCount({ items, githubFor, inWindow }) {
-  let n = 0;
+// window (in state 'on') -> (event) => true when the event's time is inside [start, end]
+const inWindowOf = (window) => {
+  const from = Date.parse(window.start);
+  const end = Date.parse(window.end);
+  return (e) => { const t = Date.parse(e.at); return t >= from && t <= end; };
+};
+
+// The items stopped while held, the stop in the window (a held event, then a decided 'stop' with no other decided between them): [{ f, lo, hi }],
+// lo and hi the hold's and the stop's times. Pure.
+function setAsideCandidates({ items, inWindow }) {
+  const out = [];
   for (const f of items) {
     const evs = f.events;
     const stopAt = evs.findIndex((e, i) => e.kind === 'decided' && e.decision === 'stop' && evs.slice(0, i).some((h) => h.kind === 'held') && inWindow(e));
     if (stopAt < 0) continue;
     const heldAt = evs.slice(0, stopAt).reverse().find((e) => e.kind === 'held');
     if (evs.slice(evs.indexOf(heldAt) + 1, stopAt).some((e) => e.kind === 'decided')) continue;
-    const [lo, hi] = [Date.parse(heldAt.at), Date.parse(evs[stopAt].at)];
+    out.push({ f, lo: Date.parse(heldAt.at), hi: Date.parse(evs[stopAt].at) });
+  }
+  return out;
+}
+
+// The `set-aside` label of each item stopped while held in the window, as an admin's last change of it (admin-labels.js, #6816): Map of the
+// item's key to { on, at }. Only those items' histories are read, once each, and a labeler's permission once per repository. A failed read, or a
+// labeler whose permission cannot be read, is { notRead }.
+function readSetAside({ githubFor, facts, window }) {
+  const out = new Map();
+  if (!window || window.state !== 'on') return out;
+  const permissions = new Map(); // repository -> login -> permission
+  for (const { f } of setAsideCandidates({ items: [...facts.items.values()], inWindow: inWindowOf(window) })) {
     try {
-      if (pulls.issueEvents(githubFor(f.repo), f.repo, f.number).some((e) => e.event === 'labeled' && e.label === 'set-aside' && Date.parse(e.createdAt) >= lo && Date.parse(e.createdAt) <= hi)) n += 1;
+      if (!permissions.has(f.repo)) permissions.set(f.repo, new Map());
+      const state = issueLabelState({ github: githubFor(f.repo), slug: f.repo, number: f.number, label: LABELS.SET_ASIDE, permissions: permissions.get(f.repo) });
+      if (state.unreadable !== null) return notReadOf(unreadableError(f.repo, f.number, state.unreadable, `${LABELS.SET_ASIDE} label`));
+      out.set(f.key, { on: state.on, at: state.at });
     } catch (err) {
       if (isReadFault(err)) return notReadOf(err);
       throw err;
     }
   }
-  return n;
+  return out;
 }
-const NEED_LINE = 'The builder says, not checked: ';
-const issues = require('./issues');
-const files = require('./files');
-const { REASON_WORDS, REASONS } = require('./door');
-const { isOlderRelease: olderThan } = require('../issues/claims');
-const { sessionClaims: readClaims } = require('./claim-history');
+
+// Items stopped while held whose `set-aside` label an admin put on between the hold and the stop, and left on. `states`: readSetAside's result.
+function setAsideCount({ items, inWindow, states }) {
+  if (!(states instanceof Map)) return { notRead: (states && states.notRead) || 'the set-aside labels were not read' };
+  return setAsideCandidates({ items, inWindow }).filter(({ f, lo, hi }) => {
+    const s = states.get(f.key);
+    const t = s && s.on ? Date.parse(s.at) : NaN;
+    return t >= lo && t <= hi;
+  }).length;
+}
+
 // the refusal reasons that leave an item for the session lane (door.js: every reason but the three that make it wait)
 const SESSION_REASONS = new Set(REASONS.filter((r) => !['edit-left', 'blocked', 'part-not-merged'].includes(r)));
 // [[text, n]], largest first, ties by text
@@ -493,13 +547,13 @@ const byReason = (refusals) => {
 };
 
 // The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeft's list (or a count / { notRead }), `small`/`medium`
-// the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
-function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, githubFor, now }) {
+// the baselines, `setAside` readSetAside's result. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
+function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, setAside, now }) {
   if (!window || window.state !== 'on') return null;
   const { givenBackCounts } = require('./report'); // required late: report.js is the one that will require this file
   const from = Date.parse(window.start);
   const end = Date.parse(window.end);
-  const inWindow = (e) => { const t = Date.parse(e.at); return t >= from && t <= end; };
+  const inWindow = inWindowOf(window);
   const items = [...facts.items.values()];
   const events = items.flatMap((f) => f.events).filter(inWindow);
   const counts = givenBackCounts(events);
@@ -511,6 +565,9 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
   // the items the door left for the session lane: each item's latest refusal in the window, when its reason is one that leaves it there
   const left = items.map((f) => latestRefusal(f, inWindow)).filter((r) => r !== null && SESSION_REASONS.has(r.reason));
   const claimsRead = Array.isArray(claims);
+  // A wait: its claim is the session's first claim of the item at or after the door's first refusal of it in the window; the wait starts at
+  // the last refusal at or before that claim and ends at the claim. With no such claim it starts at the last refusal and runs to now. Only
+  // waits over a day count.
   const waited = () => {
     const mine = (key) => claims.filter((c) => c.key === key).map((c) => Date.parse(c.claimedAt)).sort((a, b) => a - b);
     const waits = [];
@@ -523,7 +580,7 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
     }
     const over = waits.filter((ms) => ms > DAY);
     const newest = claims.filter((c) => Date.parse(c.claimedAt) >= from && Date.parse(c.claimedAt) <= end).sort((a, b) => Date.parse(b.claimedAt) - Date.parse(a.claimedAt))[0];
-    const older = newest === undefined ? null : !isReleaseVersion(newest.release) || !isReleaseVersion(engineRelease) ? true : olderThan(newest.release, engineRelease);
+    const older = newest === undefined ? null : !isReleaseVersion(newest.release) || !isReleaseVersion(engineRelease) ? true : isOlderRelease(newest.release, engineRelease);
     return { count: over.length, longestMs: over.length ? Math.max(...over) : 0, lastClaimOlder: older };
   };
   const needWords = events.filter((e) => e.kind === 'held' && typeof e.text === 'string')
@@ -532,7 +589,7 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
   return {
     laneByReason: byReason(left),
     givenBack: { ...counts, mediumCount, smallCount, mediumCost: cost(mediumCount, base(medium)), smallCost: cost(smallCount, base(small)) },
-    setAside: setAsideCount({ items, githubFor, inWindow }),
+    setAside: setAsideCount({ items, inWindow, states: setAside }),
     unnamedNeeds: { count: needWords.length, words: tally(needWords) },
     editsLeft: events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number').reduce((n, e) => n + e.editsLeft, 0),
     editIssuesOpen: Array.isArray(editLeftOpen) ? editLeftOpen.length : editLeftOpen,
@@ -546,7 +603,7 @@ function readSessionClaims({ githubFor, repos, since }) {
   const out = [];
   for (const repo of repos) {
     try {
-      for (const c of readClaims(githubFor(repo), repo, { since })) if (typeof c.claimedAt === 'string') out.push({ key: `${repo}#${c.issue}`, claimedAt: c.claimedAt, release: c.release });
+      for (const c of sessionClaims(githubFor(repo), repo, { since })) if (typeof c.claimedAt === 'string') out.push({ key: `${repo}#${c.issue}`, claimedAt: c.claimedAt, release: c.release });
     } catch (err) {
       if (isReadFault(err)) return notReadOf(err);
       throw err;
@@ -622,16 +679,32 @@ const heldAt = (f, at) => {
   return last >= 0 && !before.slice(last + 1).some((e) => endsHold(e) || e.kind === 'given-back');
 };
 
+// A paged REST list read with `-q '{total_count, …, <key>}'`: one page object per line -> the rows of every page. Throws a GithubError when a page
+// has no total_count or no list, when GitHub says the answer is incomplete, or when total_count is past what was read or at GitHub's 1,000-result
+// cap: the rows past it would be missed, so the row that counts them is not read.
+function pagedRows(what, out, key) {
+  const rows = [];
+  let total = null;
+  for (const l of String(out).split('\n').filter((x) => x.trim() !== '')) {
+    const page = pulls.json(what, l);
+    if (!page || !Number.isInteger(page.total_count) || !Array.isArray(page[key])) throw new GithubError(what, `GitHub answered a page without total_count or ${key}`);
+    if (page.incomplete_results === true) throw new GithubError(what, 'GitHub said its answer is incomplete');
+    total = page.total_count;
+    rows.push(...page[key]);
+  }
+  if (total !== null && (total >= SEARCH_CAP || total > rows.length)) throw new GithubError(what, `GitHub holds ${total}, more than the ${rows.length} it answered`);
+  return rows;
+}
+
 // One repository's failing-base issues, from ONE paged search of issue bodies for the engine's marker (open and closed): Map of the marker's sha to the issue number
-// (the lowest when several carry it). Only a marker naming this repository counts. Throws the client's error.
+// (the lowest when several carry it). Only a marker naming this repository counts. Throws the client's error, and a GithubError past the search's cap.
 function failingBaseIssues({ github, slug }) {
   checkSlug(slug);
   const what = `the failing-base issues of ${slug}`;
   const q = encodeURIComponent(`repo:${slug} is:issue in:body "engine-base-failed"`);
-  const out = pulls.must(github, what, [`search/issues?q=${q}&per_page=100`, '--paginate', '-q', '.items[]'], 'search issues');
+  const out = pulls.must(github, what, [`search/issues?q=${q}&per_page=100`, '--paginate', '-q', '{total_count, incomplete_results, items}'], 'search issues');
   const bySha = new Map();
-  for (const l of String(out).split('\n').filter((x) => x.trim() !== '')) {
-    const i = pulls.json(what, l);
+  for (const i of pagedRows(what, out, 'items')) {
     if (!i || !Number.isInteger(i.number) || i.pull_request || typeof i.body !== 'string') continue;
     for (const line of i.body.replace(/\r\n/g, '\n').split('\n')) {
       const m = parseBaseFailedMarker(line);
@@ -641,6 +714,20 @@ function failingBaseIssues({ github, slug }) {
   return bySha;
 }
 
+// The failing-base issues of each repository (failingBaseIssues), one search per repository: Map of the repository to its map, or { notRead }.
+function readMarkerIssues({ githubFor, repos }) {
+  const out = new Map();
+  for (const slug of repos) {
+    try {
+      out.set(slug, failingBaseIssues({ github: githubFor(slug), slug }));
+    } catch (err) {
+      if (!isReadFault(err)) throw err;
+      out.set(slug, notReadOf(err));
+    }
+  }
+  return out;
+}
+
 // The failing-base episodes of the window (#7029), one row per episode. An episode runs from a repository's first base-failed `waiting` event, of any verdict
 // (that is when bases.json's failing.since is set), to its `cleared` event (an open one to `now`, at most the window's end); its verdict is the last
 // `changed` it was given, and only main and machine episodes count in mainChanged and machineChanged. The issue of an episode is the one whose marker names
@@ -648,8 +735,9 @@ function failingBaseIssues({ github, slug }) {
 // readyAfterMs: readyAt's time for the issue minus the episode's start (null when never made ready or no issue; { notRead } when readyAt was not read). rounds and points come from the issue's
 // fixRuns rows (points: the sum of the numeric ones, null when no row has one). Items kept: items of the repository taken before the episode ended, not landed
 // or stopped before it began and with no question open at its start; kept time is the episode's span; questions are the `held` events in it.
+// markerIssues: readMarkerIssues's result for every repository with a failing-base wait in the window; a repository missing from it is not read.
 // -> { mainChanged, machineChanged, issues: [{ repo, number, readyAfterMs, rounds, points, itemsKept, keptMs, questions }] } | { notRead }
-function failingDays({ facts, window, bases, readyAt, now, githubFor, markerIssues = null }) {
+function failingDays({ facts, window, bases, readyAt, now, markerIssues }) {
   const read = readBasesFor(bases);
   if (read.notRead !== undefined) return { notRead: read.notRead };
   if (!window || window.state !== 'on') return { mainChanged: 0, machineChanged: 0, issues: [] };
@@ -671,15 +759,9 @@ function failingDays({ facts, window, bases, readyAt, now, githubFor, markerIssu
     }
     const inWindow = episodes.filter((ep) => ep.start >= from && ep.start <= to);
     if (inWindow.length === 0) continue;
-    let bySha;
-    try {
-      // `markerIssues` (repository -> failingBaseIssues' map, or { notRead }) is what the caller searched already, to read the issues' ready times
-      bySha = markerIssues && markerIssues.has(repo) ? markerIssues.get(repo) : failingBaseIssues({ github: githubFor(repo), slug: repo });
-      if (bySha.notRead !== undefined) return { notRead: bySha.notRead };
-    } catch (err) {
-      if (isReadFault(err)) return notReadOf(err);
-      throw err;
-    }
+    // `markerIssues` (repository -> failingBaseIssues' map, or { notRead }) is what the caller searched, to read the issues' ready times too
+    const bySha = markerIssues instanceof Map && markerIssues.has(repo) ? markerIssues.get(repo) : { notRead: `the failing-base issues of ${repo} were not searched` };
+    if (!(bySha instanceof Map)) return { notRead: bySha.notRead };
     const entry = read.state.repos[repo];
     for (const ep of inWindow) {
       if (ep.changed === 'main') out.mainChanged += 1;
@@ -704,21 +786,25 @@ function failingDays({ facts, window, bases, readyAt, now, githubFor, markerIssu
   return out;
 }
 
-// One repository's runs of the sandbox workflow created on or after `date`, paged: -> [run]. Throws the client's error.
+// One repository's failed runs of the sandbox workflow created on or after `date`, paged: -> [run]. Every count of the check's row is of failed
+// runs, so GitHub is asked for those alone. Throws the client's error, and a GithubError when GitHub holds more runs than it answered (a list
+// filtered by its creation date answers at most 1,000).
 function workflowRuns({ github, slug, date }) {
   checkSlug(slug);
   const what = `the runs of ${WORKFLOW} at ${slug}`;
-  const out = pulls.must(github, what, [`repos/${slug}/actions/workflows/${WORKFLOW}/runs?created=>=${date}&per_page=100`, '--paginate', '-q', '.workflow_runs[]'], 'list the runs of a workflow');
-  return String(out).split('\n').filter((l) => l.trim() !== '').map((l) => pulls.json(what, l)).filter((r) => r && typeof r === 'object');
+  const out = pulls.must(github, what, [`repos/${slug}/actions/workflows/${WORKFLOW}/runs?created=>=${date}&status=failure&per_page=100`, '--paginate', '-q', '{total_count, workflow_runs}'], 'list the runs of a workflow');
+  return pagedRows(what, out, 'workflow_runs').filter((r) => r && typeof r === 'object');
 }
 
 // The "engine sandbox" check row (#7029). since: the oldest commit date at which any repository's workflow file holds the job (Settled reading 9), null when
 // none does (the row prints `not in any repository`; no run is read then). Counted over the window: distinct pull requests with a failed pull_request
-// run; failed runs on main (any event but pull_request: push, schedule, a manual run) at a sha in passedBases (a Set or array of shas the engine recorded passing); failed such runs on main titled
+// run; failed runs on main (any event but pull_request: push, schedule, a manual run) at a sha in passedBases (a Set or array of shas the engine recorded passing,
+// or { notRead } when bases.json could not be read: that count is then { notRead } and the others still print); failed such runs on main titled
 // `chore(main): release`. -> { since, redBeforeMerge, redWhileBasePassed, redAfterRelease } | { notRead }
 function readSandboxCheck({ githubFor, repos, window, passedBases }) {
   if (!window || window.state !== 'on') throw new TypeError('readSandboxCheck: the window must be one that is on');
-  const passed = new Set(passedBases);
+  const basesUnread = passedBases && !Array.isArray(passedBases) && !(passedBases instanceof Set) && passedBases.notRead !== undefined;
+  const passed = new Set(basesUnread ? [] : passedBases);
   const from = Date.parse(window.start);
   const to = Date.parse(window.end);
   let since = null;
@@ -743,13 +829,13 @@ function readSandboxCheck({ githubFor, repos, window, passedBases }) {
   return {
     since,
     redBeforeMerge: prs.size,
-    redWhileBasePassed: onMain.filter((r) => passed.has(r.head_sha)).length,
+    redWhileBasePassed: basesUnread ? { notRead: passedBases.notRead } : onMain.filter((r) => passed.has(r.head_sha)).length,
     redAfterRelease: onMain.filter((r) => typeof r.display_title === 'string' && r.display_title.startsWith('chore(main): release')).length,
   };
 }
 
 // ---- the figures together and their lines (#7029) ----
-// reads: what runReport read from GitHub and the folder: { lane, claims, editLeftOpen, readyAt, acts, bases, sandbox, engineRelease, githubFor }.
+// reads: what runReport read from GitHub and the folder: { lane, claims, editLeftOpen, readyAt, acts, bases, sandbox, engineRelease, markerIssues, setAside }.
 // small/medium: the baselines (the small baseline file's parsed object, the tagged medium baseline of report.js's mediumBaseOf); stamps: readStamps's result.
 // -> { window } when the window is not on, else every figure the lines print.
 function routeAll({ facts, window, totalOf, workerEvents, blockTokens, small, medium, stamps, reads, now }) {
@@ -759,16 +845,14 @@ function routeAll({ facts, window, totalOf, workerEvents, blockTokens, small, me
   return {
     window, lane: reads.lane, claims: reads.claims, route, scoring, mediumBase: medium,
     allIn: allInFigures({ medium: route.medium, scoring, mediumBase: medium, window }),
-    door: doorFigures({ facts, window, lane: reads.lane, small, medium, editLeftOpen: reads.editLeftOpen, claims: reads.claims, engineRelease: reads.engineRelease, githubFor: reads.githubFor, now }),
+    door: doorFigures({ facts, window, lane: reads.lane, small, medium, editLeftOpen: reads.editLeftOpen, claims: reads.claims, engineRelease: reads.engineRelease, setAside: reads.setAside, now }),
     acts: reads.acts,
     yours: yoursFigures({ editLeftOpen: reads.editLeftOpen, bases: reads.bases, readyAt: reads.readyAt, now }),
-    failing: failingDays({ facts, window, bases: reads.bases, readyAt: reads.readyAt, now, githubFor: reads.githubFor, markerIssues: reads.markerIssues }),
+    failing: failingDays({ facts, window, bases: reads.bases, readyAt: reads.readyAt, now, markerIssues: reads.markerIssues }),
     sandbox: reads.sandbox,
   };
 }
 
-const DASH = '—';
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // 40 min, 3 h, 3 h 10 min, 31 h, 2 days: spans of a window that runs for weeks
 function spanText(ms) {
   const min = Math.round(ms / 60000);
@@ -834,6 +918,7 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
   row('', [n(s.spendPerMerged), n(m.spendPerMerged), n(parts.spendPerMerged)]);
   const mb = fig.mediumBase;
   if (mb && typeof mb.median === 'number') row('  baseline: the session lane, median', [pt(s.baseline), pt(m.baseline), `measured ${safe(mb.date, 40)}, ${mb.count} records, guarded data`]);
+  else if (mb && mb.thin !== undefined) row('  baseline: the session lane, median', [pt(s.baseline), `the baseline is thin: ${mb.thin} records; the bar is not readable`]);
   else if (mb && mb.refused !== undefined) {
     const said = String(mb.refused).startsWith('baseline-medium.json is not valid') ? String(mb.refused) : `baseline-medium.json is not valid (${mb.refused})`;
     row('  baseline: the session lane, median', [pt(s.baseline), `${safe(said, 240)}; the bar is not readable`]);
@@ -922,9 +1007,9 @@ function routeLines(fig, { safe, points = (v) => v.toFixed(3), value = (v) => v.
   let sandboxText;
   if (isNr(sb)) sandboxText = nr(sb);
   else if (sb.since === null) sandboxText = 'not in any repository';
-  else sandboxText = `required since it landed, ${day(sb.since)} · red before a merge on ${plural(sb.redBeforeMerge, 'pull request', 'pull requests')} · red while the base passed on the engine's machine ${sb.redWhileBasePassed} · red on main after a release ${sb.redAfterRelease}`;
+  else sandboxText = `required since it landed, ${day(sb.since)} · red before a merge on ${plural(sb.redBeforeMerge, 'pull request', 'pull requests')} · red while the base passed on the engine's machine ${isNr(sb.redWhileBasePassed) ? nr(sb.redWhileBasePassed) : sb.redWhileBasePassed} · red on main after a release ${sb.redAfterRelease}`;
   door('the "engine sandbox" check', sandboxText);
   return out;
 }
 
-module.exports = { wrapText, failingBaseIssues, closedIssues, workflowRuns, routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { DASH, sum, plural, isLand, readSetAside, readMarkerIssues, wrapText, failingBaseIssues, closedIssues, workflowRuns, routeAll, routeLines, spanText, yoursFigures, failingDays, readSandboxCheck, readEditLeft, readSessionClaims, doorFigures, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

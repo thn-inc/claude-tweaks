@@ -35,6 +35,13 @@ test('windowOf: 28 days when fewer than 20', () => {
   assert.strictEqual(w.open, false);
 });
 
+test('windowOf: a 20th medium land before the later merge ends the window where it starts, never before it', () => {
+  const w = rr.windowOf({ merges: [{ repo: 'A', at: day(1) }, { repo: 'B', at: day(12) }], mediumLands: lands('A', day(2), 20), now: day(13) });
+  assert.strictEqual(w.start, new Date(Date.parse(day(12))).toISOString());
+  assert.strictEqual(w.end, w.start);
+  assert.strictEqual(w.open, false);
+});
+
 const text = (on) => (on ? 'engine-takes-wider: on\n' : 'engine-takes-small: on\n');
 // commits: newest first, as GitHub answers; text null = the file is not there at that commit. pageSize splits them over pages.
 function fake({ commits, fail, pageSize = 100 }) {
@@ -60,6 +67,14 @@ test('firstCommitHolding: oldest holding commit wins', () => {
   const g = fake({ commits: [{ sha: 'c3', at: day(3), text: text(true) }, { sha: 'c2', at: day(2), text: text(true) }, { sha: 'c1', at: day(1), text: text(false) }] });
   assert.deepStrictEqual(rr.firstCommitHolding({ github: g, slug: 'a/b', path: rr.POLICY_PATH, holds: rr.settingHolds }), { at: day(2), sha: 'c2' });
   assert.strictEqual(g.calls.length, 1); // one paged call for the lot
+});
+
+test('fileHistory without the text asks GitHub for the commit dates alone, under the same call name', () => {
+  const g = fake({ commits: [{ sha: 'c2', at: day(2), text: text(true) }, { sha: 'c1', at: day(1), text: text(false) }] });
+  assert.deepStrictEqual(rr.fileHistory({ github: g, slug: 'a/b', path: 'p', withText: false }), [{ sha: 'c1', at: day(1), text: null }, { sha: 'c2', at: day(2), text: null }]);
+  const query = g.calls[0].args.find((a) => a.startsWith('query='));
+  assert.ok(!query.includes('Blob') && !query.includes('file('), query);
+  assert.ok(rr.fileHistory({ github: g, slug: 'a/b', path: 'p' })[0].text !== null, 'the default still reads the text');
 });
 
 test('firstCommitHolding: a later removal of the line does not end it', () => {
@@ -135,7 +150,7 @@ test('windowOf: a land before the earliest merge, or from a repository whose lin
 
 test('windowOf: 20 lands between the merges is born closed', () => {
   const w = rr.windowOf({ merges: [{ repo: 'A', at: day(9) }, { repo: 'B', at: day(12) }], mediumLands: lands('A', day(9), 20), now: day(12) });
-  assert.ok(Date.parse(w.end) < Date.parse(w.start));
+  assert.strictEqual(w.end, w.start); // clamped: the window ends where it starts
   assert.strictEqual(w.open, false);
 });
 
@@ -381,7 +396,7 @@ const lnode = (number, o = {}) => ({
   comments: { nodes: o.comments || [] },
 });
 const marker = (n, need = 'large', repoName = 'b') => `The engine gives this item back.\n<!-- engine-given-back ${repoName}#${n} ${need} -->`;
-function lane({ nodes = [], fail, claims = {}, claimsFail, pageSize = 100 }) {
+function lane({ nodes = [], fail, claims = {}, claimsFail, pageSize = 100, issueCount = nodes.length }) {
   const calls = [];
   return {
     calls,
@@ -401,12 +416,17 @@ function lane({ nodes = [], fail, claims = {}, claimsFail, pageSize = 100 }) {
       const cur = args.find((a) => a.startsWith('endCursor='));
       const from = cur ? Number(cur.slice('endCursor='.length)) : 0;
       const more = from + pageSize < nodes.length;
-      return { stdout: JSON.stringify({ data: { search: { pageInfo: { hasNextPage: more, endCursor: String(from + pageSize) }, nodes: nodes.slice(from, from + pageSize) } } }), failure: null, status: null };
+      return { stdout: JSON.stringify({ data: { search: { issueCount, pageInfo: { hasNextPage: more, endCursor: String(from + pageSize) }, nodes: nodes.slice(from, from + pageSize) } } }), failure: null, status: null };
     },
   };
 }
 const readIt = (g, o = {}) => rr.readLane({ githubFor: () => g, repos: ['a/b'], since: '2027-01-10T00:00:00Z', until: '2027-02-01T00:00:00Z', engineMerged: new Set(), givenBackKeys: new Set(), engineRelease: '6.197.0', ...o });
 const keysOf = (l) => l.bySize.medium.map((x) => x.key);
+
+test('readLane: a search past GitHub\'s 1,000-result cap is not read, not counted short', () => {
+  assert.deepStrictEqual(readIt(lane({ nodes: [lnode(1)], issueCount: 1001 })), { notRead: 'the closed issues of a/b: the search holds 1001 issues, more than the 1000 GitHub answers' });
+  assert.strictEqual(readIt(lane({ nodes: [lnode(1)], issueCount: 1000 })).bySize.medium.length, 1);
+});
 
 test('readLane: a given-back medium item closed by a merged session PR counts in merged and in given back', () => {
   const l = readIt(lane({ nodes: [lnode(5, { order: 77 })] }), { givenBackKeys: new Set(['a/b#5']) });
@@ -572,7 +592,7 @@ test('all in: the real routeFigures medium column feeds the all-in line', () => 
   assert.strictEqual(a.verdict, 'not met'); // 20 against a guard of 10
 });
 
-test('laneGivenMerged: a lane merge of an item given back before the window is not counted', () => {
+test('laneGivenMerged: a lane merge marked given back counts only for an item the engine took in the window', () => {
   const taken = item({ route: 'medium' });
   const lane = { bySize: { small: [], medium: [
     { key: taken.key, number: 1, closedAt: '2027-01-14T00:00:00Z', olderRelease: false, givenBack: true, order: null },
@@ -640,7 +660,7 @@ test('other acts: a failed read marks only its own act, a notRead readyAt or sta
 // ---- doorFigures (Task 6) ----
 const dk = (list) => ({ items: new Map(list.map((f) => [f.key, f])), events: list.flatMap((f) => f.events) });
 const entryOf = (f, o = {}) => ({ key: f.key, number: f.number, closedAt: '2027-01-15T00:00:00Z', order: null, olderRelease: false, givenBack: false, ...o });
-const door = (list, o = {}) => rr.doorFigures({ claims: [], engineRelease: '6.197.0', facts: dk(list), window: WIN, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, small: { median: 1.918 }, medium: { median: 5.2 }, editLeftOpen: 0, now: NOW, ...o });
+const door = (list, o = {}) => rr.doorFigures({ claims: [], engineRelease: '6.197.0', facts: dk(list), window: WIN, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, small: { median: 1.918 }, medium: { median: 5.2 }, editLeftOpen: 0, setAside: new Map(), now: NOW, ...o });
 const gb = (need, where = 'build') => ({ kind: 'given-back', need, where, points: 1, at: '2027-01-13T10:00:00Z' });
 
 test('door: given back by need and where, costed at the baseline medians', () => {
@@ -788,49 +808,76 @@ test('door: points of the given-back events pass through', () => {
 });
 
 // ---- the set-aside reading: stopped while held, labelled set-aside in between ----
-function historyGithub(byNumber, fail) {
+// An issue's label history, each change by `by` (default admin1); `permissions`: login -> the permission GitHub answers (default admin).
+function historyGithub(byNumber, fail, { permissions = {} } = {}) {
   const calls = [];
-  return { calls, api(args, call) {
+  return { calls, engineMatcher: () => (login) => login === 'engine', api(args, call) {
     calls.push(call);
+    if (call === 'read a commenter\'s permission') {
+      const login = /collaborators\/([^/]+)\/permission/.exec(args[0])[1];
+      const p = Object.hasOwn(permissions, login) ? permissions[login] : 'admin';
+      return p === null ? { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' } : { stdout: JSON.stringify({ permission: p, role_name: p }), failure: null, status: null };
+    }
     assert.strictEqual(call, 'read the history of an issue');
     if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
     const n = Number(/issues\/(\d+)\/events/.exec(args[0])[1]);
-    return { stdout: (byNumber[n] || []).map((e, i) => JSON.stringify({ id: i + 1, event: 'labeled', label: { name: e.label }, actor: { login: 'x' }, created_at: e.at })).join('\n'), failure: null, status: null };
+    return { stdout: (byNumber[n] || []).map((e, i) => JSON.stringify({ id: i + 1, event: e.event || 'labeled', label: { name: e.label }, actor: { login: e.by || 'admin1', type: 'User' }, created_at: e.at })).join('\n'), failure: null, status: null };
   } };
 }
 const heldStop = (n, { stop = true } = {}) => item({ repo: 'a/b', n, route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', at: '2027-01-13T00:00:00Z' }, ...(stop ? [{ kind: 'decided', decision: 'stop', at: '2027-01-13T06:00:00Z' }] : [])] });
+// the set-aside labels read (readSetAside), then the door's count from them
+const asideOf = (list, g) => door(list, { setAside: rr.readSetAside({ githubFor: () => g, facts: dk(list), window: WIN }) }).setAside;
+const historyReads = (g) => g.calls.filter((c) => c === 'read the history of an issue').length;
 
-test('door: set aside counts items stopped at a hold with a set-aside label put on between', () => {
+test('door: set aside counts items stopped at a hold with a set-aside label an admin put on between', () => {
   const list = [heldStop(901), heldStop(902), heldStop(903), heldStop(904, { stop: false })];
   const g = historyGithub({ 901: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z' }], 902: [{ label: 'set-aside', at: '2027-01-12T00:00:00Z' }], 903: [{ label: 'bug', at: '2027-01-13T03:00:00Z' }], 904: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z' }] });
-  assert.strictEqual(door(list, { githubFor: () => g }).setAside, 1);
-  assert.strictEqual(g.calls.length, 3); // only the stopped-while-held items are read, once each
+  assert.strictEqual(asideOf(list, g), 1);
+  assert.strictEqual(historyReads(g), 3); // only the stopped-while-held items are read, once each
+  assert.strictEqual(g.calls.filter((c) => c === 'read a commenter\'s permission').length, 1, 'a labeler\'s permission is read once per repository');
 });
 
 test('door: set aside reads the time between the hold and the stop, and only a hold the stop answers', () => {
   const stopAt = '2027-01-13T06:00:00Z';
   const at = (n, label, when) => historyGithub({ [n]: [{ label, at: when }] });
   // a label put on after the stop is not counted; one at the hold or at the stop is
-  assert.strictEqual(door([heldStop(910)], { githubFor: () => at(910, 'set-aside', '2027-01-13T06:00:01Z') }).setAside, 0);
-  assert.strictEqual(door([heldStop(911)], { githubFor: () => at(911, 'set-aside', stopAt) }).setAside, 1);
-  assert.strictEqual(door([heldStop(912)], { githubFor: () => at(912, 'set-aside', '2027-01-13T00:00:00Z') }).setAside, 1);
-  assert.strictEqual(door([heldStop(913)], { githubFor: () => at(913, 'set-aside', '2027-01-12T23:59:59Z') }).setAside, 0);
+  assert.strictEqual(asideOf([heldStop(910)], at(910, 'set-aside', '2027-01-13T06:00:01Z')), 0);
+  assert.strictEqual(asideOf([heldStop(911)], at(911, 'set-aside', stopAt)), 1);
+  assert.strictEqual(asideOf([heldStop(912)], at(912, 'set-aside', '2027-01-13T00:00:00Z')), 1);
+  assert.strictEqual(asideOf([heldStop(913)], at(913, 'set-aside', '2027-01-12T23:59:59Z')), 0);
   // another decision between the hold and the stop: the stop did not answer the hold, so the item is skipped without a read
   const other = item({ repo: 'a/b', n: 914, route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', at: '2027-01-13T00:00:00Z' }, { kind: 'decided', decision: 'continue', at: '2027-01-13T02:00:00Z' }, { kind: 'decided', decision: 'stop', at: stopAt }] });
   const g = at(914, 'set-aside', '2027-01-13T03:00:00Z');
-  assert.strictEqual(door([other], { githubFor: () => g }).setAside, 0);
+  assert.strictEqual(asideOf([other], g), 0);
   assert.strictEqual(g.calls.length, 0);
   // a stop with no hold before it is not a set-aside either
   const bare = item({ repo: 'a/b', n: 915, route: 'small', merged: false, extra: [{ kind: 'decided', decision: 'stop', at: stopAt }] });
   const g2 = at(915, 'set-aside', '2027-01-13T03:00:00Z');
-  assert.strictEqual(door([bare], { githubFor: () => g2 }).setAside, 0);
+  assert.strictEqual(asideOf([bare], g2), 0);
   assert.strictEqual(g2.calls.length, 0);
 });
 
+test('door: set aside counts only an admin\'s last change of the label, as admin-labels.js reads it', () => {
+  // a person without admin rights put it on: not counted
+  assert.strictEqual(asideOf([heldStop(920)], historyGithub({ 920: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z', by: 'writer' }] }, false, { permissions: { writer: 'write' } })), 0);
+  // a bot put it on: not counted
+  const bot = historyGithub({});
+  bot.api = ((api) => (args, call) => (call === 'read the history of an issue'
+    ? { stdout: JSON.stringify({ id: 1, event: 'labeled', label: { name: 'set-aside' }, actor: { login: 'some-bot[bot]', type: 'Bot' }, created_at: '2027-01-13T03:00:00Z' }), failure: null, status: null }
+    : api(args, call)))(bot.api);
+  assert.strictEqual(asideOf([heldStop(921)], bot), 0);
+  // an admin put it on, then took it off: the last change is off
+  assert.strictEqual(asideOf([heldStop(922)], historyGithub({ 922: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z' }, { label: 'set-aside', at: '2027-01-13T04:00:00Z', event: 'unlabeled' }] })), 0);
+  // a labeler whose permission cannot be read: not read, never zero
+  const unread = asideOf([heldStop(923)], historyGithub({ 923: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z', by: 'who' }] }, false, { permissions: { who: null } }));
+  assert.match(unread.notRead, /set-aside label of a\/b#923: the labeler's permission could not be read \(who\)/);
+});
+
 test('door: a failed issue-history read makes only set aside not read', () => {
-  const d = door([heldStop(905)], { githubFor: () => historyGithub({}, true) });
+  const d = door([heldStop(905)], { setAside: rr.readSetAside({ githubFor: () => historyGithub({}, true), facts: dk([heldStop(905)]), window: WIN }) });
   assert.deepStrictEqual(d.setAside, { notRead: 'HTTP 403' });
   assert.strictEqual(d.givenBack.smallCount, 0);
+  assert.deepStrictEqual(door([heldStop(906)], { setAside: undefined }).setAside, { notRead: 'the set-aside labels were not read' });
 });
 
 
@@ -855,12 +902,14 @@ function searchGithub(found, { fail } = {}) {
     calls.push({ args, call });
     assert.strictEqual(call, 'search issues');
     if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
-    return { stdout: found.map((i) => JSON.stringify(i)).join('\n'), failure: null, status: null };
+    return { stdout: JSON.stringify({ total_count: found.length, incomplete_results: false, items: found }), failure: null, status: null };
   } };
 }
+// the failing-base rows from the markers readRoute searched (readMarkerIssues), for the repositories of the bases handed in
 const failDays = (events, repos, over = {}) => {
   const g = over.github || searchGithub(over.found || [marked(50, 'abc1234')]);
-  return rr.failingDays({ facts: failFacts(events, over.list), window: WIN, bases: { dir: basesDir(repos) }, readyAt: READY, now: NOW, githubFor: () => g, ...over });
+  const markerIssues = over.markerIssues || rr.readMarkerIssues({ githubFor: () => g, repos: Object.keys(repos) });
+  return rr.failingDays({ facts: failFacts(events, over.list), window: WIN, bases: { dir: basesDir(repos) }, readyAt: READY, now: NOW, ...over, markerIssues });
 };
 const fix = (issue, extra = {}) => ({ issue, pr: 900 + issue, head: 'abc' + issue, ...extra });
 
@@ -873,6 +922,18 @@ test('failingDays: the issues found by the marker, handed in, are used and the r
   assert.strictEqual(g.calls.length, 0);
   const bad = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null } }, { github: g, markerIssues: new Map([['a/b', { notRead: 'HTTP 403' }]]) });
   assert.deepStrictEqual(bad, { notRead: 'HTTP 403' });
+  // a repository with an episode in the window that was not searched is not read: failingDays reads nothing itself
+  const missing = failDays([wait(day(13), 'main'), cleared(day(15))], { 'a/b': { lastPass: null, failing: null } }, { github: g, markerIssues: new Map() });
+  assert.deepStrictEqual(missing, { notRead: 'the failing-base issues of a/b were not searched' });
+  assert.strictEqual(g.calls.length, 0);
+});
+
+test('failingBaseIssues: a search past GitHub\'s cap, or one GitHub says is incomplete, is not read', () => {
+  const page = (o) => ({ api: () => ({ stdout: JSON.stringify({ total_count: 1, incomplete_results: false, items: [marked(50, 'abc1234')], ...o }), failure: null, status: null }) });
+  assert.strictEqual(rr.failingBaseIssues({ github: page({}), slug: 'a/b' }).get('abc1234'), 50);
+  assert.throws(() => rr.failingBaseIssues({ github: page({ total_count: 1200 }), slug: 'a/b' }), /GitHub holds 1200, more than the 1 it answered/);
+  assert.throws(() => rr.failingBaseIssues({ github: page({ incomplete_results: true }), slug: 'a/b' }), /incomplete/);
+  assert.deepStrictEqual(rr.readMarkerIssues({ githubFor: () => page({ total_count: 1200 }), repos: ['a/b'] }).get('a/b').notRead, 'the failing-base issues of a/b: GitHub holds 1200, more than the 1 it answered');
 });
 
 test('two fixRuns rows after the base passed print 2 rounds', () => {
@@ -960,7 +1021,7 @@ test('failing days: bases.json unreadable is notRead for this figure and yoursFi
   const dir = fsT.mkdtempSync(path.join(osT.tmpdir(), 'rr-bases-'));
   madeDirs.push(dir);
   fsT.writeFileSync(path.join(dir, 'bases.json'), '{ not json');
-  const d = rr.failingDays({ facts: failFacts([]), window: WIN, bases: { dir }, readyAt: READY, now: NOW, githubFor: () => searchGithub([]) });
+  const d = rr.failingDays({ facts: failFacts([]), window: WIN, bases: { dir }, readyAt: READY, now: NOW, markerIssues: new Map() });
   assert.strictEqual(typeof d.notRead, 'string');
   const y = rr.yoursFigures({ editLeftOpen: [{ number: 3, since: '2027-01-19T00:00:00Z' }], bases: { dir }, readyAt: READY, now: NOW });
   assert.deepStrictEqual(y.editLeft, [{ number: 3, ageMs: 86400e3 }]);
@@ -991,7 +1052,8 @@ function runsGithub(runsByRepo, { fail } = {}) {
     assert.strictEqual(call, 'list the runs of a workflow');
     if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
     const slug = /repos\/([^/]+\/[^/]+)\/actions/.exec(args[0])[1];
-    return { stdout: (runsByRepo[slug] || []).map((r) => JSON.stringify(r)).join('\n'), failure: null, status: null };
+    const rows = runsByRepo[slug] || [];
+    return { stdout: JSON.stringify({ total_count: runsByRepo.__total === undefined ? rows.length : runsByRepo.__total, workflow_runs: rows }), failure: null, status: null };
   } };
 }
 const runRow = (o) => ({ conclusion: 'failure', event: 'pull_request', head_branch: 'x', head_sha: 's', display_title: 't', pull_requests: [], created_at: '2027-01-15T00:00:00Z', ...o });
@@ -1006,7 +1068,21 @@ test('red before a merge counts distinct pull requests', () => {
   assert.strictEqual(got.redBeforeMerge, 2);
   assert.strictEqual(got.since, '2027-01-05T00:00:00Z');
   assert.strictEqual(g.calls.filter((c) => c.call === 'list the runs of a workflow').length, 1);
-  assert.ok(g.calls.find((c) => c.call === 'list the runs of a workflow').args[0].includes('engine-test-step.yml/runs?created=>=2027-01-12'));
+  assert.ok(g.calls.find((c) => c.call === 'list the runs of a workflow').args[0].includes('engine-test-step.yml/runs?created=>=2027-01-12&status=failure'));
+});
+
+test('the runs list past what GitHub answered (its 1,000-run cap on a dated list) is not read, never counted short', () => {
+  const rows = [runRow({ pull_requests: [{ number: 5 }] })];
+  assert.deepStrictEqual(sandboxOf(runsGithub({ __holds: ['a/b'], __total: 1000, 'a/b': rows })), { notRead: 'the runs of engine-test-step.yml at a/b: GitHub holds 1000, more than the 1 it answered' });
+  assert.deepStrictEqual(sandboxOf(runsGithub({ __holds: ['a/b'], __total: 2, 'a/b': rows })), { notRead: 'the runs of engine-test-step.yml at a/b: GitHub holds 2, more than the 1 it answered' });
+  assert.strictEqual(sandboxOf(runsGithub({ __holds: ['a/b'], 'a/b': rows })).redBeforeMerge, 1);
+});
+
+test('bases.json not read: red while the base passed says not read, the other counts still print', () => {
+  const g = runsGithub({ __holds: ['a/b'], 'a/b': [runRow({ pull_requests: [{ number: 5 }] }), runRow({ event: 'push', head_branch: 'main', head_sha: 'good1' })] });
+  const got = sandboxOf(g, { passedBases: { notRead: 'bases.json does not parse' } });
+  assert.deepStrictEqual(got.redWhileBasePassed, { notRead: 'bases.json does not parse' });
+  assert.strictEqual(got.redBeforeMerge, 1);
 });
 
 test('red while the base passed and red after a release come from failed pushes on main', () => {
@@ -1102,11 +1178,17 @@ test('routeLines: the heading prints its own dates, a closed window says when it
 test('routeLines: the baseline row says why there is no bar, and a missing or refused baseline gives no verdict', () => {
   const base = (over) => lineOf(linesOf(over), '  baseline: the session lane, median');
   assert.ok(base({ mediumBase: null }).endsWith('no baseline for a medium item yet; the bar is not readable'));
-  assert.ok(base({ mediumBase: { refused: 'baseline-medium.json is not valid (x)' } }).endsWith('<baseline-medium.json is not valid (x)>; the bar is not readable'));
+  assert.ok(base({ mediumBase: { thin: 9 } }).endsWith('the baseline is thin: 9 records; the bar is not readable'));  assert.ok(base({ mediumBase: { refused: 'baseline-medium.json is not valid (x)' } }).endsWith('<baseline-medium.json is not valid (x)>; the bar is not readable'));
   assert.ok(base({ mediumBase: { refused: 'weights of a against b' } }).endsWith('<baseline-medium.json is not valid (weights of a against b)>; the bar is not readable'));
   const none = linesOf({ mediumBase: null, route: { ...FIG.route, medium: colOf({ baseline: null, bar: null, barVerdict: null, bothLanes: null }) }, allIn: { ...FIG.allIn, givenBackCost: null, total: null, perItem: null, guard: null, verdict: null } });
   assert.ok(!/ met/.test(lineOf(none, '  the bar: at most one fifth').slice(40).replace('0.200 met', '')));
   assert.ok(lineOf(none, '  ÷ the 3 of them').endsWith('—'));
+});
+
+test('routeLines: bases.json not read prints not read for red while the base passed, and the sandbox row\'s other counts', () => {
+  const sandbox = lineOf(linesOf({ sandbox: { ...FIG.sandbox, redBeforeMerge: 1, redWhileBasePassed: { notRead: 'bases.json does not parse' } } }), 'the "engine sandbox" check');
+  assert.ok(sandbox.includes("red while the base passed on the engine's machine not read (<bases.json does not parse>)"), sandbox);
+  assert.ok(sandbox.includes('red before a merge on 1 pull request ·'), sandbox);
 });
 
 test('routeLines: a source that is not read prints not read in its own rows, and every other row still prints', () => {

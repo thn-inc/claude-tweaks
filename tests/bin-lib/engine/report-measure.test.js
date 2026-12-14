@@ -455,13 +455,10 @@ const routeFigures = (list) => {
   const window = { state: 'on', start: iso(T0), earliest: iso(T0), end: iso(T0 + 30 * DAY), open: true, repos: ['o/r'] };
   const reads = {
     window, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, claims: [], editLeftOpen: [], readyAt: new Map(), acts: {},
-    bases: { notRead: 'no bases' }, sandbox: { notRead: 'no runs' }, engineRelease: '6.1.0', githubFor: () => { throw new Error('the figures read nothing'); },
+    bases: { notRead: 'no bases' }, sandbox: { notRead: 'no runs' }, engineRelease: '6.1.0', markerIssues: new Map(), setAside: new Map(),
   };
-  const fig = report.figures({
-    facts, weighed: report.weigh(read.events, inputs.weights.ok), weights: inputs.weights, baseline: inputs.baseline, baselineMedium: inputs.baselineMedium, stamps: inputs.stamps,
-    process: shapes.loadProcess(), route: reads, now: iso(T0 + DAY),
-  });
-  return fig.route.route;
+  const input = report.decode({ facts, weighed: report.weigh(read.events, inputs.weights.ok), weights: inputs.weights, baseline: inputs.baseline, baselineMedium: inputs.baselineMedium });
+  return report.routeBlocks({ input, facts, stamps: inputs.stamps, reads, now: iso(T0 + DAY) }).route;
 };
 const mediumItem = (item, points) => [{ ...planned(item, 0), route: 'medium' }, work(item, points, 1), land(item, 2)];
 

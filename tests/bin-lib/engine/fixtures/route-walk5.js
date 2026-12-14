@@ -3,7 +3,8 @@
 // build({ ... }) writes the folders under a fresh temp directory and returns what runReport needs: { dir, engineDir, createGithub, now, calls }.
 // Options turn one fact off or on: oneRepo (the setting merged in o/a only), noSetting (repositories without the setting line), noMediumBaseline,
 // mediumBaselineWeights, checkRunsFail, extra (events appended to the events file), fixRows (the fix runs' extra fields, one row each), extraScore
-// (one more medium run of that many points), now (a later time to print at).
+// (one more medium run of that many points), now (a later time to print at), passes (the passes bases.json keeps for o/a), mainRuns (the shas
+// of failed pushes on main in o/a, in the window).
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir } = require('../../../helpers/tmp-dir');
@@ -213,7 +214,7 @@ function build(opts = {}) {
     records: small.map((p, i) => ({ record: i + 1, pr: i + 1, mergedAt: '2026-11-29T00:00:00Z', runId: 'r' + i, sessionId: 's' + i, points: p, tokens: { sonnet: { input: 0, output: 1, cacheWrite: 0, cacheRead: 0 } }, unattributedTokens: {}, sessionRuns: 1, attributedPoints: p, unattributedPoints: 0, unweighted: [] })),
   }));
   const fixRun = (extra) => ({ issue: 6990, pr: 7001, head: 'abc', ...extra });
-  fs.writeFileSync(path.join(dir, 'bases.json'), JSON.stringify({ v: 1, repos: { [A]: { lastPass: null, failing: null, ...(opts.noFixRuns ? {} : { fixRuns: { 6990: (opts.fixRows || [{}]).map((r, i) => fixRun({ pr: 7001 + i, ...r })) } }) }, [B]: { lastPass: null, failing: null } } }));
+  fs.writeFileSync(path.join(dir, 'bases.json'), JSON.stringify({ v: 1, repos: { [A]: { lastPass: null, failing: null, ...(opts.passes ? { passes: opts.passes } : {}), ...(opts.noFixRuns ? {} : { fixRuns: { 6990: (opts.fixRows || [{}]).map((r, i) => fixRun({ pr: 7001 + i, ...r })) } }) }, [B]: { lastPass: null, failing: null } } }));
   if (!opts.noMediumBaseline) {
     const records = Array.from({ length: 30 }, (_, i) => ({ record: 6000 + i, pr: 6100 + i, mergedAt: '2026-12-10T00:00:00Z', points: 5.2 }));
     fs.writeFileSync(path.join(engineDir, 'baseline-medium.json'), JSON.stringify({
@@ -257,7 +258,7 @@ function build(opts = {}) {
           number: e.n, closedAt: e.closedAt, stateReason: 'COMPLETED', parent: null, labels: { nodes: [{ name: e.size }] },
           timelineItems: { nodes: [{ closer: { __typename: 'PullRequest', number: 9000 + e.n, merged: true, mergedAt: e.closedAt } }] }, comments: { nodes: [] },
         }));
-        return out(JSON.stringify({ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }));
+        return out(JSON.stringify({ data: { search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }));
       }
       if (call === 'read the claims branch') return out(claimsOf(repo).map((e) => JSON.stringify({ sha: 'sha' + e.n, message: claimCommitMessage(e.n), date: e.claimedAt })).join('\n'));
       if (call === 'read the claim') {
@@ -270,11 +271,15 @@ function build(opts = {}) {
         const nodes = repo === A ? [{ number: 5120, title: 't', labels: { nodes: [{ name: 'edit-left' }] }, parent: null, subIssues: { totalCount: 0 } }] : [];
         return out(JSON.stringify({ data: { repository: { issues: { totalCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }));
       }
-      if (call === 'search issues') return out(repo === A ? JSON.stringify({ number: 6990, body: 'The base fails.\n<!-- engine-base-failed a ' + BASE_FAILED.slice(0, 7) + ' main -->' }) : '');
+      if (call === 'search issues') {
+        const items = repo === A ? [{ number: 6990, body: 'The base fails.\n<!-- engine-base-failed a ' + BASE_FAILED.slice(0, 7) + ' main -->' }] : [];
+        return out(JSON.stringify({ total_count: items.length, incomplete_results: false, items }));
+      }
       if (call === 'list the runs of a workflow') {
         if (opts.checkRunsFail) return { stdout: null, failure: 'x', status: 502, error: 'HTTP 502' };
         const rows = repo === A ? [7100, 7101, 7102].map((n) => ({ conclusion: 'failure', event: 'pull_request', head_branch: 'b' + n, head_sha: 's' + n, display_title: 't', pull_requests: [{ number: n }], created_at: '2027-01-2' + (n - 7100) + 'T00:00:00Z' })) : [];
-        return out(rows.map((r) => JSON.stringify(r)).join('\n'));
+        if (repo === A) for (const sha of opts.mainRuns || []) rows.push({ conclusion: 'failure', event: 'push', head_branch: 'main', head_sha: sha, display_title: 'a change', pull_requests: [], created_at: '2027-01-24T00:00:00Z' });
+        return out(JSON.stringify({ total_count: rows.length, workflow_runs: rows }));
       }
       if (call === 'list issues') return out('');
       throw new Error('route-walk5: no answer for ' + call);
@@ -284,4 +289,4 @@ function build(opts = {}) {
   return { root, dir, engineDir, createGithub, now: () => new Date(opts.now || END), calls, events, episode };
 }
 
-module.exports = { build, A, B, START, EARLIEST, END };
+module.exports = { build, A, B, START, EARLIEST, END, BASE_FAILED };

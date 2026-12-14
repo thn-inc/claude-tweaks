@@ -1443,6 +1443,13 @@ test('a baseline-medium.json with other weights is refused', () => {
   assert.match(m.refused, /weights of 2026-11-01 against 2026-11-28/);
 });
 
+test('a thin baseline-medium.json is no baseline', () => {
+  const thin = baseMod.committedBaseline({ ...baselineOf(tenAt(2.0).slice(0, 9)).ok, rule: baseMod.ruleFor('size:medium') });
+  const inputs = mediumInputs(thin);
+  assert.ok(inputs.baselineMedium.ok, JSON.stringify(inputs.baselineMedium));
+  assert.deepStrictEqual(decodeWith(inputs).mediumBase, { thin: 9 });
+});
+
 test('a low-size committed baseline is refused as medium', () => {
   const inputs = mediumInputs(mediumFull('size:low'));
   assert.ok(inputs.baselineMedium.invalid);
@@ -1685,4 +1692,44 @@ test('a GitHub that cannot be reached for the lane: its rows say not read and th
   assert.match(rowFull(text, "  the session lane's, by reason"), /^  the session lane's, by reason +a screen path 14 · /, 'the door row comes from the events, not the lane');
   assert.match(rowOf2(text, '  merged by the engine'), /31 +20 +6$/);
   assert.ok(rowOf2(text, 'the "engine sandbox" check').includes('required since it landed, 2026-12-16'));
+});
+
+test('bases.json that cannot be read: red while the base passed says not read, the sandbox row\'s other counts print', async () => {
+  const walk = walk5.build();
+  dirs.push(walk.root);
+  fs.writeFileSync(path.join(walk.dir, 'bases.json'), '{ not json');
+  const out = [];
+  await report.runReport([], { env: { CLAUDE_TWEAKS_ENGINE_DIR: walk.dir }, engineDir: walk.engineDir, stdout: (s) => out.push(s), now: walk.now, createGithub: walk.createGithub });
+  const row = rowFull(out.join(''), 'the "engine sandbox" check');
+  assert.match(row, /red before a merge on 3 pull requests · red while the base passed on the engine's machine not read \(bases\.json does not parse\) · red on main after a release 0$/, row);
+});
+
+test('red while the base passed counts the passes bases.json keeps, not the base a cleared wait names', async () => {
+  const [p1, p2] = ['d'.repeat(40), 'e'.repeat(40)];
+  const passes = [{ base: p1, at: '2027-01-22T00:00:00.000Z' }, { base: p2, at: '2027-01-23T00:00:00.000Z' }];
+  // the cleared wait's base is the failing base itself: a red run there is no red while the base passed
+  const r = await walkRun({ passes, mainRuns: [p1, p2, walk5.BASE_FAILED, 'f'.repeat(40)] });
+  assert.ok(r.walk.events.some((e) => e.kind === 'cleared' && e.base === walk5.BASE_FAILED));
+  assert.match(rowFull(r.text, 'the "engine sandbox" check'), /red while the base passed on the engine's machine 2 · /);
+});
+
+test('the route block judges by the small baseline only when the bar reads it', () => {
+  const facts = report.itemFacts([]);
+  const window = { state: 'on', start: '2027-01-12T00:00:00.000Z', earliest: '2027-01-12T00:00:00.000Z', end: '2027-02-09T00:00:00.000Z', open: true, repos: ['o/r'] };
+  const reads = { window, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, claims: [], editLeftOpen: [], readyAt: new Map(), acts: {}, bases: { notRead: 'x' }, sandbox: { notRead: 'x' }, engineRelease: '6.1.0', markerIssues: new Map(), setAside: new Map() };
+  const w = { measured: '2026-11-28' };
+  const good = { median: 2, thin: false, weights: '2026-11-28' };
+  const smallBase = (input) => report.routeBlocks({ input: { totalOf: () => 0, workerEvents: () => [], mediumBase: null, ...input }, facts, stamps: null, reads, now: '2027-01-20T00:00:00.000Z' }).route.small.baseline;
+  assert.strictEqual(smallBase({ w, b: good }), 2);
+  assert.strictEqual(smallBase({ w, b: { ...good, thin: true } }), null, 'a thin baseline');
+  assert.strictEqual(smallBase({ w, b: { ...good, weights: '2026-01-01' } }), null, 'weighed with other weights');
+  assert.strictEqual(smallBase({ w: null, b: good }), null, 'no weights: the spend is tokens');
+  assert.strictEqual(smallBase({ w, b: null }), null, 'no baseline');
+});
+
+test('a report with no loop period still prints the route window\'s line', async () => {
+  const r = await runOnce(writtenFolder([{ repo: 'o/r', item: 1, kind: 'planned', ...KIND_FIELDS.planned, mode: 'named', minutes: 0 }]));
+  const lines = r.text.split('\n');
+  assert.strictEqual(lines[0], 'the loop has taken no item yet');
+  assert.strictEqual(lines[lines.findIndex((l) => l.startsWith('credential waits')) + 1], 'the wider route is not on in any repository');
 });

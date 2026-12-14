@@ -216,6 +216,7 @@
     "tests/bin-lib/engine/deputy.test.js": 56587,
     "tests/bin-lib/engine/loop.test.js": 32610,
     "tests/bin-lib/engine/merge.test.js": 87248,
+    "tests/bin-lib/engine/report.test.js": 1447,
     "tests/bin-lib/engine/run-item.test.js": 70355,
     "tests/bin-lib/engine/shapes.test.js": 312,
     "tests/bin-lib/engine/status.test.js": 68424,

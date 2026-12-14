@@ -89,8 +89,13 @@ function comparablePass(entry, { command, install }) {
 
 const timeOf = (v) => (typeof v === 'number' ? v : Date.parse(v));
 
+// How long `passes` keeps a recorded pass, from the newest one: the report counts the sandbox check's red runs at a base that passed
+// here against them, over a window of four weeks.
+const PASSES_KEPT_MS = 60 * 24 * 3600e3;
+
 // A pass is the newest in time, whichever base it ran: an older one does not replace it. A recorded pass made with another
-// command counts as none, so it is replaced.
+// command counts as none, so it is replaced. Each recorded pass is also kept in `passes` ({ base, at }, oldest first, newest last), the passes
+// of the last 60 days; an engine of an earlier release reads past the field and leaves it as it is.
 function recordPass(dir, repo, { base, endedAt, command, install = null, machine }, { say = noSay } = {}) {
   if (!Number.isFinite(timeOf(endedAt))) {
     sayOnce(say, fileOf(dir) + ':endedAt', `${BASES_FILE}: a pass with no usable end time was not recorded`);
@@ -99,7 +104,13 @@ function recordPass(dir, repo, { base, endedAt, command, install = null, machine
   return update(dir, repo, say, (entry) => {
     const kept = comparablePass(entry, { command, install });
     if (kept && !(timeOf(endedAt) > timeOf(kept.at))) return false;
-    entry.lastPass = { base, at: files.isoOf(timeOf(endedAt)), command, install, machine };
+    const at = files.isoOf(timeOf(endedAt));
+    entry.lastPass = { base, at, command, install, machine };
+    const passes = (Array.isArray(entry.passes) ? entry.passes : []).filter((p) => isObject(p) && typeof p.base === 'string' && Number.isFinite(Date.parse(p.at)));
+    passes.push({ base, at });
+    passes.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const newest = Date.parse(passes[passes.length - 1].at);
+    entry.passes = passes.filter((p) => Date.parse(p.at) >= newest - PASSES_KEPT_MS);
     return true;
   });
 }
