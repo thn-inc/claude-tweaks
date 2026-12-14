@@ -38,7 +38,8 @@
 //        folder are kept, so the next run repeats the end from here. A stop with `ending.setAside` (#7015, the item was set
 //        aside by an admin) keeps `ready`, its one closing comment is SET_ASIDE_REPLY, and, unless superseded, its branch is
 //        deleted through give-back.js's `removeBranch` (recorded as `branchRemoved`; a branch already gone counts as deleted);
-//        a failure is said, and the claim and the folder are kept, so the next run removes the branch again.
+//        a failure is said, and the claim and the folder are kept, so the next run removes the branch again. A `stop` on a medium
+//        item (`cp.route`, #7023) removes its branch the same way, after `ready`, and its comment says the branch was removed.
 //     4. the claim is released (claim.releaseClaim never throws, except NoCredentialError). When that fails and the claim is still this machine's,
 //        or cannot be read, the folder is left: the next run finds `ending` and repeats from here.
 //        When the post failed, the claim's own run id (read before the release) is kept on the checkpoint as
@@ -184,7 +185,9 @@ function closingComment(cp, why) {
     ].join('\n');
   }
   const lines = [opening(why)];
-  lines.push(cp.pushed && cp.commit ? `Its branch \`${cp.branch}\` is kept, at ${cp.commit.slice(0, 7)}.` : 'No commit of it was pushed.');
+  lines.push(cp.pushed && cp.commit
+    ? (cp.route === 'medium' ? `Its branch \`${cp.branch}\` was removed.` : `Its branch \`${cp.branch}\` is kept, at ${cp.commit.slice(0, 7)}.`)
+    : 'No commit of it was pushed.');
   if (Number.isInteger(cp.pr)) lines.push(`Pull request #${cp.pr} is closed.`);
   lines.push(AGAIN);
   return lines.join('\n');
@@ -292,7 +295,9 @@ function endWithoutMerge({ github, slug, number, dir, itemDir, account, now, hos
       return { end: 'stopped', reason, text };
     }
   }
-  if (cp && aside && !superseded) { // a set-aside stop keeps `ready` and removes the branch (a branch already gone counts as deleted)
+  // a set-aside stop keeps `ready` and removes the branch; a stop on a medium item removes it with `ready` (#7023: a medium item restarts
+  // from main). A branch already gone counts as deleted.
+  if (cp && !superseded && (aside || (reason === 'stop' && cp.route === 'medium'))) {
     const removed = require('./give-back').removeBranch({ github, slug, itemDir, ctx: { now } }, cp);
     if (!removed.ok) {
       print(`${collapse(removed.detail, 200)}; the claim is kept, and the next run removes the branch again`);

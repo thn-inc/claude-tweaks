@@ -991,3 +991,50 @@ test('#7015: an ordinary stop is unchanged: ready removed, the branch kept, the 
   assert.strictEqual(closing(w).length, 1);
   assert.strictEqual(replies(w).length, 0);
 });
+
+// #7023: a stop on a medium item removes its branch (a session starts from main); a small item's stop keeps it.
+test('#7023 AC13.1: a held medium item answered stop deletes the engine\'s branch on GitHub and in the working copy, and removes ready', (t) => {
+  const { w, s } = seeded(t, { extra: { route: 'medium' } });
+  onRemote(w);
+  assert.ok(fs.existsSync(w.workDir), 'the working copy is there before the end');
+  endFor(s, 'stop');
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(readyRemovals(w).length, 1);
+  assert.strictEqual(fs.existsSync(w.workDir), false, 'the working copy goes with the folder');
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+  assert.strictEqual(closing(w).length, 1);
+  assert.ok(closing(w)[0].body.includes('Its branch `item/7-1` was removed.'), closing(w)[0].body);
+  assert.ok(!closing(w)[0].body.includes('is kept'));
+  assert.strictEqual(w.pulls.get(52).state, 'closed');
+  assert.strictEqual(claimReleased(w), true);
+});
+
+test('#7023 AC13.2: with the branch already gone the medium stop completes with no error', (t) => {
+  const { w, s } = seeded(t, { extra: { route: 'medium' } });
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(endFor(s, 'stop').end, 'stopped');
+  assert.strictEqual(readyRemovals(w).length, 1);
+  assert.strictEqual(claimReleased(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
+
+test('#7023 AC13.3: a small item answered stop keeps its branch', (t) => {
+  const { w, s } = seeded(t, { extra: { route: 'small' } });
+  onRemote(w);
+  endFor(s, 'stop');
+  assert.notStrictEqual(w.remoteBranch('item/7-1'), null);
+  assert.ok(closing(w)[0].body.includes('Its branch `item/7-1` is kept, at 4f2c9d1.'));
+});
+
+test('#7023: a medium stop whose branch delete fails keeps the claim and the folder; the rerun finishes', (t) => {
+  const { w } = seeded(t, { extra: { route: 'medium' } });
+  onRemote(w);
+  endFor(stateFor(w, refusing(w, /git\/refs\/heads/)), 'stop');
+  assert.ok(fs.existsSync(w.itemDir));
+  assert.strictEqual(claimReleased(w), false);
+  assert.ok(w.lines.some((l) => /the claim is kept, and the next run removes the branch again/.test(l)), w.lines.join('\n'));
+  endFor(stateFor(w), 'stop');
+  assert.strictEqual(w.remoteBranch('item/7-1'), null);
+  assert.strictEqual(claimReleased(w), true);
+  assert.strictEqual(fs.existsSync(w.itemDir), false);
+});
