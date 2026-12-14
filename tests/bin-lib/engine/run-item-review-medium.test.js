@@ -228,6 +228,25 @@ test('the cut line is said once, when the launch is certain: a stop before the l
   assert.strictEqual(w.lines.filter(cutLine).length, 1, w.lines.join('\n'));
 });
 
+test('the cut line is said once, when the launch is certain: an accountFor wait before the launch says none', async (t) => {
+  const w = await mediumAtReview(t, { 'src/b1.js': 45000, 'src/b2.js': 45000, 'src/b3.js': 45000 });
+  // the read is sized and cut, then the step waits on what may still write
+  // a test command's pid file that cannot be read, and processes that cannot be listed: it is not accounted for
+  fs.mkdirSync(path.join(w.itemDir, 'workers'), { recursive: true });
+  fs.writeFileSync(path.join(w.itemDir, 'workers', 'test-left.pid.json'), 'not json');
+  const workerDeps = { ...w.workerDeps, listProcesses: () => { throw new Error('the process list could not be read'); } };
+  const cutLine = (l) => /2 of 3 files read in one read; not read: src\/b3\.js/.test(l);
+  const waited = await go(w, { deps: { workerDeps } });
+  assert.strictEqual(waited.end, 'waiting');
+  assert.strictEqual(w.reviewLaunches.length, 0);
+  assert.ok(w.events().some((e) => e.kind === 'waiting' && e.station === 'review' && e.step === 'read' && /not accounted for/.test(e.text)), JSON.stringify(w.events().filter((e) => e.kind === 'waiting')));
+  assert.strictEqual(w.lines.filter(cutLine).length, 0, w.lines.join('\n'));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 1);
+  assert.strictEqual(w.lines.filter(cutLine).length, 1, w.lines.join('\n'));
+});
+
 test('AC11.1: a small item of 60,001 diff characters is still held diff-too-large', async (t) => {
   const w = world(t);
   // one line whose length is set so that the diff against the base is 60,001 characters
