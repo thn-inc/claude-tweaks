@@ -9,6 +9,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engi
 const shapes = require(path.join(LIB, 'shapes'));
 const { sizeRead, SizingError, changePieces } = require(path.join(LIB, 'review-read'));
 const review = require(path.join(LIB, 'review'));
+const { readText } = require('../../helpers/read-skill');
 
 const proc = shapes.loadProcess();
 const change = { pieces: [{ path: 'a.js', text: 'diff --git a/a.js b/a.js\n' }], over: [], files: 1 };
@@ -78,5 +79,5 @@ test('the plan is sent as the planner measured it (compact JSON): a plan over li
   assert.ok(compact.length <= limit, 'the compact plan fits the limit');
   const got = sizeRead({ proc, plan: JSON.stringify(doc, null, 2), slot: '#1 t', change });
   assert.strictEqual(got.material.plan, compact);
-  assert.strictEqual(review.reviewInput({ proc, brief: fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8'), card: '#1 t', material: got.material, route: 'medium' }).sizes.material.plan, compact.length);
+  assert.strictEqual(review.reviewInput({ proc, brief: readText(path.join(shapes.BRIEFS_DIR, 'review.md')), card: '#1 t', material: got.material, route: 'medium' }).sizes.material.plan, compact.length);
 });
