@@ -248,7 +248,7 @@ function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failin
     : `${tasksWords(built)} ${built.length === 1 ? 'is' : 'are'} built and ${built.length === 1 ? 'its' : 'their'} tests pass`;
   return [
     `${taskLine({ n, of, title })} · done-when line ${doneWhenLine}`,
-    `${trips} trips back for this ${scope === 'item' ? 'item' : 'task'}, of at most ${limit} · failing: ${named.length === 0 ? '(not named)' : named.join(' › ')}`,
+    `${trips} ${trips === 1 ? 'trip' : 'trips'} back for this ${scope === 'item' ? 'item' : 'task'}, of at most ${limit} · failing: ${named.length === 0 ? '(not named)' : named.join(' › ')}`,
     ok,
     `so far: ${workers} workers · ${points === null ? 'points not known' : `${points.toFixed(2)} points`}`,
   ];
@@ -300,8 +300,10 @@ function ask(s, cp, desc) {
   const mark = question.notAcceptanceMark(desc.extra && desc.extra.reasons ? desc.extra.reasons : [reason]);
   // a caller's own rule text is scrubbed here, so the block's rule and the comment's rule line stay equal
   const scrubbedRule = rule === undefined ? undefined : s.scrub(rule);
-  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText, effects });
-  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft, wider: widerAtAdmission(s), title, effects }));
+  // and a caller's own answer texts, so the block's rows and the comment's answer lines stay equal
+  const scrubbedEffects = effects === null ? null : Object.fromEntries(Object.entries(effects).map(([w, text]) => [w, s.scrub(text)]));
+  const block = holdBlock({ rule: ruleOf(reason, scrubbedRule, cause), offers, pr, mark, station: where.station, standIn, standInText, effects: scrubbedEffects });
+  const text = s.scrub(questionText({ reason, station: where.station, repoName, number: s.number, ask: n, found, checked, reading, passage, builderSays, offers, pr, rule: scrubbedRule, cause, mark, block, draft, wider: widerAtAdmission(s), title, effects: scrubbedEffects }));
   const marker = markerLine(repoName, s.number, n, reason);
   const isMine = pulls.engineMatcher(s.github, s.slug);
   const mine = pulls.comments(s.github, s.slug, s.number).find((c) => isMine(c.login) && String(c.body).split(/\r?\n/).includes(marker));

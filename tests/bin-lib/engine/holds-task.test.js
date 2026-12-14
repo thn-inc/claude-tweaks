@@ -102,6 +102,7 @@ test('the found lines: item scope, no failing test, points not known, built list
   assert.strictEqual(found({ built: [] })[2], 'no task is built yet');
   assert.strictEqual(found({ built: [1] })[2], 'task 1 is built and its tests pass');
   assert.strictEqual(found({ built: [1, 2, 4] })[2], 'tasks 1, 2 and 4 are built and their tests pass');
+  assert.strictEqual(found({ trips: 1 })[1], '1 trip back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items');
   assert.strictEqual(found({}).length, 4);
   assert.strictEqual(testHoldEffects({ n: 1, built: [] }).change, 'task 1 is tried again with your note; no task is built yet.');
 });
@@ -126,11 +127,32 @@ test('Review Focus 4: a title holding @someone #12 is quieted and its reference 
 });
 
 test('a hold with no title or effects is today\'s text', (t) => {
-  const input = { reason: 'gap', station: 'build', repoName: 'widgets', number: 7, ask: 1, found: ['x'], checked: 'a check', offers: offersFor('gap') };
-  assert.strictEqual(questionText({ ...input, title: undefined, effects: undefined }), questionText(input));
-  assert.ok(questionText(input).startsWith('Held at Build · widgets #7 · the worker met a gap it cannot settle\n'));
-  const { s } = state(t);
-  const plain = holds.ask(s, { asked: 0 }, { reason: 'gap', where: { station: 'build', step: 'implement' }, found: ['x'], checked: 'a check' });
-  assert.ok(plain.text.split('\n').includes('  /answer change <note>    back to Build with your note, then Test, Review and Merge again'), plain.text);
-  assert.strictEqual(plain.question.answers.find((r) => r.word === 'change').effect, answers.WORDS.change.withoutPr);
+  const { s } = state(t, false);
+  const r = holds.ask(s, { asked: 0 }, { reason: 'gap', where: { station: 'build', step: 'implement' }, found: ['x'], checked: 'a check' });
+  assert.deepStrictEqual(r.text.split('\n'), [
+    'Held at Build · claude-tweaks #5120 · the worker met a gap it cannot settle',
+    '  x',
+    'Checked by code: a check',
+    "The rule for this kind of hold: change, with the worker's own suggested reading as the note, named as the worker's.",
+    'Needs reading: yes (not the acceptance question)',
+    'A note is at most 2,000 characters; a longer one is not carried out and the question stays open.',
+    '',
+    'Answer as the first line of a comment on this issue:',
+    '  /answer change <note>    back to Build with your note, then Test, Review and Merge again',
+    '  /answer stop             remove `ready`: the item returns to Shape. A branch the engine pushed is kept.',
+    'Your answer is carried out when the engine next runs on the machine. It replies here when it has.',
+    '<!-- engine-question claude-tweaks#5120 q1 gap -->',
+  ]);
+  assert.deepStrictEqual(r.question.answers.map((row) => [row.word, row.effect]), [
+    ['change', 'back to Build with your note, then Test, Review and Merge again'],
+    ['stop', 'remove `ready`: the item returns to Shape. A branch the engine pushed is kept.'],
+  ]);
+});
+
+test('a caller\'s effect text holding a path under the engine folder reaches the block and the comment scrubbed', (t) => {
+  const { w, s } = state(t);
+  const r = holds.ask(s, { asked: 0 }, { ...desc(), effects: { ...testHoldEffects({ n: 3, built: [1, 2] }), change: `read ${w.dir}/notes first` } });
+  const row = r.question.answers.find((x) => x.word === 'change').effect;
+  assert.ok(row.includes('<engine folder>/notes') && !row.includes(w.dir), row);
+  assert.ok(r.text.split('\n').includes(`  /answer change <note>    ${row}`), r.text);
 });
