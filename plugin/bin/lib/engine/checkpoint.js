@@ -18,6 +18,8 @@
 // starts, branchRemoved, startTree, startCard, ends, engine, bootId, committing, held, tested, reviewed, pending, ending, ciOnMain, question,
 // lastAnswer, mergeCommit, allowed, asked, updating, asking, changedAfterMerge (changes carried out after the merge),
 // planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more), splitFrom (the sha256 of the plan that split began on, a 64-hex string) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
+// tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
+// kept: the files the current task changed before a merge from main moved its from),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
@@ -39,6 +41,7 @@ const { completeEvent, appendEvent } = require('./events');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isPositive = (v) => Number.isInteger(v) && v >= 1;
 const isStr = (v) => typeof v === 'string';
 const orNull = (check) => (v) => v === null || check(v);
 const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
@@ -111,6 +114,7 @@ const ADDITIVE = Object.freeze({
   planEnds: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
+  tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, kept?, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
   takeOut: [orNull((v) => isObject(v) && TAKE_OUT_STEPS.includes(v.step) && isStr(v.branch) && isStr(v.commit) && Number.isInteger(v.answer) && v.answer >= 1
@@ -303,13 +307,19 @@ const readItems = (dir, damaged = new Set()) => readAll(dir, { accept: (cp) => i
 // (run-item.js), by Merge (merge.js phaseOfMerge) and by `engine status`. A routed Review pass (`reviewed`) leads to
 // Merge's `open` (#6386), each Merge step to the next, and the last, clean-up, to `accept` (the acceptance part's).
 function phaseOf(cp) {
-  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
+  const { CLAIM, WORKSPACE, PLAN_WRITE, PLAN_CHECK, PLAN_SPLIT, TASK, IMPLEMENT, COMMIT, AFFECTED, READ, OPEN, CI, FACTS, LAND, CLEAN_UP } = STEPS;
   const is = (where) => cp.last.station === where.station && cp.last.step === where.step;
   if (is(CLAIM)) return 'workspace';
   if (is(WORKSPACE)) return cp.route === 'medium' ? 'plan' : 'implement'; // #7021: the medium route plans first
   if (is(PLAN_WRITE)) return cp.planState ? 'plan-check' : 'plan';
   if (is(PLAN_CHECK)) return 'task'; // #7022: the medium route's first build phase
   if (is(PLAN_SPLIT)) return cp.last.try > (cp.ends || []).length ? 'plan-check' : 'split';
+  if (cp.route === 'medium') { // #7023: one plan task a visit; the small route's rows below are unchanged
+    if (is(TASK)) return cp.last.try > (cp.ends || []).length ? 'task-checks' : 'task';
+    if (is(COMMIT)) return 'task-test';
+    // test · affected try 0: every task is built and the whole change's Test has not run yet; try 1 (the row below) is a passed one
+    if (is(AFFECTED) && cp.last.try === 0) return 'whole-test';
+  }
   if (is(IMPLEMENT)) return cp.last.try > (cp.ends || []).length ? 'checks' : 'implement';
   if (is(COMMIT)) return 'test';
   if (is(AFFECTED)) return 'review';
@@ -323,6 +333,33 @@ function phaseOf(cp) {
   if (is(LAND)) return 'clean-up';
   if (is(CLEAN_UP)) return 'accept';
   return 'unknown';
+}
+
+// The medium route's build state (#7023): what tasks holds, with the defaults of a checkpoint written before the key existed.
+// Never mutates cp.
+function tasksOf(cp) {
+  const t = (cp && cp.tasks) || {};
+  const out = { current: t.current === undefined ? null : t.current, built: [...(t.built || [])], trips: { ...(t.trips || {}) }, itemTrips: t.itemTrips || 0, from: t.from === undefined ? null : t.from };
+  if (t.split !== undefined) out.split = { ...t.split };
+  if (t.kept !== undefined) out.kept = [...t.kept];
+  return out;
+}
+
+// The tasks after task n of a plan of `of` tasks was split so the plan now has `newOf`: later tasks shift by newOf - of
+// (zero or negative too), task n itself is dropped from built and trips, itemTrips stay, current and split clear.
+function renumberAfterSplit(tasks, { n, of, newOf }) {
+  const shift = newOf - of;
+  const trips = {};
+  for (const [k, c] of Object.entries(tasks.trips || {})) {
+    const m = Number(k);
+    if (m < n) trips[k] = c;
+    else if (m > n) trips[String(m + shift)] = c;
+  }
+  const built = (tasks.built || []).filter((m) => m !== n).map((m) => (m > n ? m + shift : m));
+  const out = { ...tasks, built, trips, itemTrips: tasks.itemTrips || 0, current: null };
+  delete out.split;
+  delete out.kept;
+  return out;
 }
 
 // The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
@@ -372,7 +409,7 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, tasksOf, renumberAfterSplit, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE, named, readObject, writeObject,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };

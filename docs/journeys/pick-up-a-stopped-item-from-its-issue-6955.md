@@ -31,8 +31,8 @@ files:
 - **Red flags:** a live issue link, a notification sent to someone named in the card, a token in the comment, or a card line that opens a code fence and swallows the marker.
 
 ### 3. Finish the item — a person or a session works from the `Open:` line
-- **URL:** the item's branch (kept, named in the closing comment) and the issue
-- **Action:** the **next owner** (or a **Claude Code session** they start on the issue) picks up from the card's `Open:` line, and its `Needs:` line when it has one (what the item needs that the engine's working copy did not let the worker do, in the worker's own words, #7016), and the kept branch; the unpushed work, when there was any, is on the engine's machine in `kept-streams/`.
+- **URL:** the item's branch (kept, named in the closing comment; a medium item's `stop` removes it, and the closing comment says `Its branch {branch} was removed.`, #7023) and the issue
+- **Action:** the **next owner** (or a **Claude Code session** they start on the issue) picks up from the card's `Open:` line, and its `Needs:` line when it has one (what the item needs that the engine's working copy did not let the worker do, in the worker's own words, #7016), and the kept branch, when there is one; the unpushed work, when there was any, is on the engine's machine in `kept-streams/` (with a medium item's task streams, which hold what each task did: only the last worker's card reaches the issue).
 - **Should feel:** like resuming, not restarting: the decisions the worker took are on the page.
 - **Should understand:** the card is the last one a worker of this admission handed on; its age is not checked. A worker stopped before it wrote a card leaves the earlier card, or none, and with none no card comment is posted.
 - **Red flags:** a card comment holding a card from an earlier admission presented as the newest (only the folder's card at the stop is posted).

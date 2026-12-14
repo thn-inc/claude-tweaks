@@ -1276,6 +1276,21 @@ test('AC1.1: keepBuildStreams copies every build out and tally stream byte for b
   for (const [n, b] of Object.entries(bodies)) assert.ok(fs.readFileSync(path.join(r.keptDir, n)).equals(b), n);
 });
 
+test('a medium item\'s task streams are kept with its build streams (#7023)', (t) => {
+  const w = streamWorld(t);
+  const bodies = {
+    'task-7-1-1.out.jsonl': Buffer.from('{"t":1}\n'),
+    'task-7-1-1.tally.jsonl': Buffer.from('{"n":1}\n'),
+    'task-7-2-3.out.jsonl': Buffer.from('{"t":2}\n'),
+  };
+  for (const [n, b] of Object.entries(bodies)) fs.writeFileSync(path.join(w.workers, n), b);
+  fs.writeFileSync(path.join(w.workers, 'plan-7-2.out.jsonl'), 'p\n');
+  const r = ws.keepBuildStreams(w.args);
+  assert.deepStrictEqual(r, { copied: 3, keptDir: path.join(w.dir, 'kept-streams', 'widgets-7-1') });
+  assert.deepStrictEqual(fs.readdirSync(r.keptDir).sort(), Object.keys(bodies).sort());
+  for (const [n, b] of Object.entries(bodies)) assert.ok(fs.readFileSync(path.join(r.keptDir, n)).equals(b), n);
+});
+
 test('AC6.1: a stream-named entry that is not a regular file is not followed or copied', (t) => {
   const w = streamWorld(t);
   fs.writeFileSync(path.join(w.workers, 'build-1-1.out.jsonl'), 'real\n');

@@ -491,4 +491,11 @@ function leadWithFailures(text, limit) {
 // never a line of the output: what a reader quoting the output must not count.
 const isBannerLine = (line) => { const l = String(line).trim(); return HEADER_LINE.test(l) || MORE_LINE.test(l) || TAIL_LINE.test(l); };
 
-module.exports = { createFailureCollector, composeFailingOutput, leadWithFailures, isBannerLine, MAX_NAME };
+// Every failure block of one output, each whole: a kept block counts its file name too, so twice the output holds them all.
+function blocksOf(output) {
+  const collector = createFailureCollector({ limit: Math.max(2 * output.length, 1) });
+  collector.feed(output);
+  return collector.result().blocks;
+}
+
+module.exports = { createFailureCollector, blocksOf, composeFailingOutput, leadWithFailures, isBannerLine, MAX_NAME };

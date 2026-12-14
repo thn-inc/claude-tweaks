@@ -322,6 +322,30 @@ test('inputs: missing, invalid and valid files', () => {
   assert.deepStrictEqual(report.readInputs(dir).weights, { ok: EXAMPLE_WEIGHTS });
 });
 
+const twoWorkers = () => [
+  withWorker({ tokens: { input: 0, output: M, cacheWrite: 0, cacheRead: 0 } }),
+  withWorker({ tokens: { input: M, output: 2 * M, cacheWrite: 0, cacheRead: 0 } }),
+];
+
+test('AC15.1: itemPoints equals weigh\'s sum over the same events', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'weights.json'), JSON.stringify(EXAMPLE_WEIGHTS));
+  const evs = twoWorkers();
+  const sum = [...report.weigh(evs, EXAMPLE_WEIGHTS).perEvent.values()].reduce((s, r) => s + r.points, 0);
+  assert.ok(sum > 0);
+  near(report.itemPoints({ dir, events: evs }), sum);
+});
+
+test('AC15.1: itemPoints is null with no weights file', () => {
+  assert.strictEqual(report.itemPoints({ dir: tmp(), events: twoWorkers() }), null);
+});
+
+test('AC15.1: itemPoints is null with an invalid weights file', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'weights.json'), '{}');
+  assert.strictEqual(report.itemPoints({ dir, events: twoWorkers() }), null);
+});
+
 // AC5.1. Scope (spec Planning Decisions): plugin/bin/ and tools/. Recall limits: a name reached through a computed
 // property or a string-built require is not seen; the scan reads the names as words in stripped text.
 const WEIGHTS_READERS = new Set(['plugin/bin/lib/engine/report.js', 'plugin/bin/lib/engine/shapes.js', 'plugin/bin/lib/engine/deputy-day.js']);
