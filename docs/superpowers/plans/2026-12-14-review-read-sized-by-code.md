@@ -1,0 +1,260 @@
+# Review read sized by code Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** On the medium route, size Review's read in tokens (whole, cut at file boundaries, or nothing when not even one file fits), turn each open review note into a plan task by code, read the notes' fix once on its own, and word the acceptance comment's Review line for it. The small route is unchanged.
+
+**Architecture:** A new pure module `plugin/bin/lib/engine/review-size.js` holds the sizing (through `sizeVisit`), the whole-file cut, and the note's task. `run-item.js`'s `reviewPhase` and `routePhase` branch on `cp.route === 'medium'`; the note's tasks are built by #7023's task loop (`taskPhase`, `taskTrip`, `splitPath`) as any task. New checkpoint keys record the read and the fix; a new optional event field `left` names the files a cut read did not read. `tools/engine-replay-score/score-item.js` mirrors the medium review through the same module.
+
+**Tech Stack:** Node 18+ CommonJS, `node --test`, the engine's `engine-world.js` / `run-item-harness.js` test world (real git, fake worker, fake test runner).
+
+**Spec:** `.claude-tweaks/pipelines/2026-12-14T124118-spec-7024/work/7024-spec.md` (record #7024). Builds on #7023 (One task a visit: `task.js`, `checkpoint.tasksOf`, `taskPhase`, `taskTrip`, `taskHold`) merged into this branch from its local ref.
+
+## Settled readings (record gaps; the record body is corrected to match)
+
+1. **Several notes in one read.** Each open note becomes its own task (appended in finding order), each is one item trip with its own `sent-back` event (`reason: "finding"`, that task's `task`). When the item's trips plus the open notes would pass `limits.medium.tripsPerItem`, no note makes a task and the item is held. The tasks of one read are built by #7023's loop, then the whole change's Test, then **one fix read of all of them together**: the diff from the commit Review read (`reviewFix.base`) to the commit after the last note task. `fixReads` (1) bounds the fix reads per change read.
+2. **A note's task must carry its note.** When a note task becomes current, its first visit's material is the item's material plus `finding` = that note (`findings.findingMaterial` over that one finding); #7023 otherwise resets material to `baseMaterial`.
+3. **What happens after the fix read.** Open findings still open after the fix read (the note again, or a new inside note) are set to state `listed` (left as is — the state `accept.js` already counts) and the item is `reviewed`; no task is made again.
+4. **Lifetime of the read records.** They are kept across a note task's own trips; cleared (so the changed change is read again, sized again) by a `change` answer's trip (`resetTrips`), a trip to a fresh branch, and any `tripBack` (the small path, which Merge's trips take).
+5. **A plan the note's task would make too long.** When `JSON.stringify` of the plan with the note tasks is over `limits.medium.plan`, no task is made and the item is held exactly like the trip-limit case.
+6. **No read at all.** When the fixed material alone leaves no room for the first file, no worker launches: `reviewLeft` = every file, `reviewed: true`, and nothing is merged into `findings.json`.
+
+## Global Constraints
+
+- Every new branch is guarded by `cp.route === 'medium'`; a small item's Review, its `diff-too-large` hold and `findings-over-limit` hold are unchanged, and `tests/bin-lib/engine/review.test.js` and `tests/bin-lib/engine/run-item.test.js` keep their expected values (no edit to an existing assertion).
+- `plugin/engine/process.json` and every brief stay byte-identical (the plan is checked against `limits.medium.plan`, not a `review.read` material limit), so no scoring stamp is staled.
+- The figures: `review.read` `context` 80,000 → `may` 40,000 at `sendShare` 0.5; `fit.charsPerToken` 3; `limits.medium` `reviewReads` 1, `fixReads` 1, `tripsPerItem` 6, `plan` 16,000. Read them from `proc`; never re-type them in code.
+- The characters-per-token ratio is `sizeVisit`'s alone: no code outside `visit-size.js`/`shapes.tokensFor` divides by `charsPerToken`.
+- A note's task title: the note's first sentence, at most 120 characters (`shapes.PLAN_TITLE_MAX`).
+- Quoted from `.claude/skills/engine-crash-and-signal-tests/SKILL.md`: "A new move goes through `mv`, never a checkpoint write followed by its own event append." · "When a new field joins the checkpoint, write its lifetime in its comment: which moves reset it, which keep it, and which count it. Then list every move that changes the visit or the branch (`hold` in `item-state.js`, Accept's question in `accept.js`, `askAgain` in `take-out.js`, `tripBack` with and without a fresh branch) and mark each against the field, and pin each move that resets or keeps it." · "For any key where empty is itself an answer, a read that throws faults the step; it never writes the empty value."
+- Quoted from `.claude/skills/versioned-contract-release-fixture/SKILL.md`: "add a new field, under a name the shape's map does not already hold" (`left` is not in `FIELD_TYPES.event`) · "`tests/bin-lib/engine/engine-files-doc.test.js` pins `docs/engine-files.md`'s tables and lines to the same exports, so a shape change updates the doc in the same commit." · "Its `tableRows` reads every `|` line under `## Event kinds` as a kind row, not only the first table's, so a new field's or object's keys there go in a bullet list, never a table". Never edit `tests/fixtures/engine/release-1/` or the `*_1` literals.
+- Quoted from `.claude/skills/engine-replay-harness/SKILL.md`: "A change to the order (a new trip reason, a new phase between Build and Test, a different round-trip limit) is made in the matching mirror in the same change." · "A decision the harness must take as the engine does ... goes into a shared engine module that both call." (`review-size.js` is that module.) `PARITY` records `judge-try.js` calls only; this change adds none, so it gains no case.
+- Guarded paths: `plugin/bin/lib/engine/**` stops at Merge for the maintainer.
+
+## Review Focus
+
+1. A diff whose files include a deleted, binary or C-quoted path: `splitDiff` names each piece by its real path and never drops or merges a piece (test in Task 1).
+2. A crash between writing the note tasks into `plan.json` and the moves that send them back: the restart appends nothing twice and spends each trip once (test in Task 6).
+3. A note task that fails its Test: it trips like any task and the fix read still reads from `reviewFix.base` (test in Task 7).
+4. A change answer after a hold at Review: the change is read again, sized again, with fresh read counts (test in Task 7).
+5. A note whose `where` holds a path outside the repository (`../x`, absolute): it is not a task file (test in Task 1).
+
+---
+
+### Task 1: The pure sizing, cut and note-task module
+
+**Role:** integration
+
+**Files:**
+- Create: `plugin/bin/lib/engine/review-size.js`
+- Test: `tests/bin-lib/engine/review-size.test.js`
+
+**Interfaces:**
+- Consumes: `sizeVisit({ proc, route, step, parts })` (`visit-size.js`); `findings.newSidePath` (export it if not exported); `shapes.PLAN_TITLE_MAX`; `fs` for existence.
+- Produces:
+  - `sizeReviewRead({ proc, diff, fixed })` → `{ diff, total, may, verdict, room }` where `diff` is the diff part's tokens, `total` all parts' tokens, `may` from `sizeVisit`, `verdict` `'whole'` | `'cut'`, and `room(chars) → boolean`: whether a diff of that many characters fits beside `fixed` (by calling `sizeVisit`). `diff` is a string or a number of characters; `fixed` is `[{ kind, chars }]` with kinds `brief`, `card`, `plan`, `finding`. Sizes on `route: 'medium'`, `step: 'review.read'`.
+  - `splitDiff(text)` → `[{ path, text }]`, one piece per `diff --git ` header, in the diff's order, pieces concatenating back to `text` exactly. `path`: the `+++ b/` path via `newSidePath`, else (a deletion) the `--- a/` path, else the header's `b/` side.
+  - `cutPieces(pieces, room)` → `{ kept: string, left: [path] }`: whole pieces in order while `room(keptChars + piece.text.length)`; from the first piece that does not fit, every later piece is left too (no skipping ahead).
+  - `cutDiff(diff, room)` = `cutPieces(splitDiff(diff), room)`.
+  - `noteTask(finding, plan, { workDir, built = [], fileExists })` → a plan task `{ n, title, files, doneWhen: [], tests: [], after, needs: [] }`; `fileExists(rel)` defaults to an `fs.statSync` file check under `workDir`.
+
+- [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/review-size.test.js` (proc = `shapes.loadProcess()`):
+  - `AC1.1: 60,000 diff characters and 42,000 fixed are 20,000 + 14,000 = 34,000 tokens, whole under may 40,000`: `sizeReviewRead({ proc, diff: 60000, fixed: [{ kind: 'brief', chars: 3000 }, { kind: 'card', chars: 3000 }, { kind: 'plan', chars: 30000 }, { kind: 'finding', chars: 6000 }] })` deep-equals `{ diff: 20000, total: 34000, may: 40000, verdict: 'whole' }` on those keys.
+  - `a read over may is cut`: diff 90,000 with the same fixed → `verdict: 'cut'`; `room(78000)` true, `room(78003)` false.
+  - `AC6.1/AC6.2: cutDiff keeps whole files in order until the next would not fit`: three file pieces of 30, 40, 20 characters and `room = (c) => c <= 75` → `kept` is exactly the first piece's text, `left` names files 2 and 3 (the third would fit alone but is not sent: no skipping); no piece appears partly.
+  - `splitDiff round-trips and names deleted, binary and quoted paths`: a diff with an edit of `src/a.js`, a deletion of `src/gone.js` (`+++ /dev/null`), a binary `img/x.png` (no `+++` line) and `"b/sp\303\251c.js"` → paths `['src/a.js', 'src/gone.js', 'img/x.png', 'spéc.js']` and `pieces.map(p => p.text).join('') === text`.
+  - `AC3.1: a note naming src/a.js:12 and a missing file, with src/b.js in its text`: finding `{ where: 'src/a.js:12', text: 'Guard the empty case. See `src/b.js` and `src/missing.js`.' }`, a plan of 3 tasks with tasks 1 and 2 built (`built: [1, 2]` passed as `{ built }` in the third argument), `fileExists` true for `src/a.js`, `src/b.js` → `{ n: 4, title: 'Guard the empty case.', files: ['src/a.js', 'src/b.js'], doneWhen: [], tests: [], after: [1, 2], needs: [] }`.
+  - `AC3.2: a note naming no existing file gets the last task's files`: `files` equals `plan.tasks[plan.tasks.length - 1].files`.
+  - `a where outside the repository is never a task file`: `../x.js`, `/etc/passwd` with `fileExists` returning true → not in `files`.
+  - `a title is the first sentence, at most 120 characters`: a 300-character sentence → title length 120; `noteTask(...)` validates with `shapes.validatePlan({ v: 1, tasks: [...plan.tasks, task] }, { doneWhenCount: 5 })` → ok.
+
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/review-size.test.js` — Expected: FAIL, cannot find module `review-size`.
+
+- [ ] **Step 3: Implement** `review-size.js` with the interfaces above. `noteTask`'s third argument is `{ workDir, built = [], fileExists }`: `after` = `built` sorted (every built task). `files`: the `where` path (a trailing `:N` or `:N-M` dropped, as `door.js` `keyFilesOf` drops it), then each backticked path in `text` (same suffix rule), in that order, de-duplicated, kept only when repository-relative (`shapes`'s repo-relative test that `validatePlan` uses) and existing. First sentence: text up to and including the first `. `/`.\n`/end, trimmed, cut to 120.
+
+- [ ] **Step 4: Run** the test file — Expected: PASS.
+
+- [ ] **Step 5: Commit** `git add plugin/bin/lib/engine/review-size.js tests/bin-lib/engine/review-size.test.js` (plus `findings.js` if its export changed) — `Add review-size — a review read sized by sizeVisit, cut at whole files, and a note made a task (#7024)`.
+
+### Task 2: The event field `left` and the checkpoint's review keys
+
+**Role:** integration
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/shapes.js` (`FIELD_TYPES.event`, `validateEvent`)
+- Modify: `plugin/bin/lib/engine/checkpoint.js` (the additive-key validators beside `tasks`, line ~113, and the header comment at line ~17-21)
+- Modify: `docs/engine-files.md` (`## The medium route's events` and the checkpoint additive-key paragraph ~line 377)
+- Test: `tests/bin-lib/engine/shapes.test.js`
+- Test: `tests/bin-lib/engine/checkpoint.test.js`
+
+**Interfaces:**
+- Produces: event field `left: string[]`, allowed only on a `finished` event at `review.read`. Checkpoint additive keys, each optional:
+  - `reviewLeft: string[]` — the change's files the read did not read (present only after a cut or a no-room read).
+  - `reviewFiles: integer >= 0` — the change's file count at the change read.
+  - `reviewReads: { change: integer >= 0, fix: integer >= 0 }` — reads routed for the change and for its fix.
+  - `reviewFix: { base: string, notes: [{ id: string, n: integer >= 1 }], sent: integer >= 0 }` — the commit Review read, each note's finding id and its task number, and how many of their trips are taken (`sent <= notes.length`).
+  Each key's comment states its lifetime per Settled reading 4.
+
+- [ ] **Step 1: Write the failing tests**: in `shapes.test.js` — `AC5.1: a cut read's finished event at review.read carries left and validates` (an event like the example `finished` review event plus `left: ['src/b.js']` → ok), `AC5.2: validateEvent fails left: "x"` (error names `left`), `left: [3]` fails, `left on a started event` fails. In `checkpoint.test.js` — each new key accepted in its shape and refused when wrong (`reviewFix.sent` over `notes.length`, `reviewReads.change` negative, `reviewLeft: 'x'`); a checkpoint without them still validates.
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/shapes.test.js tests/bin-lib/engine/checkpoint.test.js` — Expected: the new cases FAIL.
+- [ ] **Step 3: Implement**: `left: ['array']` in `FIELD_TYPES.event` under a `// the medium route's review read (#7024)` comment; in `validateEvent`, beside the `task` check: elements must be strings, and the event must be `finished` at `review`/`read`. The four checkpoint validators beside `tasks`. Document the field (bullet list, never a table) and the keys in `docs/engine-files.md`.
+- [ ] **Step 4: Run** the two files plus `node --test tests/bin-lib/engine/engine-files-doc.test.js tests/bin-lib/engine/release-compat.test.js` — Expected: PASS.
+- [ ] **Step 5: Commit** — `Add the review read's left field and the checkpoint's review keys (#7024)`.
+
+### Task 3: One file's diff in the working copy
+
+**Role:** integration
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/workspace.js` (beside `diffText`)
+- Test: `tests/bin-lib/engine/workspace.test.js`
+
+**Interfaces:**
+- Consumes: the existing `changedFiles({ exec, github, workDir, base, tree })` (diff-tree accepts a commit as `tree`) for the file list.
+- Produces: `fileDiff({ exec, github, workDir, base, commit, path })` → string: `diffText`'s flags with `-- <path>`; throws `WorkspaceError('too-large')` on `ENOBUFS`, `git-failed` otherwise, and refuses a `path` that is empty or starts with `-`.
+- [ ] **Step 1: Write the failing tests**: in a repo with two changed files, `fileDiff` for each equals that file's piece of `diffText` (by `splitDiff` from Task 1); `changedFiles({ base, tree: commit })` lists both; an exec returning `{ error: 'ENOBUFS' }` throws `too-large`; `path: '-x'` throws.
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/workspace.test.js` — Expected: new cases FAIL.
+- [ ] **Step 3: Implement** `fileDiff` and export it.
+- [ ] **Step 4: Run** — Expected: PASS.
+- [ ] **Step 5: Commit** — `Read one file's diff in the working copy (#7024)`.
+
+### Task 4: Review's input on the medium route
+
+**Role:** integration
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/review.js` (`reviewInput`, `runReview`)
+- Test: `tests/bin-lib/engine/review.test.js` (new cases only)
+
+**Interfaces:**
+- Produces: `reviewInput({ proc, brief, card, material, route })` and `runReview({ ctx, try, material, openIds, signal, route })`; `route` defaults to `'small'` (today's behavior, byte for byte). On `'medium'`: the `diff` kind is not checked against `material.diff` (the caller sized it), a `plan` kind is checked against `proc.limits.medium.plan`, and the sections go in the order diff, plan, finding, earlier-try. `reviewInput` also returns `sizes` with the `plan` kind's size, so the caller can size the fixed parts from it.
+- [ ] **Step 1: Write the failing tests**: `a medium read is handed a diff of 60,001 characters` (no refusal; the text holds it); `a medium read carries the plan as material after the diff`; `a medium plan over limits.medium.plan is refused`; `a small read of 60,001 is still refused` (new case; existing ones untouched).
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/review.test.js` — Expected: new cases FAIL.
+- [ ] **Step 3: Implement**: limits for `checkLimits`/`materialSections` on medium = `{ ...step.material, diff: Infinity, plan: proc.limits.medium.plan }` (or equivalent); nothing changes when `route` is not `'medium'`.
+- [ ] **Step 4: Run** — Expected: PASS, every existing case unchanged.
+- [ ] **Step 5: Commit** — `Hand a medium review read the plan, its diff sized by the caller (#7024)`.
+
+### Task 5: The medium route's sized change read
+
+**Role:** judgment
+**Review risk:** high
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/run-item.js` (`reviewPhase` ~line 1230; `afterWorker` ~line 613 for `left`)
+- Test: `tests/bin-lib/engine/run-item-review-medium.test.js` (new, in place of the record's `run-item-plan.test.js`, whose harness stops at Plan; its own `mediumAtReview` helper built like `run-item-task.test.js`'s `mediumAtCheck`, on `engine-world.js` and `run-item-harness.js`)
+
+**Interfaces:**
+- Consumes: Task 1 (`sizeReviewRead`, `splitDiff`, `cutPieces`), Task 2 keys, Task 3 `fileDiff`/`changedFiles`, Task 4 `runReview({ route })`; `writtenPlan(s)`, `readText` of `plan.json`.
+- Produces: `mediumRead(s, cp, { base, commit, card, finding })` → `{ material, left, files }` | `{ none: true, left, files }` (used again by Task 7's fix read). `afterWorker(..., { left })` puts `left` on the `finished` event when non-empty.
+
+Behavior on `cp.route === 'medium'` (a change read: `reviewReads.change < limits.medium.reviewReads`): read `diffText(base, commit)`; on `too-large`, pieces = `changedFiles` then `fileDiff` per file (a file whose own diff is `too-large` does not fit). Fixed parts: brief (the review brief filled), card (`cp.startCard` or the `#{n} {title}` slot), plan (the bytes of `plan.json`), finding (open findings' material). Whole → `material.diff` the whole text. Cut → `kept`, `reviewLeft` = `left` written with the worker's start (in `startWorker`'s `extra`), `left` on the `finished` event. No room for the first file → no launch: one `put` of `{ reviewLeft: every file, reviewFiles, reviewReads: { change: 1, fix: 0 }, reviewed: true }` and a said line. `reviewFiles` is written at the read. No `diff-too-large` hold on this route.
+
+- [ ] **Step 1: Write the failing tests**:
+  - `AC7.1: a medium diff over 60,000 characters that fits in tokens is read whole`: one review launch, its input holds the whole diff, no `held` event, no `left` on the `finished` event.
+  - `AC8.1: a medium diff that does not fit is read cut`: one launch whose diff material is the kept files only; `cp.reviewLeft` names the rest; the `finished` event at `review.read` carries that `left` and every event validates.
+  - `AC4.1: a first file that alone does not fit launches no review`: no launch, `reviewLeft` = every file, `reviewed: true`.
+  - `a diff git cannot hand back in one piece is read file by file`: an exec seam returning `ENOBUFS` for the whole `git diff` → a launch over the per-file pieces.
+  - `AC11.1: a small item of 60,001 diff characters is still held diff-too-large`.
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/run-item-review-medium.test.js` — Expected: FAIL.
+- [ ] **Step 3: Implement** the medium branch in `reviewPhase` and `left` in `afterWorker`. Size the fixed parts from `reviewInput`'s `sizes` (Task 4) with an empty diff, so the sizing counts the bytes actually sent.
+- [ ] **Step 4: Run** the new file and `node --test tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/run-item-task.test.js` — Expected: PASS.
+- [ ] **Step 5: Commit** — `Size the medium route's review read in tokens and cut it at whole files (#7024)`.
+
+### Task 6: A note made a task, a trip of the item
+
+**Role:** judgment
+**Review risk:** high
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/run-item.js` (`routePhase` ~line 1307; `taskPhase` ~line 759 where a task becomes current; a new `noteTrips(s, cp, doc)`)
+- Modify: `plugin/bin/lib/engine/holds.js` (`testHoldFound`: no ` · done-when line` part when the task has none)
+- Test: `tests/bin-lib/engine/run-item-review-medium.test.js`, `tests/bin-lib/engine/holds-task.test.js`
+
+**Interfaces:**
+- Consumes: `noteTask` (Task 1), `reviewFix`/`reviewReads` (Task 2), `checkpoint.tasksOf`, `planMod.writePlan`, `writtenPlan`, `hold`.
+- Produces: on medium with open notes after a change read: `plan.json` gains one task per open note; one `sent-back` event per note task (`{ kind: 'sent-back', station: 'review', step: 'read', to: 'build', reason: 'finding', task: { n, of } }`); `tasks.itemTrips` +1 per note, the new task's `trips` 0; the last move sets `tasks.current` = the first note task, `last: { ...TASK, try: 0 }`, `reviewReads.change: 1`; `reviewFix` = `{ base: cp.commit, notes, sent }`.
+
+Order, for a restart at any point: (1) `put` `reviewFix` with `sent: 0` (task numbers = plan length + 1 …); (2) write `plan.json` only if it does not already end with those tasks (plan length = first note n − 1 → append; = last note n → skip); (3) one `mv` per note from `sent`, each bumping `itemTrips` and `sent`, the last one also moving `last`/`current`. `routePhase` on resume with `reviewFix.sent < notes.length` continues at (2). Before (1): when `itemTrips + open notes > tripsPerItem`, or the plan with the notes' tasks is over `limits.medium.plan`, hold: `hold(s, { reason: 'third-trip-back', where: READ, cause: 'finding', found, checked })` (today's offers for `finding`: change and stop). When a note task becomes current in `taskPhase`, its material is `{ ...baseMaterial(s), finding: [that note's findingMaterial entry] }`.
+
+- [ ] **Step 1: Write the failing tests**:
+  - `AC9.1/AC9.2/AC9.3: a reply with one open note naming two existing files`: `plan.json` gains one task with those two files; the next launch is `build.task` named for that task; exactly one `sent-back` with `reason: "finding"` and `task: { n: 6, of: 6 }` (for a 5-task plan); the task visit's input holds the note's text.
+  - `AC2.1: a note on an item already at 6 trips`: no task, `plan.json` unchanged, a `held` event with `reason: 'third-trip-back'` at `review.read`.
+  - `two notes are two tasks and two trips`: plan +2, two `sent-back` events, `itemTrips` +2; the second note task's first visit holds the second note.
+  - `a kill after plan.json is written and before the sent-back moves`: `secondEngine` over the folder → plan +1 once, one `sent-back`, `itemTrips` +1 once.
+  - In `holds-task.test.js`: `a task with no done-when line has no done-when part`.
+- [ ] **Step 2: Run** both files — Expected: new cases FAIL.
+- [ ] **Step 3: Implement** `noteTrips` and the `routePhase` medium branch (the small branch's `tripBack` call untouched), the material on a note task becoming current, and the `testHoldFound` guard.
+- [ ] **Step 4: Run** the two files plus `run-item-task.test.js` and `holds.test.js` — Expected: PASS.
+- [ ] **Step 5: Commit** — `Make each review note on the medium route a task of its own, one trip each (#7024)`.
+
+### Task 7: One read of the fix, and what is left as is
+
+**Role:** judgment
+**Review risk:** high
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/run-item.js` (`reviewPhase`, `routePhase`, `taskTrip` ~line 865, `tripBack` ~line 144)
+- Test: `tests/bin-lib/engine/run-item-review-medium.test.js`
+
+**Interfaces:**
+- Consumes: `mediumRead` (Task 5), `reviewFix`, `reviewReads`.
+- Produces: a fix read when `reviewFix` is set, every note task is built, and `reviewReads.fix < limits.medium.fixReads`: diff `reviewFix.base..cp.commit`, sized and cut by `mediumRead`, card = the note tasks' plan entries (JSON, one per line), plan, finding = the notes still open. Its routing: merge the pass and file outside defects as today, then set every finding still `open` to `listed`, `reviewReads.fix: 1`, `reviewed: true`. A fix read's cut does not overwrite the change read's `reviewLeft`/`reviewFiles` (it rides only on its own `finished` event). `taskTrip` clears `reviewFix`, `reviewReads`, `reviewLeft`, `reviewFiles` (removed from the checkpoint) when `resetTrips` or a fresh branch; `tripBack` clears them always.
+
+- [ ] **Step 1: Write the failing tests**:
+  - `AC9.4/AC9.5: the next review launch's diff is that task's change only, and a reply with no note makes the item reviewed`.
+  - `AC10.1: a note left after its fix's read is not made a task again`: the fix read's reply keeps the note open → no new task, the finding's state is `listed`, `reviewed: true`.
+  - `a note task that fails its Test once still reads from reviewFix.base`.
+  - `a change answer after a hold at Review reads the change again`: after the AC2 hold and `/answer change`, the next Review is a change read with fresh counts.
+- [ ] **Step 2: Run** — Expected: FAIL.
+- [ ] **Step 3: Implement** as above; list in the four keys' comments the moves that keep or clear them (Global Constraints' quote).
+- [ ] **Step 4: Run** the new file, `run-item.test.js`, `run-item-task.test.js` — Expected: PASS.
+- [ ] **Step 5: Commit** — `Read the notes' fix once on its own, and leave a note found there as is (#7024)`.
+
+### Task 8: The acceptance comment's Review line on the medium route
+
+**Role:** integration
+
+**Files:**
+- Modify: `plugin/bin/lib/engine/accept.js` (`factLines` ~line 118, and its gather ~line 262-306)
+- Test: `tests/bin-lib/engine/accept.test.js` (new cases)
+
+**Interfaces:**
+- Produces: `factLines({ ..., reviewRead })` where `reviewRead` is `null` (small route: today's line, byte for byte) or `{ of, left: [paths], fixed: k }`. The gather builds it from the checkpoint (`reviewFiles`, `reviewLeft`) and `findings.json` (`fixed` = findings whose id is in `reviewFix.notes` and whose state is `fixed`) when `cp.route === 'medium'`.
+
+The line: `Review: {read}{ · fixed part}{ · notes part}. {filed}.` where `{read}` = `the whole change in one read` (no `left`) or `{of − left.length} of {of} files read in one read; not read: {left joined with ", "}`; the fixed part only when `k > 0`: `1 note made a task and fixed` / `{k} notes made tasks and fixed`; the notes part is today's (`no note left as is` or `{k} note(s) left as is: {texts}`); `{filed}` today's.
+
+- [ ] **Step 1: Write the failing tests** (AC4.2, AC8.1's comment half, AC10.1's comment half) with exact strings: `"Review: the whole change in one read · no note left as is. No defect found outside this item."`; `"Review: the whole change in one read · 1 note made a task and fixed · no note left as is. No defect found outside this item."`; `"Review: the whole change in one read · 1 note left as is: Guard the empty case. No defect found outside this item."`; `"Review: 0 of 3 files read in one read; not read: src/a.js, src/b.js, src/c.js · no note left as is. No defect found outside this item."`; a small route's line unchanged.
+- [ ] **Step 2: Run** `node --test tests/bin-lib/engine/accept.test.js` — Expected: new cases FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** — Expected: PASS, existing cases unchanged.
+- [ ] **Step 5: Commit** — `Word the medium route's Review line — what one read covered and the notes made tasks (#7024)`.
+
+### Task 9: The score tool replays this station on the medium route
+
+**Role:** integration
+
+**Files:**
+- Modify: `tools/engine-replay-score/score-item.js` (the Review block ~line 539-565; `reviewTries`)
+- Test: `tests/engine-replay-score/score-item.test.js`
+
+**Interfaces:**
+- Consumes: `sizeReviewRead`, `cutDiff`, `noteTask` (Task 1), `runReview({ route })` (Task 4), and the medium build loop the harness already runs for #7023.
+- Produces: on `route === 'medium'`: the change read sized and cut as `reviewPhase` does (no `diff-too-large`), each open note made a task through `noteTask` and built by the harness's task loop as a trip, then one fix read of that change; a note left after it is `listed`. Each mirror comment names the engine function it follows. The small route's path unchanged.
+
+- [ ] **Step 1: Write the failing test**: `AC12.1/AC12.2: --route medium over a one-item set with a fake launcher runs the sized review read, a note's task and the read of its fix` — the fake reviewer returns one open note on its first read and none on the second; assert launch names in order include the review read, a `task-` launch for the note's task, then a second review read whose input diff is the fix only; and the same set without `--route medium` makes no task launch.
+- [ ] **Step 2: Run** `node --test tests/engine-replay-score/score-item.test.js` — Expected: FAIL.
+- [ ] **Step 3: Implement** the mirror.
+- [ ] **Step 4: Run** the file and `node --test tests/engine-replay-score/cli.test.js tests/bin-lib/engine/scored-stamp.test.js` — Expected: PASS (the stamp is untouched: no brief or process data changed).
+- [ ] **Step 5: Commit** — `Replay the medium review read, a note's task and the fix read in the score tool (#7024)`.
+
+### Task 10: Correct the record body to the settled readings
+
+**Role:** transcription
+
+**Files:**
+- Modify: `.claude-tweaks/pipelines/2026-12-14T124118-spec-7024/work/7024-spec.md`
+
+Also GitHub issue #7024's body, written with gh issue edit's --body-file from a file the Write tool wrote.
+
+- [ ] **Step 1:** Add a `## Settled at build` section after `## Gotchas` with Settled readings 1-6 (one line each), and change the Deliverable sentence "after a note's task is built and tested ..., Review reads only that fix's change" to "after the note tasks a read made are built and tested, Review reads their change once, together".
+- [ ] **Step 2:** `gh issue view 7024 --json body` shows the new section; commit the spec copy — `Record the settled readings in #7024's spec (#7024)`.
