@@ -19,14 +19,14 @@ Scope keywords: itemPoints, planLines
 - Route line on medium, exactly: `Medium route · {S} stations, {T} tasks, {trips}, {restarts} · {W} workers` then a separate line `  · {P} points` (P = `points.toFixed(2)`) or `  · points not known` when points are `null`.
 - On the medium route only, the trip reason `finding` reads `a finding`; every other reason keeps `-` → space.
 - `T` = the `task.of` of the LAST event (file order) whose `task` is an object with an integer `of`; 0 when none (`0 tasks`). Never read from `plan.json`.
-- Plan line: `The plan: 1 {title} · 2 {title} · ...`; each title → `holds.publicWords(s.scrub, title)` (that is scrub → `redactOrWithhold` → `holds.modelWords`), `null` → `a title whose text cannot be shown`, then `files.collapse(t, 80)`. Wrapped at 110 characters (indent counted), two-space indent on each continuation line, breaking only at a space and never directly after a `·` (each `·` stays on the line of the task number after it). This reproduces walk 1's drawing exactly (see Task 2's test). The record's Deliverable said "breaking only before a ·"; the drawing (AC1) breaks inside a title at a space — this plan follows AC1 and the record body is corrected to match.
+- Plan line: `The plan: 1 {title} · 2 {title} · ...`; each title → `holds.publicWords(s.scrub, title)` (that is scrub → `redactOrWithhold` → `holds.modelWords`), `null` → `plan.CANNOT_SHOW` (`'a text that cannot be shown'`, the placeholder `scrubPlan` already stores — plan-review answer 2, Reading B, so the comment shows one wording), then `files.collapse(t, 80)`. Wrapped at 110 characters (indent counted), two-space indent on each continuation line, breaking only at a space and never directly after a `·` (each `·` stays on the line of the task number after it). This reproduces walk 1's drawing exactly (see Task 2's test). The record's Deliverable said "breaking only before a ·"; the drawing (AC1) breaks inside a title at a space — this plan follows AC1 (plan-review answer 1, Reading A) and the record body was corrected to match.
 - Plan line left out entirely when `plan.json` is missing, does not validate, `admit.json` cannot be read, or any read throws; the rest of the comment unchanged.
 - The "Review:" line wording on the medium route is NOT this record's (#7024) — do not touch it.
 - `plugin/bin/lib/engine/**` is guarded (merge stops for the maintainer) — no workaround.
 
 ## Review Focus
 
-1. A title entirely withheld by redaction (`publicWords` → null) — expect the placeholder `a title whose text cannot be shown`, never an empty `3 ` entry. (Task 3 test.)
+1. A title entirely withheld by redaction (`publicWords` → null) — expect the placeholder `plan.CANNOT_SHOW` (`'a text that cannot be shown'`), never an empty `3 ` entry. (Task 3 test.)
 2. `plan.json` present but invalid, or `admit.json` absent — expect no plan line and no throw; the route line still shows the task count. (Task 3 test.)
 3. `weights.json` present but invalid JSON or failing `validateWeights` — expect `  · points not known`. (Task 1 test for `itemPoints` returning null.)
 4. A title carrying `@someone` — expect the posted line neutralized (`holds.quiet` already runs over the whole body; assert `@\u200B`). (Task 3 test.)
@@ -98,7 +98,7 @@ Scope keywords: itemPoints, planLines
   - `AC2.1: with no weights file the points line reads "  · points not known"`.
   - `AC3.1: a plan of 12 tasks prints every title, wrapped, and no line of the comment's plan block is longer than 110 characters` (through `gather`).
   - `AC4.2: with no plan.json the comment has no plan line and its route line still shows the task count`; also `an invalid plan.json — no plan line, no throw` (e.g. `{ v: 2 }`).
-  - `a title withheld by redaction prints the placeholder` — use a title `publicWords` withholds (look at `plugin/bin/lib/walkthrough/redact.js` for a pattern that withholds, e.g. a token-shaped secret) → `'a title whose text cannot be shown'`.
+  - `a title withheld by redaction prints the placeholder` — use a title `publicWords` withholds (look at `plugin/bin/lib/walkthrough/redact.js` for a pattern that withholds, e.g. a token-shaped secret) → `plan.CANNOT_SHOW` (`'a text that cannot be shown'`).
   - `a title with @someone is neutralized` → the posted plan line contains `'@\u200Bsomeone'`.
   - `a title over 80 characters is cut` → `files.collapse`'s cut form appears, not the full title.
   - `the stand-in's comment prints the same route, points and plan lines` — `accept.standInComment(s, facts, 1, 'mark')` with `facts = gather(...)` contains the same three-plus lines.
