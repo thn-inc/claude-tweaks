@@ -167,6 +167,15 @@ function readJson(text, validate) {
   return checked.ok ? { ok: parsed } : { invalid: checked.errors.join('; ') };
 }
 
+// One item's points through the weights in `dir`: the sum of weigh's per-event points over `events`; null with no valid weights file.
+function itemPoints({ dir, events }) {
+  const weights = readJson(files.readText(path.join(dir, 'weights.json')), shapes.validateWeights);
+  if (!weights.ok) return null;
+  let sum = 0;
+  for (const row of weigh(events, weights.ok).perEvent.values()) sum += row.points;
+  return sum;
+}
+
 function readInputs(dir, { readText = files.readText } = {}) {
   return {
     eventsText: readText(path.join(dir, 'events.jsonl')) ?? '',
@@ -1038,4 +1047,4 @@ function countedEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, itemPoints, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
