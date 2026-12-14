@@ -8,7 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf } = require('../../../plugin/bin/lib/engine/plan-check');
 
 const proc = shapes.loadProcess();
 const aTask = (n, over = {}) => ({ n, title: `task ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: [], needs: [], ...over });
@@ -59,6 +59,11 @@ test("AC4.2: a protected name or a scored file gives back with the door's reason
   assert.deepStrictEqual(scored, { kind: 'give-back-path', task: 2, file: 'plugin/engine/briefs/plan.md', reason: 'scored-file', words: 'a scored file' });
 });
 
+test("a reason the door names that has no words is refused, never given back with words undefined", () => {
+  const unknown = () => ({ path: 'src/a.js', reason: 'mystery' });
+  assert.throws(() => check({ pathReason: unknown }), { message: 'checkPlan: mystery is not a state the plan check knows; add it to the closed set' });
+});
+
 test('largeWords: no-split-left names the Plan sentence at plan and the Build sentence at build; over-tasks renders limits.medium.tasks', () => {
   assert.strictEqual(largeWords('no-split-left', proc), 'a task does not fit a visit and the planner has no split left');
   assert.strictEqual(largeWords('no-split-left', proc, 'plan'), 'a task does not fit a visit and the planner has no split left');
@@ -72,7 +77,8 @@ test('largeWords: no-split-left names the Plan sentence at plan and the Build se
     'over-tasks': 'the plan needs more than 8 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling',
     'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a task does not fit a visit and the planner has no split left',
   });
-  assert.throws(() => largeWords('huge', proc), /checkPlan: huge is not a state the plan check knows/);
+  assert.throws(() => largeWords('huge', proc), { message: 'largeWords: huge is not a state the plan check knows; add it to the closed set' });
+  assert.throws(() => largeWords('no-split-left', proc, 'merge'), { message: 'largeWords: merge is not a state the plan check knows; add it to the closed set' });
 });
 
 test('AC5.1: needs network gives back', () => {
@@ -185,4 +191,28 @@ test("a reply whose after names the replaced task's old number past the split is
   assert.deepStrictEqual(r.plan.tasks[4].after, [2, 3, 4]);
   assert.deepStrictEqual(r.plan.tasks[5].after, [1, 5]);
   assert.deepStrictEqual(r.plan.tasks[0], SPLIT_PLAN.tasks[0]); // earlier tasks are untouched
+});
+
+test("replanOf: the replan's missing text names each done-when line, then each task with no file, and its plan end", () => {
+  assert.deepStrictEqual(replanOf({ doneWhen: [3, 5], noFiles: [2] }, proc), {
+    text: 'The last plan left done-when line 3 to no task.\nThe last plan left done-when line 5 to no task.\nTask 2 names no files.',
+    end: { outcome: 'ended', reason: 'replan', card: 'invalid' },
+  });
+});
+
+test("replanOf: a text over plan.write's missing material limit names lines up to the limit, then how many more", () => {
+  const limit = proc.stations.plan[0].material.missing;
+  const many = { doneWhen: Array.from({ length: 200 }, (_, i) => i + 1), noFiles: [1, 2] };
+  const { text } = replanOf(many, proc);
+  assert.ok(text.length <= limit, `${text.length} > ${limit}`);
+  const lines = text.split('\n');
+  assert.strictEqual(lines[0], 'The last plan left done-when line 1 to no task.');
+  const named = lines.length - 1;
+  assert.strictEqual(lines[named], `And ${202 - named} more.`);
+  // the limit is the process data's: a smaller one names fewer lines
+  const small = { ...proc, stations: { ...proc.stations, plan: proc.stations.plan.map((s, i) => (i === 0 ? { ...s, material: { ...s.material, missing: 120 } } : s)) } };
+  assert.deepStrictEqual(replanOf(many, small).text.split('\n'), ['The last plan left done-when line 1 to no task.', 'The last plan left done-when line 2 to no task.', 'And 200 more.']);
+  // a text that fits is never cut
+  const exact = replanOf({ doneWhen: [1, 2], noFiles: [] }, proc).text;
+  assert.strictEqual(replanOf({ doneWhen: [1, 2], noFiles: [] }, { ...small, stations: { ...small.stations, plan: small.stations.plan.map((s, i) => (i === 0 ? { ...s, material: { ...s.material, missing: exact.length } } : s)) } }).text, exact);
 });

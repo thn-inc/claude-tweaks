@@ -61,6 +61,8 @@ test('the Plan large form names its cause, keeps the Build large form, and reads
   const lines = c.split('\n');
   assert.strictEqual(lines[0], 'The engine gives this item back: the plan needs more than 8 tasks.');
   assert.strictEqual(lines[1], '  Nothing was built.');
+  assert.strictEqual(lines[2], '  Spent 0.50 points. The engine has released its claim.');
+  assert.strictEqual(lines[lines.length - 1], '<!-- engine-given-back r#9 large -->');
   assert.ok(c.includes('Otherwise the planner gives\n  it back again, for the price of another plan.'));
   assert.strictEqual(mk.readGivenBack(c).need, 'large');
   const build = gb.givenBackComment({ where: 'build', need: 'large', words: 'ignored', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });

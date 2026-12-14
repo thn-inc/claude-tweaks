@@ -230,6 +230,18 @@ test('AC11: planState written with a valid plan.json reaches the unknown-step fa
   unknownStep(await go(w));
 });
 
+test('a plan that passes the check leaves no plan end and no plan restart count for the task phase', async (t) => {
+  const restarts = { 'plan.write': 1, 'plan.split': 1, silences: 1, 'build.implement': 1 };
+  const ends = [{ outcome: 'ended', reason: 'invalid', card: 'invalid' }];
+  const w = await mediumAt(t, { patch: { last: { station: 'plan', step: 'write', try: 2 }, planState: 'written', ends, restarts } });
+  planMod.writePlan(w.itemDir, aPlan());
+  unknownStep(await go(w));
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
+  assert.deepStrictEqual(cp.ends, []);
+  assert.deepStrictEqual(cp.restarts, { 'build.implement': 1 });
+});
+
 test('AC12: the plan is written scrubbed: a home path reads ~, a withheld title reads as a text that cannot be shown', async (t) => {
   const w = await mediumAt(t);
   const plan = aPlan(2);
@@ -443,6 +455,7 @@ test('AC3.1 run: a replan sends the planner what is missing and the second plan 
   const cp = w.cp();
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
   assert.strictEqual(cp.planEnds, undefined);
+  assert.deepStrictEqual(cp.ends, [], 'the plan that passed on try 2 leaves no plan end for the task phase');
   assert.strictEqual(checkpointMod.readMaterial(w.itemDir).missing, undefined, 'a passed plan drops what the last one missed');
 });
 
@@ -455,7 +468,7 @@ test('AC11.1: a replan with the plan.write tries used holds the item no-valid-ca
   const held = w.events().filter((e) => e.kind === 'held');
   assert.deepStrictEqual(held.map((e) => [e.reason, e.station, e.step]), [['no-valid-card', 'plan', 'write']]);
   assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['replan']);
-  assert.deepStrictEqual(w.cp().ends.map((e) => e.reason), [w.cp().ends[0].reason, 'replan']);
+  assert.deepStrictEqual(w.cp().ends, [{ outcome: 'ended', reason: null, card: 'invalid' }, { outcome: 'ended', reason: 'replan', card: 'invalid' }]);
   noBuildTask(w);
 });
 
@@ -499,7 +512,7 @@ test('AC12.1 run: every event the plan check writes validates', async (t) => {
   for (const run of RUNS) {
     const { w } = await runOf(t, run);
     const at = planEvents(w);
-    assert.ok(at.some((e) => e.step === 'check' || e.step === 'split') || run.name === 'replan with no try left', run.name);
+    assert.ok(at.some((e) => e.step === 'check' || e.step === 'split'), run.name);
     for (const e of at) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, `${run.name}: ${JSON.stringify(e)}`);
   }
 });
@@ -563,6 +576,7 @@ test('AC6.1 AC6.2 run: task 2 does not fit, one split of two smaller tasks, the 
   assert.strictEqual(cp.splits, 1);
   assert.strictEqual(cp.splitting, undefined);
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
+  assert.deepStrictEqual(cp.ends, []);
   const written = JSON.parse(fs.readFileSync(planFile(w), 'utf8'));
   assert.deepStrictEqual(written.tasks.map((x) => x.title), ['task 1', 'task 2a', 'task 2b', 'task 3', 'task 4']);
   assert.deepStrictEqual(written.tasks.map((x) => x.n), [1, 2, 3, 4, 5]);
@@ -609,6 +623,7 @@ test('AC10.1: a split reply that is not JSON, then one that is: two plan.split l
   assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=ended', 'started:split#2', 'finished:split#2=passed']);
   assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
   assert.strictEqual(w.cp().splits, 1);
+  assert.deepStrictEqual(w.cp().ends, [], "the split's failed try is not carried into the task phase");
 });
 
 test('AC10.2: two invalid split replies hold the item no-valid-card at plan · split and no build.task visit starts', async (t) => {

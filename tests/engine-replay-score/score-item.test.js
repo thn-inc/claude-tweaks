@@ -1423,7 +1423,43 @@ test('a plan that leaves a task with no file is replanned, with the missing text
   const never = planLauncher({ reply: () => JSON.stringify(noFile) });
   const b = await score({ launcher: never, route: 'medium', models: MEDIUM_MODELS });
   assert.strictEqual(never.calls.length, 2);
-  assert.match(b.r.line.held, /no usable plan in 2 tries/);
+  // held with no launch: the reason names the last plan end, never "(null)"
+  assert.strictEqual(b.r.line.held, 'no usable plan in 2 tries (replan)');
+});
+
+test('a first plan that ends at the ceiling or too large is given back as large at Plan, worded as a replan that ends there', async () => {
+  const ceil = planLauncher({ plan: () => ({ outcome: 'ceiling', reason: 'turns' }) });
+  const a = await score({ launcher: ceil, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(a.r.notRun, undefined, a.r.notRun);
+  assert.strictEqual(a.r.line.givenBack, 'large');
+  assert.strictEqual(a.r.line.failed, 'the plan station ended at ceiling');
+  assert.strictEqual(a.r.line.mergedTests, 'not laid over: the item was given back at Plan');
+  const big = await score({ launcher: planLauncher(), route: 'medium', models: MEDIUM_MODELS, issue: `# Fix a\n${'x'.repeat(3000000)}\n` });
+  assert.strictEqual(big.r.notRun, undefined, big.r.notRun);
+  assert.strictEqual(big.r.line.givenBack, 'large');
+  assert.strictEqual(big.r.line.failed, 'the plan station ended at too-large');
+  assert.strictEqual(big.r.line.mergedTests, 'not laid over: the item was given back at Plan');
+  // a replan that ends at the ceiling reads the same
+  const noFile = { v: 1, tasks: [{ ...PLAN.tasks[0], files: [] }] };
+  const re = planLauncher({ reply: () => JSON.stringify(noFile), plan: (n) => (n === 2 ? { outcome: 'ceiling', reason: 'turns' } : {}) });
+  const c = await score({ launcher: re, route: 'medium', models: MEDIUM_MODELS });
+  assert.deepStrictEqual([c.r.line.givenBack, c.r.line.failed, c.r.line.mergedTests], [a.r.line.givenBack, a.r.line.failed, a.r.line.mergedTests]);
+});
+
+test('a replan whose tries are used up is held no-valid-card before its visit is sized, as the engine decides the hold first', async () => {
+  const noFile = { v: 1, tasks: [{ ...PLAN.tasks[0], files: [] }] };
+  const l = planLauncher({ reply: (n) => (n === 1 ? 'not json' : JSON.stringify(noFile)) });
+  const real = planMod.planVisit;
+  let visits = 0;
+  // the replan's visit grew too large to send: the engine never sizes it, its tries being used
+  planMod.planVisit = (args) => { visits += 1; const v = real(args); return visits === 1 ? v : { ...v, fits: false }; };
+  try {
+    const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+    assert.strictEqual(r.notRun, undefined, r.notRun);
+    assert.strictEqual(l.calls.length, 2);
+    assert.strictEqual(r.line.givenBack, undefined, JSON.stringify(r.line));
+    assert.strictEqual(r.line.held, 'no usable plan in 2 tries (replan)');
+  } finally { planMod.planVisit = real; }
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

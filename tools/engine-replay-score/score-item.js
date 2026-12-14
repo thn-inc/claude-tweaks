@@ -314,24 +314,31 @@ function silencesInARow(ends) {
 // on this item (a replan's counts as one), so the step's tries are shared as the engine's `ends` share them. `ends` is returned.
 async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing, priorEnds = [] }) {
   const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
-  let visit;
-  try {
-    visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions, missing }); // the engine's own visit assembly, shared
-  } catch (err) {
-    // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
-    if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
-    throw err;
-  }
-  const { doneWhen, input, fits } = visit;
   const blocks = [];
   const ends = [...priorEnds];
   const done = (extra) => ({ held: false, ...extra, ends, tokens: sumTokens(...blocks) });
-  if (!fits) return done({ planState: 'too-large' });
   let why = null;
+  let visit = null;
   for (;;) {
+    // the hold before the visit, as the engine's planPhase decides it: tries used up are held whatever the visit's size
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
     if (verdict.kind === 'fault') stop('the Plan worker printed nothing in two tries in a row');
-    if (verdict.kind !== 'next') return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries (${why})` });
+    if (verdict.kind !== 'next') {
+      // a hold with no launch here (a replan's end used the last try) names the last end's reason
+      const last = why !== null ? why : (ends.length ? ends[ends.length - 1].reason : null);
+      return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries${last === null ? '' : ` (${last})`}` });
+    }
+    if (visit === null) {
+      try {
+        visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions, missing }); // the engine's own visit assembly, shared
+      } catch (err) {
+        // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
+        if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
+        throw err;
+      }
+      if (!visit.fits) return done({ planState: 'too-large' });
+    }
+    const { doneWhen, input } = visit;
     const r = await step('Plan', () => planMod.runPlan({ ctx, try: ends.length + 1, input: input.text, doneWhen, signal }));
     if (r.setupFault) stop(`the Plan step could not start: ${r.detail}`);
     const end = planMod.planEnd(r);
@@ -427,11 +434,8 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
       case 'give-back-path': return givenBack('protected', `${v.file}: ${v.words}`);
       case 'give-back-need': return givenBack(v.word, `${v.words} (task ${v.task})`);
       case 'replan': {
-        const missing = [
-          ...v.missing.doneWhen.map((n) => `The last plan left done-when line ${n} to no task.`),
-          ...v.missing.noFiles.map((n) => `Task ${n} names no files.`),
-        ].join('\n');
-        const again = await planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing, priorEnds: [...ends, { outcome: 'ended', reason: 'replan', card: 'invalid' }] });
+        const { text, end } = planCheck.replanOf(v.missing, proc); // the engine's own missing text and plan end, shared
+        const again = await planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing: text, priorEnds: [...ends, end] });
         blocks.push({ tokens: again.tokens });
         ends = again.ends;
         if (again.held) return finish({ verdict: 'held', reason: again.reason, planState: again.planState });
@@ -523,12 +527,13 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
       keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention, proc, signal, scrub,
     });
-    // 4a'. the plan check (run-item's planCheckPhase and splitPhase), on a written plan: its splits and replans join the plan's tokens
+    // 4a'. the plan check (run-item's planCheckPhase and splitPhase), on any plan visit that was not held: a written plan's splits
+    // and replans join the plan's tokens; a visit that ended at the ceiling or was too large to send is given back as large there
     let check = null;
-    if (planned.planState === 'written') {
-      if (!models.split) stop('the models hold no split tier for the medium route');
+    if (!planned.held) {
+      if (planned.planState === 'written' && !models.split) stop('the models hold no split tier for the medium route');
       check = await planCheckTries({
-        ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, splitCtx: { ...ctx, model: models.split.model, effort: models.split.effort },
+        ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, splitCtx: models.split ? { ...ctx, model: models.split.model, effort: models.split.effort } : null,
         itemDir, workDir, issue: material.issue, keyFiles: admit.keyFilesOf({ body: item.issue, labels: [] }), conventions: material.convention,
         proc, projectCard, signal, scrub, planned,
       });
@@ -710,7 +715,8 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
     const line = await score({ item, root, scratch, proc, card, models, route, deps: seams, signal, weights, wider, scrub });
     return { line: scrubDeep(line, scrub) };
   } catch (err) {
-    const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;    return { notRun: scrub(reason) };
+    const reason = err instanceof NotRun ? err.message : `the scoring threw: ${firstLine(err)}`;
+    return { notRun: scrub(reason) };
   }
 }
 

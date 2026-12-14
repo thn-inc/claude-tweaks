@@ -9,7 +9,7 @@
 //      { kind: 'give-back-path', task, file, reason, words }     reason: the door's code, words: door.REASON_WORDS[reason]
 //      { kind: 'give-back-need', task, word, words }             a need no engine worker may meet
 //      { kind: 'replan', missing: { doneWhen, noFiles } }        done-when lines no task holds, tasks that name no file
-//    A plan state, a large cause or a need word outside it is refused with a thrown Error, never given a verdict.
+//    A plan state, a large cause, a door reason or a need word outside it is refused with a thrown Error, never given a verdict.
 //  - startSplit(s, cp, n, { event }) and splitTask(s, cp, n): the moves that begin a split of task n (run-item.js's plan check,
 //    and One task a visit's split at Build).
 //  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
@@ -17,7 +17,7 @@
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
 const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, validatePlan, STEPS } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
-const { keyFileTexts } = require('./plan');
+const { keyFileTexts, planStep } = require('./plan');
 const { conventionsFor } = require('./paths');
 const { REASON_WORDS } = require('./door');
 const { mv, put } = require('./item-state');
@@ -27,7 +27,7 @@ const LARGE_FOR_STATE = Object.freeze({ ceiling: 'plan-ceiling', 'too-large': 'p
 
 const LARGE_CAUSES = Object.freeze(['over-tasks', 'plan-ceiling', 'plan-too-large', 'no-split-left']);
 
-const refuse = (state) => new Error(`checkPlan: ${state} is not a state the plan check knows; add it to the closed set`);
+const refuse = (state, by = 'checkPlan') => new Error(`${by}: ${state} is not a state the plan check knows; add it to the closed set`);
 
 // The words a large give-back carries (LARGE_WORDS of the plan, rendered: the task limit is the process data's, never a frozen string). `where` names the station asking: no-split-left has a Plan sentence (the plan check's split
 // with none left) and a Build sentence (One task a visit's splitTask after a build visit ended at the ceiling); the others are Plan's.
@@ -39,8 +39,8 @@ function largeWords(cause, proc, where = 'plan') {
     case 'no-split-left':
       if (where === 'plan') return 'a task does not fit a visit and the planner has no split left';
       if (where === 'build') return 'a build visit ended at the ceiling and the planner has no split left';
-      throw refuse(where);
-    default: throw refuse(cause);
+      throw refuse(where, 'largeWords');
+    default: throw refuse(cause, 'largeWords');
   }
 }
 
@@ -48,6 +48,7 @@ const lineNo = (line) => (typeof line === 'number' ? line : line.n);
 const byNumber = (plan) => [...plan.tasks].sort((a, b) => a.n - b.n);
 
 function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) {
+  // the plan's shape (tasks with files, doneWhen and needs arrays) is validated upstream, by validatePlan through readPlan
   if (!PLAN_STATES.includes(planState)) throw refuse(planState);
   if (planState !== 'written') return { kind: 'give-back-large', cause: LARGE_FOR_STATE[planState] };
   if (plan.tasks.length > proc.limits.medium.tasks) return { kind: 'give-back-large', cause: 'over-tasks' };
@@ -60,7 +61,9 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
 
   for (const task of tasks) {
     const hit = pathReason(task.files, { card, release });
-    if (hit !== null) return { kind: 'give-back-path', task: task.n, file: hit.path, reason: hit.reason, words: REASON_WORDS[hit.reason] };
+    if (hit === null) continue;
+    if (REASON_WORDS[hit.reason] === undefined) throw refuse(hit.reason);
+    return { kind: 'give-back-path', task: task.n, file: hit.path, reason: hit.reason, words: REASON_WORDS[hit.reason] };
   }
 
   for (const task of tasks) {
@@ -93,7 +96,22 @@ function taskVisitParts({ plan, task, issue, card, workDir }) {
 
 // -> (task, plan) => sizeVisit's { tokens, byPart, holds, may, fits } for that task's build visit: checkPlan's sizeOfTask.
 const sizeOfTaskFor = ({ proc, issue, card, workDir }) => (task, plan) =>
-  sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ proc, plan, task, issue, card, workDir }) });
+  sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ plan, task, issue, card, workDir }) });
+
+// A replan verdict's material and plan end, for run-item's planCheckPhase and the replay harness alike: `text` is what the
+// last plan missed (each done-when line no task holds, then each task that names no file), kept within plan.write's `missing`
+// material limit (the process data's): lines are named while they fit, then one line says how many more; `end` is the plan
+// end the replan uses. -> { text, end }
+function replanOf(missing, proc) {
+  const limit = planStep(proc).material.missing;
+  const lines = [
+    ...missing.doneWhen.map((n) => `The last plan left done-when line ${n} to no task.`),
+    ...missing.noFiles.map((n) => `Task ${n} names no files.`),
+  ];
+  let text = lines.join('\n');
+  for (let k = lines.length - 1; text.length > limit && k >= 0; k -= 1) text = [...lines.slice(0, k), `And ${lines.length - k} more.`].join('\n');
+  return { text, end: { outcome: 'ended', reason: 'replan', card: 'invalid' } };
+}
 
 // The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
 // in the changed plan's numbers. They are spliced in place of task `n`; a later task with old number m > n becomes m + k - 1, and in
@@ -141,4 +159,4 @@ function splitTask(s, cp, n) {
   return null;
 }
 
-module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, PLAN_STATES, startSplit, splitTask };
+module.exports = { checkPlan, parseSplit, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };

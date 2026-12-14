@@ -383,13 +383,15 @@ function planCheckPhase(s, cp) {
   const sizeOfTask = planCheck.sizeOfTaskFor({ proc: s.proc, issue: admitted.issue.body, card, workDir: s.workDir });
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
   const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release });
+  // a give-back needs admit.json's wider: true (giveBack throws without it), which holds here: only a wider item takes the medium route
   const givenBack = (need, words) => {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'plan', need, words, spent: giveBack.spentOf(s), built: null, route: cp.route });
   };
   switch (verdict.kind) {
     case 'passed':
-      mv(s, { last: { ...PLAN_CHECK, try: 1 }, planEnds: undefined }, F('passed'));
+      // the task phase starts with no plan end (a split's failed try, the plan visit's) and no plan restart count to spend
+      mv(s, { last: { ...PLAN_CHECK, try: 1 }, ends: [], restarts: without(cp.restarts, [keyOf(PLAN_WRITE), keyOf(PLAN_SPLIT), 'silences']), planEnds: undefined }, F('passed'));
       return null; // the next phase is `task` (One task a visit)
     case 'split':
       if ((cp.splits || 0) >= s.proc.limits.medium.splits) return givenBack('large', planCheck.largeWords('no-split-left', s.proc, 'plan'));
@@ -399,14 +401,11 @@ function planCheckPhase(s, cp) {
     case 'give-back-path': return givenBack('protected', `${verdict.file}: ${verdict.words}`);
     case 'give-back-need': return givenBack(verdict.word, `${verdict.words} (task ${verdict.task})`);
     case 'replan': {
-      const missing = [
-        ...verdict.missing.doneWhen.map((n) => `The last plan left done-when line ${n} to no task.`),
-        ...verdict.missing.noFiles.map((n) => `Task ${n} names no files.`),
-      ].join('\n');
-      checkpoint.writeMaterial(s.itemDir, { ...checkpoint.readMaterial(s.itemDir), missing });
+      const { text, end } = planCheck.replanOf(verdict.missing, s.proc);
+      checkpoint.writeMaterial(s.itemDir, { ...checkpoint.readMaterial(s.itemDir), missing: text });
       const prior = keyOf(cp.last) === keyOf(PLAN_WRITE) ? cp.ends : (cp.planEnds || []);
       mv(s, {
-        ends: [...prior, { outcome: 'ended', reason: 'replan', card: 'invalid' }], last: { ...PLAN_WRITE, try: prior.length + 1 },
+        ends: [...prior, end], last: { ...PLAN_WRITE, try: prior.length + 1 },
         planState: undefined, planInput: undefined, planSize: undefined, planEnds: undefined,
       }, F('replan'));
       return null; // planPhase runs the next try, or the no-valid-card hold
@@ -1305,8 +1304,8 @@ async function drive(s) {
       return { ...carried, taken: true };
     }
     // a change answer whose `decided` event a kill took after its trip back (a question kept on a visit's start, Build's or,
-    // for a hold at the plan station, the plan visit's): written now
-    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE, PLAN_SPLIT].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
+    // for a hold at the plan station, plan · write or plan · split, the plan visit's: planAgain always leaves plan · write try 0): written now
+    if (cp.question && cp.last.try === 0 && [IMPLEMENT, PLAN_WRITE].some((w) => keyOf(cp.last) === keyOf(w))) { answers.finishDecided(s, cp); continue; }
     // an /answer posted after the question was answered draws one already-answered reply; not in the window after an
     // acceptance, where Accept reads the answers itself (#6810)
     if (cp.lastAnswer && !cp.question && !cp.afterAccept) answers.lateAnswers(s, cp);
