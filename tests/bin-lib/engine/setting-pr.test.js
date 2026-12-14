@@ -710,6 +710,26 @@ test('(fix 3) a read that keeps failing is said once while its text stays the sa
   assert.strictEqual(w.said[2], w.said[0]);
 });
 
+test('a pass whose reads succeed but whose post is refused clears the stored unread line, so the same read failure is said again', (t) => {
+  const w = acWorld();
+  const dir = passDir(t);
+  const memo = new Map();
+  w.down['read the claims branch'] = true;
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 1);
+  const unread = w.said[0];
+  delete w.down['read the claims branch'];
+  w.down['comment on an issue'] = true; // reads fine, the post is refused
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 2);
+  assert.match(w.said[1], /the comment could not be posted/);
+  delete w.down['comment on an issue'];
+  w.down['read the claims branch'] = true; // the same read failure again
+  run(w, dir, { memo });
+  assert.strictEqual(w.said.length, 3);
+  assert.strictEqual(w.said[2], unread);
+});
+
 test('(fix 4) a replied row is kept 30 days from its reply, then pruned when the state is written', (t) => {
   const w = acWorld();
   const dir = mergeAfterComment(t, w);

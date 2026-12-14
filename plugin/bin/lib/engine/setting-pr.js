@@ -379,6 +379,7 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
       const text = publish(beforeText(f), scrub);
       state.prs.push(row); // pending: written before the post, so a kill after it still leaves the pull request known
       write();
+      memo.delete(unreadKey(slug)); // the reads have succeeded: only an unbroken run of read failures is de-duplicated
       const posted = pulls.postComment(github, slug, p.number, text);
       if (!posted.ok) {
         state.prs = state.prs.filter((r) => r !== row);
@@ -421,6 +422,7 @@ function passOnce({ github, slug, dir, now, doorWho, say, scrub, memo, repos, ga
         return read.settingUnread || !lineOn(read.flat);
       });
       const text = afterText({ slug, pr: row.pr, direction: row.direction, missing, mergedAt: pr.mergedAt || new Date(nowMs).toISOString() });
+      memo.delete(unreadKey(slug));
       const posted = pulls.postComment(github, slug, row.pr, publish(text, scrub));
       if (!posted.ok) throw postFailure(rowKey, posted.detail);
     }
