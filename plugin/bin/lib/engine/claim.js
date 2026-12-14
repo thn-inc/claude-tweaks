@@ -143,6 +143,7 @@ const CALL_PERMISSIONS = Object.freeze({
   'read a commit': entry('contents', 'read'),
   'read the diff of a pull request': entry('pull_requests', 'read'),
   'find the pull request of a commit': entry('pull_requests', 'read'),
+  'find the pull requests that close an issue': entry('pull_requests', 'read'),
   'open a pull request': entry('pull_requests', 'write'),
   'close a pull request': entry('pull_requests', 'write'),
   'squash merge a pull request': entry('contents', 'write'),

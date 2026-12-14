@@ -183,15 +183,18 @@ function currentStateOf(failing, pulls) {
     : head + '. No base has passed there yet, so the engine cannot tell whether main or the machine changed.'];
 }
 
+const FIX_RUN_SENTENCE = 'The engine runs these tests on a pull request that closes this issue and comments the result there, before the merge.';
+
 function doneWhenOf(failing) {
   if (formOf(failing) === 'main') {
     return [
       (isInstall(failing) ? 'Done when: the install step passes' : 'Done when: these ' + countOf(failing) + ' tests pass') +
         ' on the engine\'s machine at main. A session cannot run that machine: it works',
       'from the failures above.',
+      FIX_RUN_SENTENCE,
     ];
   }
-  return ['Done when: a base passes on the engine\'s machine, after the machine is repaired or after a change to these tests or to the refused-suites file has merged.'];
+  return ['Done when: a base passes on the engine\'s machine, after the machine is repaired or after a change to these tests or to the refused-suites file has merged.', FIX_RUN_SENTENCE];
 }
 
 // files: the Key Files paths, already published (scrubbed and redacted) and wrapped as code spans.
@@ -551,6 +554,6 @@ const onRetried = onFailing;
 const onPassedGuarded = guarded(onPassed);
 
 module.exports = {
-  formOf, issueTitle, issueBody, DISPATCH_PENDING, withNumber, commentText, commentMarker, listLines, keyFiles,
+  formOf, issueTitle, issueBody, DISPATCH_PENDING, withNumber, commentText, commentMarker, listLines, keyFiles, nameOf, sha7,
   onFailing, onRetried, onPassed: onPassedGuarded, pullsBetween,
 };

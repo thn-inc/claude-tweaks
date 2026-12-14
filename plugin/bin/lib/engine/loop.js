@@ -56,6 +56,7 @@ const { grantStates, grantVerdict } = require('./admin-labels');
 const oldCheck = require('./old-check');
 const report = require('./report');
 const check = require('./check');
+const fixRun = require('./fix-run');
 const word = require('./word');
 const { readInstalledPlugins, selectEntry } = require('../installed-plugins');
 const { canonicalRealpath } = require('../path-guard');
@@ -692,15 +693,17 @@ async function runLoop(args, deps, engine) {
           baseSayOnce(`${dir}:${repo}:close-pending:${err.message}`, `${repo}: the failing-base issue could not be closed (${collapse(err.message, 200)}); it is tried again next cycle`);
         }
       }
+      // runBaseAt's ctx (base-state.js), shared by the base retries and the fix runs
+      const baseRunCtx = (github, signal) => ({
+        dir, github, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal, now: deps.now, scrub: eventScrub, account,
+        runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
+      });
       for (const repo of list.repos || []) {
         if (skip.has(repo) || !baseState.failingOf(dir, repo, { say: baseSayLine })) continue;
         let card;
         let own;
         let due;
-        const ctxOf = (signal) => ({
-          dir, github: own, exec: deps.exec, proc: (baseProc === null ? (baseProc = loadProcess()) : baseProc), signal, now: deps.now, scrub: eventScrub, account,
-          runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages, sayOnce: baseSayOnce,
-        });
+        const ctxOf = (signal) => baseRunCtx(own, signal);
         try {
           own = deps.createGithub({ host: HUB, slug: repo, dir }); // the router has no working copy: the base run needs the repository's own client
           due = baseState.baseRunDue(ctxOf(undefined), { repo, say: baseSayLine }); // main's head is read here, once; an idle cycle reads no card
@@ -718,6 +721,29 @@ async function runLoop(args, deps, engine) {
         const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
         try {
           await baseState.retryFailing(ctxOf(controller.signal), { repo, card, due, say: baseSayLine }); // it prints the new block itself when the verdict changed
+        } finally { off(); }
+        if (by) return by;
+      }
+      // The tests on the fix pull request (#7002), after the base retries, one repository at a time: never beside a base run.
+      for (const repo of list.repos || []) {
+        if (skip.has(repo) || !fixRun.hasWork(dir, repo, { say: baseSayLine })) continue; // an idle repository makes no client
+        let own;
+        try {
+          own = deps.createGithub({ host: HUB, slug: repo, dir });
+        } catch (err) {
+          if (!(err instanceof claim.GithubError) && !(err && err.name === 'NoCredentialError')) throw err;
+          baseSayOnce(`${dir}:${repo}:fix-run-github:${err.message}`, `${repo}: the fix pull request's tests could not be run (${collapse(err.message, 200)}); they are tried again next cycle`);
+          continue;
+        }
+        const controller = new AbortController();
+        let by = null;
+        const off = deps.onSignal ? deps.onSignal((name) => { by = name; controller.abort(); }) : () => {};
+        try {
+          const ctx = {
+            ...baseRunCtx(own, controller.signal),
+            readCard: () => { const r = check.readCard({ github: own, slug: repo }); if (r.refusal) throw new Error(r.refusal); return r.card; },
+          };
+          await fixRun.cycle(ctx, { repo, say: baseSayLine });
         } finally { off(); }
         if (by) return by;
       }

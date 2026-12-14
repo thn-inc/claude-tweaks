@@ -474,6 +474,7 @@ const GROUPS = [
       asEngine.engineMatcher = () => () => true; // the grant readers compare through engineMatcher
       c.v.grant = await c.step('read the grant history', () => grantStates({ github: asEngine, slug, numbers: [n], labels: [LABEL] }).get(n).get(LABEL));
       await c.step('find the pull request of a commit', () => pulls.closingPull(github, slug, n));
+      await c.step('find the pull requests that close an issue', () => pulls.closingPulls(github, slug, c.v.issue)); // an empty list is an answer
       await c.step('read whether a blocking part is merged', () => {
         if (order.mergedState({ github, ref: { repo: slug, number: n } }) === 'unreadable') throw new claim.GithubError('the proof\'s issue', 'whether it is merged could not be read');
       });
