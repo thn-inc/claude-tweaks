@@ -115,7 +115,7 @@ function cardFields(text) {
 // The question's fact lines (what the reviewer read, the route, what changed, the review, the guarded files, the item's branch),
 // shared with the stand-in's comment: `head` goes before the lines about the merge, `tail` after them. `branch`: holds.branchLinesOf
 // the checkpoint (#6957): its branchVisits, which the question's held move resets, and a remembered update.
-function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [] }) {
+function factLines({ routeLine: route, findingsUnread = false, yes = [], readings = null, card = null, notes = [], filed = [], guarded, branch = [], reviewRead = null }) {
   const said = { instruction: 'changing an instruction an agent follows', sensitive: 'touching something sensitive' };
   const yesLines = ['instruction', 'sensitive'].flatMap((kind) => yes.filter((y) => y.kind === kind)
     .map((y) => `The reviewer reads this change as ${said[kind]}: ${y.why === null ? '(its reason held nothing that can be shown)' : `"${y.why}"`}`));
@@ -125,6 +125,11 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
   ];
   const trimDot = (t) => (t.endsWith('.') ? t.slice(0, -1) : t);
   const notePart = notes.length ? `${counted(notes.length, 'note')} left as is: ${notes.map(trimDot).join('; ')}` : 'no note left as is';
+  // the medium route's read (#7024): { of, left: [paths], fixed } puts what one read covered, and the notes made tasks, before the notes; null is the small route's line
+  const readPart = reviewRead === null ? [] : [reviewRead.left.length === 0 ? 'the whole change in one read'
+    : `${reviewRead.of - reviewRead.left.length} of ${reviewRead.of} files read in one read; not read: ${reviewRead.left.join(', ')}`,
+  ...(reviewRead.fixed > 0 ? [reviewRead.fixed === 1 ? '1 note made a task and fixed' : `${reviewRead.fixed} notes made tasks and fixed`] : [])];
+  const reviewParts = [...readPart, notePart].join(' · ');
   const filedPart = filed.length ? `${counted(filed.length, 'defect')} found outside this item, filed as ${filed.map((n) => `#${n}`).join(', ')}` : 'No defect found outside this item';
   const readingLine = readings === null ? [] : [
     `The reviewer's readings, a model's and not a check: ${readings.instruction ? 'changes an' : 'changes no'} instruction an agent follows · ${readings.sensitive ? 'touches something' : 'touches nothing'} sensitive.`,
@@ -135,7 +140,7 @@ function factLines({ routeLine: route, findingsUnread = false, yes = [], reading
   else guardedLine = `Guarded files: ${guarded.touched.map(files.codeSpan).join(', ')}${guarded.allowed ? ', allowed by your answer at Merge' : ''}.`;
   return {
     head: [...yesLines, ...(yesLines.length ? ['  That is a model\'s reading and not a check. Nothing was held for it.'] : [])],
-    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${notePart}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
+    tail: [route ?? 'The route could not be read.', ...changed, findingsUnread ? 'Review: the review\'s findings could not be read.' : `Review: ${reviewParts}. ${filedPart}.`, ...readingLine, guardedLine, ...branch],
   };
 }
 
@@ -263,6 +268,12 @@ function gather(s, cp, ask) {
   // the same notes as the event's about reads them: raw, for about.js to scrub and redact
   const noteTexts = listedNotes.map((f) => (typeof f.text === 'string' ? f.text : NO_TEXT));
   const filed = [...new Set(all.filter((f) => !f.inside && findings.isFiled(f.state)).map((f) => Number(f.state.slice('filed #'.length))))];
+  // the medium route's one read (#7024): the checkpoint's file count and unread files, and the notes made tasks that their fix read found fixed
+  let reviewRead = null;
+  if (cp.route === 'medium' && Number.isInteger(cp.reviewFiles)) {
+    const taskIds = new Set(((cp.reviewFix && cp.reviewFix.notes) || []).map((x) => x.id));
+    reviewRead = { of: cp.reviewFiles, left: Array.isArray(cp.reviewLeft) ? cp.reviewLeft.map((p) => files.collapse(s.scrub(p), 200)) : [], fixed: all.filter((f) => taskIds.has(f.id) && f.state === 'fixed').length };
+  }
   const touched = cp.guardedTouched;
   const repoName = s.slug.split('/')[1];
   const readings = said ? { instruction: isYes(said.instruction), sensitive: isYes(said.sensitive) } : null;
@@ -303,7 +314,7 @@ function gather(s, cp, ask) {
   return {
     repoName, number: s.number, ask, host: s.github.host, slug: s.slug, pr: cp.pr, mergeCommit: cp.mergeCommit,
     // a read that threw is said so in the facts, never shown as an empty review or a route of no stations
-    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
+    routeLine: failed.has('events') ? null : routeLine(events), findingsUnread: failed.has('findings'), editsUnread: failed.has('edits'), yes, readings, card, edits, notes, filed, reviewRead, noteTexts, guarded, branch: holds.branchLinesOf(cp), mark, guardedAllowed, screenAllowed, block, offers, changedOnce,
   };
 }
 

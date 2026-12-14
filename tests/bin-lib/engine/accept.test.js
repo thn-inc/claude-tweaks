@@ -1691,3 +1691,33 @@ test('AC15.1: a question found posted after a kill writes about built again from
   assert.strictEqual(questions(w).length, 1, 'found by its marker, not posted again');
   assert.deepStrictEqual(helds(w)[0].about, helds(clean.w)[0].about);
 });
+
+// ---- the medium route's Review line (#7024, AC4.2 AC8.1 AC10.1) ----
+
+test('#7024: the medium route\'s Review line says what one read covered and the notes made tasks; a small route\'s line is unchanged', () => {
+  const base = {
+    repoName: 'widgets', number: 7, ask: 2, host: 'github.test', slug: 'acme/widgets', pr: 50, mergeCommit: 'abcdef0123', routeLine: 'Medium route',
+    yes: [], readings: null, card: null, notes: [], filed: [], guarded: { touched: [], allowed: false },
+  };
+  const review = (over) => accept.questionText({ ...base, ...over }).split('\n').find((l) => l.startsWith('Review:'));
+  const tail = 'No defect found outside this item.';
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0 } }), `Review: the whole change in one read · no note left as is. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 1 } }), `Review: the whole change in one read · 1 note made a task and fixed · no note left as is. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 2 } }), `Review: the whole change in one read · 2 notes made tasks and fixed · no note left as is. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: [], fixed: 0 }, notes: ['Guard the empty case.'] }), `Review: the whole change in one read · 1 note left as is: Guard the empty case. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 3, left: ['src/a.js', 'src/b.js', 'src/c.js'], fixed: 0 } }), `Review: 0 of 3 files read in one read; not read: src/a.js, src/b.js, src/c.js · no note left as is. ${tail}`);
+  assert.strictEqual(review({ reviewRead: { of: 5, left: ['src/d.js'], fixed: 0 } }), `Review: 4 of 5 files read in one read; not read: src/d.js · no note left as is. ${tail}`);
+  assert.strictEqual(review({ reviewRead: null }), `Review: no note left as is. ${tail}`);
+  assert.strictEqual(review({}), `Review: no note left as is. ${tail}`);
+});
+
+test('#7024: gather builds the medium read from the checkpoint and counts the fixed notes; a small route has none', async (t) => {
+  const { w } = await toAccept(t);
+  const fixedNote = { id: 'f2', inside: true, ship: true, where: 'src/a.js:2', text: 'Made a task.', state: 'fixed' };
+  putFindings(w, [fixedNote, { ...fixedNote, id: 'f3', state: 'listed' }, { ...fixedNote, id: 'f4' }]);
+  assert.strictEqual(accept.gather(stateOf(w), w.cp(), 1).reviewRead, null);
+  const cp = { ...w.cp(), route: 'medium', reviewFiles: 4, reviewLeft: ['src/x.js'], reviewFix: { base: 'abc', sent: 2, notes: [{ id: 'f2', n: 3 }, { id: 'f3', n: 4 }] } };
+  assert.deepStrictEqual(accept.gather(stateOf(w), cp, 1).reviewRead, { of: 4, left: ['src/x.js'], fixed: 1 });
+  const whole = { ...cp, reviewLeft: undefined, reviewFix: undefined };
+  assert.deepStrictEqual(accept.gather(stateOf(w), whole, 1).reviewRead, { of: 4, left: [], fixed: 0 });
+});
