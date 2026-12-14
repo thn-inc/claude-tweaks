@@ -3,7 +3,10 @@
 // (run-item's judge and judgeReview) and the replay harness (tools/engine-replay-score/score-item.js's buildTries and
 // reviewTries), so the harness scores the tries the engine would take. It writes nothing: what an end costs (a checkpoint
 // patch, a hold, a not-run reason) stays with each caller. An end's `entry` is the shape tries.js reads.
+// givesBackAtBuild (#7018) is the one decision of whether a Build try's card gives the item back on a Needs line: run-item's
+// afterWorker (before judge) and the replay harness (after launchEnd) both call it.
 const tries = require('./tries');
+const { CARD_LABELS, GIVEN_BACK_NEEDS } = require('./shapes');
 
 // What a launch's end says before any card or reply is read: a fault of the setup (an over-limit material, a worker that could
 // not log in, a launch error), or a stop. -> null when neither.
@@ -53,4 +56,34 @@ function continueEnd(entry, r, { workDir, ends, tries: allTries }) {
   return true;
 }
 
-module.exports = { launchEnd, buildEnd, reviewEnd, continueEnd };
+// The needs a Build card can give an item back on (#7018): the give-back needs but `large` (a plan's word), the `github` one
+// only when its done-when is yes.
+const BUILD_GIVE_BACK_NEEDS = Object.freeze(GIVEN_BACK_NEEDS.filter((n) => n !== 'large' && n !== 'github'));
+
+// A card section as one line: the label line's rest plus the lines after it up to the next card label or Needs: line.
+function cardSection(lines, label) {
+  const at = lines.findIndex((l) => l.startsWith(label));
+  if (at < 0) return '';
+  let end = lines.findIndex((l, i) => i > at && (l.startsWith('Needs:') || CARD_LABELS.some((c) => l.startsWith(c))));
+  if (end < 0) end = lines.length;
+  return [lines[at].slice(label.length), ...lines.slice(at + 1, end)].join(' ').replace(/\s+/g, ' ').trim();
+}
+
+// Whether a Build try that ended with a block gives the item back: the card names a need on its Needs: line and the run is
+// `wider` (the boolean true, nothing else). Reads `r.card.need` as build.cardResult parsed it, never the line again.
+// -> { need, words, built } (`built`: the card's Did and Changed text, null when both are empty) | null
+function givesBackAtBuild(r, { wider } = {}) {
+  if (wider !== true || !r || (r.outcome !== 'ended' && r.outcome !== 'ceiling')) return null;
+  const card = r.card;
+  if (!card || !card.need || typeof card.text !== 'string') return null;
+  if (!['done', 'partial', 'gap'].includes(card.status)) return null;
+  const { need, words, doneWhen } = card.need;
+  if (!(BUILD_GIVE_BACK_NEEDS.includes(need) || (need === 'github' && doneWhen === true))) return null;
+  const lines = card.text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+  const did = cardSection(lines, 'Did:');
+  const changed = cardSection(lines, 'Changed:');
+  const built = [did, changed && `Changed: ${changed}`].filter(Boolean).join(' ') || null;
+  return { need, words, built };
+}
+
+module.exports = { launchEnd, buildEnd, reviewEnd, continueEnd, givesBackAtBuild };

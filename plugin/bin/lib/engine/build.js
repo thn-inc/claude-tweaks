@@ -359,4 +359,4 @@ function tripConventions({ material, missing, read, limit }) {
   return total > limit ? { over: { total, limit } } : { docs };
 }
 
-module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, tripConventions };
+module.exports = { CARD_FILE, buildInput, checkLimits, handedReads, readCardFile, cardResult, removeCardFile, readsFromStream, runBuild, builtTree, afterBuild, tripConventions };

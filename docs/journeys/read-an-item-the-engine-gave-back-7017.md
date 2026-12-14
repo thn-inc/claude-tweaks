@@ -3,6 +3,8 @@ files:
   - plugin/bin/lib/engine/give-back.js
   - plugin/bin/lib/engine/given-back-marker.js
   - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/judge-try.js
+  - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/door.js
   - plugin/bin/lib/engine/status.js
@@ -25,7 +27,7 @@ files:
 - **Should feel:** told plainly and once. There is no question to answer, no card and no buttons. It reads as one report of what happened and what it cost.
 - **Should understand:**
   - The first line names the station: `at Plan`, `at Build`, or the proved-large line. The second line gives the need in the worker's own words, marked "not checked".
-  - `Spent {points} points.` is the item's spend so far. At Plan the line also says `Nothing was built.`; at Build it says what the builder did.
+  - `Spent {points} points.` is the engine's whole spend on the item: every worker block since its newest `planned` event, earlier Build visits and any Test and Review after a trip back included, weighed with `weights.json` (0 without it). At Plan the line also says `Nothing was built.`; at Build it says what the builder did, in its own `Did:` and `Changed:` words.
   - The engine has already released its claim, closed the pull request and deleted its branch. The issue keeps `ready` and its grant.
   - The comment names the plugin release from which the session lane's queue reads it, and the `/claude-tweaks:dispatch #N` line that builds it at once.
   - The worker's words never carry a secret, a mention that notifies anyone, or a second marker. They are scrubbed, redacted, neutralized and cut at 200 characters.
@@ -54,7 +56,7 @@ files:
 - **Should understand:**
   - While the comment stands, the door gives the item to the session lane with reason `given-back`, whatever the setting line says. The door reads the comment only when a claim, the issue's state, a blocker or a failing base has not already decided.
   - A blocker still waits first (mark 4 before mark 6), and given-back wins over `set-aside` (mark 6 before mark 7).
-  - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan.
+  - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan. After a give-back at Build, the comment says a builder gives it back again instead: at the price of another plan and build, or, for a small item, which has no plan, of another build.
   - When the engine takes the item again, it starts from main with a new checkpoint. Nothing of the given-back visit is kept.
 - **Red flags:**
   - The engine taking the item while the comment stands.
@@ -63,4 +65,4 @@ files:
 ## Origin
 - Created during build of #7017 (factory v7 slice 4, the give-back act)
 - Steps 1-3 built in this session
-- Related specs: #6997 (the order), #7012 (Door as one function), #7020 (Event examples for the medium route)
+- Related specs: #6997 (the order), #7012 (Door as one function), #7020 (Event examples for the medium route), #7018 (giving back at Build on a builder's `Needs:` line, and the report's count of given-back items by need and by where)
