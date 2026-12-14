@@ -320,6 +320,18 @@ function diffText({ exec = defaultRun, github, workDir, base, commit }) {
   return r.stdout;
 }
 
+// One file's part of that same diff (#7024): diffText's flags with `-- <path>`, so a piece equals the file's piece of the whole
+// text. A path that is empty or starts with '-' is refused before any git call. Too large and failures as diffText.
+function fileDiff({ exec = defaultRun, github, workDir, base, commit, path: file }) {
+  checkHex('base', base);
+  checkHex('commit', commit);
+  if (typeof file !== 'string' || file === '' || file.startsWith('-')) throw new WorkspaceError('bad-argument', `${lineOf(null, JSON.stringify(file))} is not a usable path`);
+  const r = gitIn(workDir, exec, github).call(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', base, commit, '--', file]);
+  if (r.error === 'ENOBUFS') throw new WorkspaceError('too-large', 'the diff is larger than the output git may hand back');
+  if (r.code !== 0 || r.error) throw new WorkspaceError('git-failed', `git diff failed: ${failText(github, r)}`);
+  return r.stdout;
+}
+
 // Stage everything and return the tree id. A nested repository that arrived after the check is staged as a gitlink by
 // `add -A`, so the index is read again before the tree is returned.
 function stageTree({ exec = defaultRun, github, workDir }) {
@@ -873,7 +885,7 @@ function pushRevert({ exec = defaultRun, github, workDir, branch }) {
 }
 
 module.exports = {
-  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, keptRuns, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, stageTree, indexTree, headTree,
+  WorkspaceError, ENGINE_IDENTITY, hardenedGit, BASE_REF, nextRun, keptRuns, branchName, runOf, create, revertBranchName, revertOnto, pushRevert, assertNoNestedRepo, changedFiles, diffText, fileDiff, stageTree, indexTree, headTree,
   commitAndPush, push, updateFromBase, fetchBase, holdsBase, finishCommit, headAt, hasTree, isTracked, restoreTree, restoreTo, remove, removeCopy, keepBuildStreams, keepEndedWork,
   detachAt, setBaseRef, secondParent, baseCopyAt, REMOTE_TIMEOUT_MS,
 };
