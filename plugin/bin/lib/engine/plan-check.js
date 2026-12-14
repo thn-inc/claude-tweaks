@@ -1,8 +1,10 @@
 'use strict';
 // The plan check (#7022): after the planner visit writes plan.json and before any build visit, one verdict on the plan.
-//  - checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) is pure: it reads only its arguments
-//    and calls the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below) and two pure path
-//    helpers (blast-radius's canonicalPath, shapes's isRepoRelative).
+//  - checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release, noteTasks }) is pure: it reads only
+//    its arguments and calls the two functions it is handed (pathReason, door.js's, and sizeOfTask, sizeOfTaskFor's below) and
+//    two pure path helpers (blast-radius's canonicalPath, shapes's isRepoRelative). `noteTasks` (default none) are the numbers
+//    of the tasks review notes made (#7024, review-notes.js's noteTaskNumbers): checked as any task, never counted against
+//    the task limit.
 //  - Closed set: the verdict is exactly one of
 //      { kind: 'passed' }
 //      { kind: 'split', tasks }                                  tasks that do not fit a build visit, in number order
@@ -13,9 +15,9 @@
 //    A plan state, a large cause, a door reason or a need word outside it is refused with a thrown Error, never given a verdict.
 //  - startSplit(s, cp, n, { event }) and splitTask(s, cp, n): the moves that begin a split of task n (run-item.js's plan check,
 //    and One task a visit's split at Build).
-//  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more tasks than the medium route's
-//    limit; replan; per task in number order, the door's path reason; per task, then per need, a need other than `other` and
-//    other than a `github` need no done-when line depends on; the size of every task; else passed.
+//  - Reading order (a contract): the first match decides. The plan state (too-large, ceiling); more of the planner's tasks than
+//    the medium route's limit; replan; per task in number order, the door's path reason; per task, then per need, a need other
+//    than `other` and other than a `github` need no done-when line depends on; the size of every task; else passed.
 const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
 const { keyFileTexts, planStep, planSha } = require('./plan');
@@ -64,11 +66,12 @@ const noSplitLeft = (splits, proc) => (splits || 0) >= proc.limits.medium.splits
 const lineNo = (line) => (typeof line === 'number' ? line : line.n);
 const byNumber = (plan) => [...plan.tasks].sort((a, b) => a.n - b.n);
 
-function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release }) {
+function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTask, release, noteTasks = [] }) {
   // the plan's shape (tasks with files, doneWhen and needs arrays) is validated upstream, by validatePlan through readPlan
   if (!PLAN_STATES.includes(planState)) throw refuse(planState);
   if (planState !== 'written') return { kind: 'give-back-large', cause: LARGE_FOR_STATE[planState] };
-  if (plan.tasks.length > proc.limits.medium.tasks) return { kind: 'give-back-large', cause: 'over-tasks' };
+  // the planner's tasks alone: a review note's task (and a split of one) is the engine's, appended after the plan was checked
+  if (plan.tasks.filter((t) => !noteTasks.includes(t.n)).length > proc.limits.medium.tasks) return { kind: 'give-back-large', cause: 'over-tasks' };
 
   const tasks = byNumber(plan);
   const held = new Set(tasks.flatMap((t) => t.doneWhen));

@@ -37,7 +37,7 @@ const { pathReason } = require('../../plugin/bin/lib/engine/door');
 const { loadRelease } = require('../../plugin/bin/lib/engine/release');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const reviewRead = require('../../plugin/bin/lib/engine/review-read');
-const { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
+const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
@@ -421,6 +421,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     const check = await planCheckTries({
       ctx: planStation.ctx, splitCtx: planStation.splitCtx, itemDir, workDir, issue, keyFiles: planStation.keyFiles, conventions, proc, projectCard,
       signal, scrub: planStation.scrub, planned: { planState: 'written', ends: planEnds }, splits, buildSplit: tasks.built.length > 0 ? { n, of } : null,
+      reviewFix: fix, split: { n, of },
     });
     planBlocks.push({ tokens: check.tokens });
     if (check.splitTokens) splitBlocks.push({ tokens: check.splitTokens });
@@ -737,11 +738,13 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
 // item with its need. A replan's tokens are the returned `tokens`, which the caller adds to the plan's (the write model's); the
 // splits' are `splitTokens`, kept apart, as a split visit runs on the split model.
 // `splits` is the item's splits so far (a task's split at Build checks the plan again, taskBuilds), as the engine's cp.splits.
+// `reviewFix` (taskBuilds' review notes) and `split` ({ n, of }, the split at Build that asks this check) give the note tasks the
+// check does not count against limits.medium.tasks, as planCheckPhase's noteTasks.
 // `buildSplit` ({ n, of }: a split at Build of task n of a plan of `of` tasks, while a task is built): a replan, or a split of a
 // task that split did not make, gives the item back as large at Build, as planCheckPhase does (no renumbering is right then).
 // -> { verdict: 'passed' | 'given-back' | 'held', need?, words?, reason?, planState?, splits, ends, tokens, splitTokens (null: no split ran) }:
 // `ends` the plan visit's ends, a replan's included
-async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles, conventions, proc, projectCard, signal, scrub, planned, splits: splitsSoFar = 0, buildSplit = null }) {
+async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles, conventions, proc, projectCard, signal, scrub, planned, splits: splitsSoFar = 0, buildSplit = null, reviewFix = null, split = null }) {
   const doneWhen = planMod.doneWhenLines(issue);
   const release = loadRelease({ process: proc });
   const sizeOfTask = planCheck.sizeOfTaskFor({ proc, issue, card: projectCard, workDir });
@@ -755,7 +758,9 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
   const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-split-left', proc, 'build') });
   for (;;) {
     const plan = planState === 'written' ? planMod.readPlan(itemDir, { doneWhenCount: doneWhen.length }) : null;
-    const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release });
+    // the review notes' tasks are not the planner's (planCheckPhase's noteTasks): numbered as the split of task `split.n` renumbers them
+    const noteTasks = plan ? noteTaskNumbers(reviewFix, split, plan.tasks.length) : [];
+    const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release, noteTasks });
     switch (v.kind) {
       case 'passed': return finish({ verdict: 'passed', planState });
       case 'split': {

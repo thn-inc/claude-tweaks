@@ -29,6 +29,12 @@ test('AC1.2: 8 tasks do not', () => {
   assert.notStrictEqual(check({ plan: aPlan(8), doneWhen: lines(8) }).kind, 'give-back-large');
 });
 
+test('#7024: the review notes\' tasks are not counted against the task limit; the planner\'s own ninth task still is', () => {
+  // 8 planner tasks and 2 tasks review notes made (a split of a note's task included)
+  assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10), noteTasks: [9, 10] }), { kind: 'passed' });
+  assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10), noteTasks: [10] }), { kind: 'give-back-large', cause: 'over-tasks' });
+});
+
 test('AC2.1: planState ceiling gives back large, plan-ceiling', () => {
   assert.deepStrictEqual(check({ plan: null, planState: 'ceiling' }), { kind: 'give-back-large', cause: 'plan-ceiling' });
   assert.deepStrictEqual(check({ plan: null, planState: 'too-large' }), { kind: 'give-back-large', cause: 'plan-too-large' });

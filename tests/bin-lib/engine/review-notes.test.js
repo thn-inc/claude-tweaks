@@ -8,7 +8,7 @@ const os = require('node:os');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const shapes = require(path.join(LIB, 'shapes'));
 const door = require(path.join(LIB, 'door'));
-const { noteTask, noteFinding, notesHold, passedPatch } = require(path.join(LIB, 'review-notes'));
+const { noteTask, noteTaskNumbers, noteFinding, notesHold, passedPatch } = require(path.join(LIB, 'review-notes'));
 
 const plan = { v: 1, tasks: [1, 2, 3].map((n) => ({ n, title: `t${n}`, files: [`src/t${n}.js`], doneWhen: [1], tests: [], after: [], needs: [] })) };
 const has = (...ok) => (rel) => ok.includes(rel);
@@ -67,6 +67,16 @@ test('a note\'s file the door refuses is never a task file; with none left, the 
 
 test('a noteTask call with no pathReason is refused, never a task whose files skipped the door', () => {
   assert.throws(() => noteTask({ where: 'src/a.js', text: 'Fix.' }, plan, { workDir: '/w', fileExists: () => true }), TypeError);
+});
+
+test('noteTaskNumbers: each note\'s n to last, and while a split waits, numbered as its renumbering will number them', () => {
+  const fix = { base: 'b', sent: 2, notes: [{ id: 'f1', n: 6 }, { id: 'f2', n: 7, last: 8 }] };
+  assert.deepStrictEqual(noteTaskNumbers(fix, undefined, 8), [6, 7, 8]);
+  assert.deepStrictEqual(noteTaskNumbers(undefined, undefined, 5), []);
+  // task 6 of 8 split into three: f1 covers 6..8, f2 shifts to 9..10
+  assert.deepStrictEqual(noteTaskNumbers(fix, { n: 6, of: 8 }, 10), [6, 7, 8, 9, 10]);
+  // a planner's task 2 of 8 split into two: the notes shift by one, the planner's new task is not theirs
+  assert.deepStrictEqual(noteTaskNumbers(fix, { n: 2, of: 8 }, 9), [7, 8, 9]);
 });
 
 test('notesHold: all or nothing against tripsPerItem, with the third-trip-back hold\'s words', () => {

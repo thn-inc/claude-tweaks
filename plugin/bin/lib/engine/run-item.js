@@ -100,7 +100,7 @@ const deputy = require('./deputy');
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
-const { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('./review-notes');
+const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('./review-notes');
 const reviewRead = require('./review-read');
 const planMod = require('./plan');
 const taskMod = require('./task');
@@ -405,7 +405,9 @@ function planCheckPhase(s, cp) {
   const release = s.deps.release || loadRelease({ process: s.proc });
   const sizeOfTask = planCheck.sizeOfTaskFor({ proc: s.proc, issue: admitted.issue.body, card, workDir: s.workDir });
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
-  const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release });
+  // the review notes' tasks (#7024) are not the planner's: limits.medium.tasks counts the planner's alone
+  const noteTasks = plan ? noteTaskNumbers(cp.reviewFix, checkpoint.tasksOf(cp).split, plan.tasks.length) : [];
+  const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release, noteTasks });
   // A Build-time split (One task a visit's splitPath, #7023) waits on this check while `tasks.split` is set: its give-backs name
   // the tasks built. taskPhase renumbers the tasks by the split's count alone, which is right only for task `split.n` split in
   // place: a replan, or a split of a task that split did not make, while any task is built gives the item back as large at Build.

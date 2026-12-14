@@ -1058,3 +1058,36 @@ test('a split note\'s first part rebuilt after the whole change\'s Test failed m
   assert.strictEqual(diff.trimEnd(), w.sh(path.join(w.itemDir, 'work'), 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', start, tested.commit, '--', 'src/c.js', 'src/e.js'));
   validAll(w);
 });
+
+// ---- the review-fix findings (#7024 review) ----
+
+const NOTE_3 = { where: 'src/a.js:3', text: 'The cache is never cleared. Clear it.' };
+const NOTE_4 = { where: 'src/b.js:2', text: 'The log line is noisy. Drop it.' };
+// A fake of plan-check's splitTask whose split goes through the real plan check: the split plan written, the item left at
+// plan · split with its try ended, so planCheckPhase checks the split plan next.
+const splitThroughCheck = (w, calls) => (s, cp, n) => {
+  calls.push(n);
+  planMod.writePlan(w.itemDir, splitInTwo(planOf(w), n));
+  const now = checkpointMod.readCheckpoint(w.itemDir);
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(now, { last: { station: 'plan', step: 'split', try: 1 }, ends: [], splits: (now.splits || 0) + 1 }), new Date(w.now));
+  return null;
+};
+const atChecked = (s, cp) => (cp.last.station === 'plan' && cp.last.step === 'check' ? { end: 'checked' } : null);
+
+test('a split after the notes made tasks: the plan check counts the planner\'s tasks alone, so no over-tasks give-back', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2, NOTE_3, NOTE_4]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  assert.strictEqual(planTasks(w).length, 9, 'five planner tasks and four note tasks: past limits.medium.tasks');
+  assert.ok(planTasks(w).length > proc.limits.medium.tasks);
+  const calls = [];
+  w.queue.push(ceilingAtContext());
+  const r = await go(w, { deps: { splitTask: splitThroughCheck(w, calls), beforeStep: atChecked } });
+  assert.strictEqual(r.end, 'checked', JSON.stringify(r));
+  assert.deepStrictEqual(calls, [6]);
+  assert.strictEqual(planOf(w).tasks.length, 10);
+  const checks = w.events().filter((e) => e.kind === 'finished' && e.station === 'plan' && e.step === 'check');
+  assert.deepStrictEqual(checks.map((e) => e.outcome), ['passed']);
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back'), [], 'not given back');
+  validAll(w);
+});

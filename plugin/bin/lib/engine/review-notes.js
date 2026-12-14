@@ -1,12 +1,12 @@
 'use strict';
 // The medium route's review notes (#7024): the decisions about them that the engine (run-item.js's noteTrips, taskPhase,
-// taskPassed, fixRead and fixRouted) and the replay harness (tools/engine-replay-score/score-item.js's taskBuilds and fixReads)
-// both take, so both take them by this code; the order they are taken in is mirrored by hand.
-// noteTask turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is;
-// noteFinding is a note as its task's `finding` material; notesHold is the all-or-nothing trip budget for the notes; passedPatch
-// is what a passed task records on its note; fixRouting is which notes a routed fix read leaves waiting and which open findings
-// it lists. Pure but for the default file-existence check of noteTask and the CHECKPOINT_INVALID throw of noteFinding (a note
-// that is not an open finding of findings.json).
+// taskPassed, planCheckPhase, fixRead and fixRouted) and the replay harness (tools/engine-replay-score/score-item.js's taskBuilds,
+// planCheckTries and fixReads) both take, so both take them by this code; the order they are taken in is mirrored by hand.
+// noteTask turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is, and
+// noteTaskNumbers every note's task; noteFinding is a note as its task's `finding` material; notesHold is the all-or-nothing trip
+// budget for the notes; passedPatch is what a passed task records on its note; fixRouting is which notes a routed fix read leaves
+// waiting and which open findings it lists. Pure but for the default file-existence check of noteTask and the CHECKPOINT_INVALID
+// throw of noteFinding (a note that is not an open finding of findings.json).
 const fs = require('node:fs');
 const path = require('node:path');
 const { isRepoRelative, PLAN_TITLE_MAX } = require('./shapes');
@@ -53,6 +53,15 @@ const lastOf = (note) => note.last || note.n;
 // The review note (reviewFix.notes) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
 const noteOf = (reviewFix, n) => ((reviewFix && reviewFix.notes) || []).find((x) => n >= x.n && n <= lastOf(x));
 
+// The task numbers of the notes' tasks, each note's n to last, in a plan of `planLength` tasks. While a split of task
+// `split.n` of a plan of `split.of` tasks waits (tasks.split, renumbered only once its plan check passes), the notes are
+// numbered as that renumbering will number them (checkpoint.renumberNotesAfterSplit), so a split note's new tasks are its own.
+// The plan check counts the planner's tasks alone against limits.medium.tasks: the notes' are not the planner's.
+function noteTaskNumbers(reviewFix, split, planLength) {
+  const fix = split ? checkpoint.renumberNotesAfterSplit(reviewFix, { n: split.n, of: split.of, newOf: planLength }) : reviewFix;
+  return ((fix && fix.notes) || []).flatMap((x) => Array.from({ length: lastOf(x) - x.n + 1 }, (_, i) => x.n + i));
+}
+
 const withNote = (fix, id, patch) => ({ ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
 
 // A review note as its task's `finding` material: findingMaterial's entry for that one finding of `doc`.
@@ -93,4 +102,4 @@ function fixRouting(doc, notes, id, { fixReads, readsOf = (x) => x.reads || 0 })
   return { waiting, listed: doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id)) };
 }
 
-module.exports = { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting };
+module.exports = { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixRouting };
