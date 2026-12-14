@@ -420,6 +420,34 @@ test('the input: brief, the card, then diff, finding, earlier-try in that order'
   assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { diff: 'x'.repeat(60001) } }), /diff is 60001/);
 });
 
+test('a medium read is handed a diff of 60,001 characters, which the caller sized', () => {
+  const { text, sizes } = review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { diff: 'x'.repeat(60001) }, route: 'medium' });
+  assert.ok(text.includes('x'.repeat(60001)));
+  assert.strictEqual(sizes.material.diff, 60001);
+});
+
+test('a medium read carries the plan as material after the diff, then finding, then earlier-try', () => {
+  const material = { 'earlier-try': 'E', finding: [{ read: 'f1', text: 'F' }], plan: 'P', diff: 'D' };
+  const { text, sizes } = review.reviewInput({ proc: RV_PROC, brief: 'B {turns}', card: '#7 Do a thing', material, route: 'medium' });
+  assert.strictEqual(text, 'B 30\n\n## Task so far\n#7 Do a thing\n\n## Material\n### diff\nD\n\n### plan\nP\n\n### finding\n#### f1\nF\n\n### earlier-try\nE\n');
+  assert.strictEqual(sizes.material.plan, 1);
+});
+
+test('a medium plan over limits.medium.plan is refused; a small read refuses any plan and a diff of 60,001', async () => {
+  const limit = RV_PROC.limits.medium.plan;
+  assert.doesNotThrow(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { plan: 'x'.repeat(limit) }, route: 'medium' }));
+  assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { plan: 'x'.repeat(limit + 1) }, route: 'medium' }), new RegExp(`plan is ${limit + 1} characters; the limit is ${limit}`));
+  assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { plan: 'P' } }), /plan is 1 characters; the limit is 0/);
+  assert.throws(() => review.reviewInput({ proc: RV_PROC, brief: 'B', card: 'c', material: { diff: 'x'.repeat(60001) }, route: 'small' }), /diff is 60001/);
+  const w = rvWorld();
+  const big = { diff: 'x'.repeat(60001) };
+  assert.deepStrictEqual(await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: big }), { refused: ['diff'] });
+  assert.deepStrictEqual(await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { plan: 'x'.repeat(limit + 1) }, route: 'medium' }), { refused: ['plan'] });
+  const ok = await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { ...big, plan: 'P' }, route: 'medium' });
+  assert.strictEqual(ok.refused, undefined);
+  assert.ok(w.launches[0].input.includes('### plan\nP'));
+});
+
 test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit and Write denied; no Bash rule; no test command', async () => {
   const w = rvWorld();
   await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { diff: 'D' } });

@@ -22,10 +22,19 @@ function readStep(proc) {
   return step;
 }
 
+// The material limits of a read. A small read's are the step's own. A medium read's diff is not checked (the caller sized it) and a
+// `plan` kind is checked against limits.medium.plan; its sections go diff, plan, finding, earlier-try.
+function limitsFor(proc, step, route) {
+  if (route !== 'medium') return step.material;
+  const { diff, ...rest } = step.material;
+  return { diff: Infinity, plan: proc.limits.medium.plan, ...rest };
+}
+
 // -> { text, sizes: { brief, card, material: { kind: size }, total } }. Throws when a kind that is not cut is over its limit.
-function reviewInput({ proc, brief, card, material = {} }) {
+function reviewInput({ proc, brief, card, material = {}, route = 'small' }) {
   const step = readStep(proc);
-  const verdict = checkLimits(material, step.material);
+  const limits = limitsFor(proc, step, route);
+  const verdict = checkLimits(material, limits);
   if (!verdict.ok) {
     const o = verdict.over[0];
     throw new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`);
@@ -34,7 +43,7 @@ function reviewInput({ proc, brief, card, material = {} }) {
   const slot = String(card === undefined || card === null ? '' : card);
   const parts = [head, `## Task so far\n${slot}`];
   const sizes = { brief: head.length, card: slot.length, material: {} };
-  const { sections, sizes: kindSizes } = materialSections({ limits: step.material, material });
+  const { sections, sizes: kindSizes } = materialSections({ limits, material });
   Object.assign(sizes.material, kindSizes);
   if (sections.length) parts.push(`## Material\n${sections.join('\n\n')}`);
   sizes.total = sizes.brief + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
@@ -100,14 +109,14 @@ function launchResult({ launch, name, starts, tryNo, reply }) {
 // -> { outcome, reason, detail, block, reply, outputFile, tallyFile, name, starts }
 //    | { refused: kind[] } | { setupFault: true, detail }
 // `reply` is parseReply's answer for a worker that ended, and null for any other outcome.
-async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal }) {
+async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal, route = 'small' }) {
   const step = readStep(ctx.proc);
-  const verdict = checkLimits(material, step.material);
+  const verdict = checkLimits(material, limitsFor(ctx.proc, step, route));
   if (!verdict.ok) return { refused: verdict.over.map((o) => o.kind) };
   const input = () => {
     const brief = ctx.brief !== undefined ? ctx.brief : fs.readFileSync(path.join(BRIEFS_DIR, `${step.brief}.md`), 'utf8');
     const card = ctx.card !== undefined && ctx.card !== null ? ctx.card : `#${ctx.number} ${ctx.title}`;
-    return reviewInput({ proc: ctx.proc, brief, card, material }).text;
+    return reviewInput({ proc: ctx.proc, brief, card, material, route }).text;
   };
   const r = await launchReadOnly({ ctx, step, prefix: 'review', label: 'Review', input, signal });
   if (r.setupFault) return r;
