@@ -50,6 +50,13 @@ function changePieces(where, { base, commit, paths: given = null }) {
   return { pieces, over: [], files: files.length - unchanged };
 }
 
+// plan.json's text as the planner's check measured it (JSON.stringify of the plan, compact; plan.js parsePlan): plan.json is
+// written pretty-printed, so its bytes on disk can be over limits.medium.plan for a plan the planner was allowed to write, and a
+// read refused on that would repeat at every run. Text that is not JSON is sent as it is.
+function compactPlan(text) {
+  try { return JSON.stringify(JSON.parse(text)); } catch { return text; }
+}
+
 // The read of `change` (changePieces' result) sized beside the brief filled, the card's slot (`slot`, the card or the
 // "#{n} {title}" line), plan.json's text `plan`, the finding material and a continued try's `earlierTry`, as reviewInput sizes
 // them with an empty diff, so the sizing counts what is sent. Whole when it fits; else whole files in order while they fit,
@@ -58,7 +65,7 @@ function changePieces(where, { base, commit, paths: given = null }) {
 // -> { material, left, files } | { none: true, left, files } (no room for the first file)
 function sizeRead({ proc, plan, slot, change, finding, earlierTry }) {
   const step = readStep(proc);
-  const fixedMaterial = { plan, ...(finding === undefined ? {} : { finding }), ...(earlierTry === undefined ? {} : { 'earlier-try': earlierTry }) };
+  const fixedMaterial = { plan: compactPlan(plan), ...(finding === undefined ? {} : { finding }), ...(earlierTry === undefined ? {} : { 'earlier-try': earlierTry }) };
   const { pieces, over, files } = change;
   let sizes = null;
   try {

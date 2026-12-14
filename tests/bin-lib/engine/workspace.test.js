@@ -212,11 +212,13 @@ test('fileDiff reads its path literally: [a].js beside a.js is its own piece onl
   const r = w.make();
   fs.writeFileSync(path.join(r.workDir, 'a.js'), 'plain\n');
   fs.writeFileSync(path.join(r.workDir, '[a].js'), 'bracket\n');
-  fs.writeFileSync(path.join(r.workDir, 'star*.js'), 'star\n');
+  // `*` is not allowed in a win32 file name, so the star case runs where the file system can hold it
+  const star = process.platform === 'win32' ? [] : ['star*.js'];
+  for (const name of star) fs.writeFileSync(path.join(r.workDir, name), 'star\n');
   const tree = ws.stageTree(w.ctx(r.workDir));
   const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Add', tree });
   const pieces = splitDiff(ws.diffText({ ...w.ctx(r.workDir), base: r.base, commit: res.commit }));
-  for (const name of ['[a].js', 'a.js', 'star*.js']) {
+  for (const name of ['[a].js', 'a.js', ...star]) {
     const own = pieces.filter((p) => p.path === name);
     assert.strictEqual(own.length, 1, name);
     assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: name }), own[0].text, name);

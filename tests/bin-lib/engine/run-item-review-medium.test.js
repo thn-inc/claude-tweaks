@@ -61,7 +61,7 @@ test('AC7.1: a medium diff over 60,000 characters that fits in tokens is read wh
   const diff = diffOf(w.reviewLaunches[0].input);
   assert.ok(diff.length > 60000, String(diff.length));
   assert.ok(diff.includes('diff --git a/src/a.js b/src/a.js'));
-  assert.ok(w.reviewLaunches[0].input.includes(`### plan\n${fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')}`));
+  assert.ok(w.reviewLaunches[0].input.includes(`### plan\n${JSON.stringify(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')))}`));
   assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
   const finished = reviewRead(w).filter((e) => e.kind === 'finished');
   assert.strictEqual(finished.length, 1);
@@ -217,9 +217,10 @@ test('a file whose own diff git cannot hand back is left, with every file after 
 
 test('a plan over limits.medium.plan is not sized: the read is refused, and no reviewer launches', async (t) => {
   const w = await mediumAtReview(t, { 'src/a.js': 1000 });
-  const files = Array.from({ length: 600 }, (_, i) => `src/many/file-${String(i).padStart(4, '0')}.js`);
+  const files = Array.from({ length: 800 }, (_, i) => `src/many/file-${String(i).padStart(4, '0')}.js`);
   planMod.writePlan(w.itemDir, { v: 1, tasks: [{ ...ONE_TASK.tasks[0], files }] });
-  assert.ok(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8').length > proc.limits.medium.plan);
+  // over the limit as the planner measures it (compact JSON), which is what the read is sent
+  assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8'))).length > proc.limits.medium.plan);
   const r = await go(w);
   assert.strictEqual(r.end, 'waiting');
   assert.strictEqual(w.reviewLaunches.length, 0);
@@ -263,7 +264,7 @@ test('a continued try sizes its earlier-try: a change that fits exactly without 
   const card = cardText('done');
   // the diff's characters that fill the read's room to the last token beside the brief, the card and the plan
   const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, 'review.md'), 'utf8');
-  const plan = fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8');
+  const plan = JSON.stringify(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')));
   const { sizes } = review.reviewInput({ proc, brief, card, material: { diff: '', plan }, route: 'medium' });
   const fixed = [sizes.brief, sizes.card, sizes.material.plan].reduce((n, chars) => n + shapes.tokensFor(chars, proc.fit.charsPerToken), 0);
   const { may } = sizeVisit({ proc, route: 'medium', step: 'review.read', parts: [] });
@@ -592,7 +593,7 @@ test('AC9.4/AC9.5: the next review launch\'s diff is that task\'s change only, a
   assert.ok(!diff.includes('src/a.js'), 'no file the fix did not change');
   assert.strictEqual(diff.trimEnd(), w.sh(path.join(w.itemDir, 'work'), 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', start, change.commit, '--', 'src/b.js'), 'from the commit the note task began at to its tested commit');
   assert.ok(fix.includes(NOTE_1.text) && fix.includes('Open: the fix card.'), 'sent its note and the card its task build left');
-  assert.ok(fix.includes(`### plan\n${fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')}`));
+  assert.ok(fix.includes(`### plan\n${JSON.stringify(JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')))}`));
   const cp = w.cp();
   assert.strictEqual(cp.reviewed, true);
   assert.deepStrictEqual(cp.reviewReads, { change: 1, fix: 1 });
