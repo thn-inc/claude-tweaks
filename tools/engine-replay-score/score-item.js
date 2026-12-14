@@ -124,7 +124,7 @@ function sumTokens(...blocks) {
 // with it, taskPhase's order holds: a try that ended at the context ceiling is never sent again, and the visit ends `split`.
 // -> { built, tree, blocks, ceilings, held?, empty?, givenBack?, split?, start? }: the passing, held or given-back try, the tree it
 // left (none when given back or split), every try's worker block, and how many of its tries ended at a ceiling (the last
-// included); a split carries the recorded start it was at, from which the engine's next task visit starts.
+// included); a split carries the recorded start it was at, from which the engine's next task visit starts, and its last try.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {}, launch = null }) {
   const ends = [];
   const blocks = [];
@@ -167,7 +167,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     for (;;) {
       // taskPhase asks this before the tries' verdict: the task goes to the planner's split (splitPath)
       const lastEnd = ends[ends.length - 1];
-      if (launch && lastEnd && lastEnd.outcome === 'ceiling' && lastEnd.reason === 'context') return { split: true, start, blocks, ceilings: ceilingsOf() };
+      if (launch && lastEnd && lastEnd.outcome === 'ceiling' && lastEnd.reason === 'context') return { split: true, start, built: last, blocks, ceilings: ceilingsOf() };
       const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
       if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
       if (verdict.kind !== 'next') {
@@ -183,7 +183,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       const built = await step('Build', () => (launch
         ? launch({ ctx: buildCtx, material: handed, card: start.card, signal })
         : build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal })));
-      if (built.split) return { split: true, start, blocks, ceilings: ceilingsOf() };
+      if (built.split) return { split: true, start, built: last, blocks, ceilings: ceilingsOf() };
       // afterWorker's order: a try that ended with a block is asked whether its card's Needs line gives the item back before
       // it is judged at all (launchEnd and buildEnd are skipped by a give-back), wider on or off
       const ended = built.outcome === 'ended' || built.outcome === 'ceiling';
@@ -372,7 +372,8 @@ async function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, pro
     testsLastTime = passed;
     return { tested, passed };
   };
-  // run-item's taskTrip: past the task's limit or the item's, the hold's words; else task n goes back (out of `built`, one trip
+  // run-item's taskTrip: past the task's limit or the item's, the hold's words (the harness's own: the engine's hold text, taskHold's
+  // and holds.js', is not mirrored, only where it holds); else task n goes back (out of `built`, one trip
   // for it and one for the item) from `tree` and the last worker's card, handed `more` on the carried material, its `from` kept
   const taskTrip = (n, reason, tree, more) => {
     const used = tasks.trips[n] || 0;
@@ -407,7 +408,9 @@ async function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, pro
     const { built: done, trips, itemTrips } = checkpoint.renumberAfterSplit(tasks, { n, of, newOf: plan.tasks.length });
     tasks = { built: done, trips, itemTrips };
     current = null;
-    startTree = at.tree; // the task that becomes current starts from the checkpoint's startTree, as the split left it
+    // the task that becomes current starts from the checkpoint's startTree: the split task's recorded start for its try, which is
+    // the task's own start unless an earlier try was continued (takeStart then recorded that try's tree)
+    startTree = at.tree;
     return null;
   };
   for (;;) {
@@ -440,7 +443,9 @@ async function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, pro
     if (!taskStreams.has(n)) taskStreams.set(n, []);
     const streams = taskStreams.get(n);
     // taskPhase's try: its own material (the card, the trip's material, a continued try's account, the documents beyond
-    // admit's, the task's files read from the working copy at the try's start), its input sized before the launch
+    // admit's, the task's files read from the working copy at the try's start), its input sized before the launch. One order
+    // differs from the engine's: buildTries runs the card's install once per visit before this hook sizes the first try, where
+    // taskPhase sizes the visit before its install, so an install that fails on a visit the engine would split is not run here.
     const launch = async ({ ctx: launchCtx, material: m, card, signal: sig }) => {
       const own = { card: card === null || card === undefined ? '' : card };
       for (const kind of ['failing-output', 'note', 'limit-note', 'finding', 'earlier-try']) if (m[kind] !== undefined) own[kind] = m[kind];
@@ -456,6 +461,11 @@ async function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, pro
     ceilings += visit.ceilings;
     if (visit.split) {
       const end = await splitPath(n, visit.start);
+      if (end && end.held) {
+        // a split or its plan check that holds: scored on the tree the split left, as a held visit is
+        const changed = changedFromBase(visit.start.tree);
+        return out({ built: visit.built || built, tree: { tree: visit.start.tree, changed }, held: end.held, ...(changed.length === 0 ? { empty: true } : {}) });
+      }
       if (end) return out(end);
       continue;
     }

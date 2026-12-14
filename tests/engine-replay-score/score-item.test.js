@@ -1551,6 +1551,34 @@ test('a task visit that ends at the context ceiling is split by the planner, nev
   assert.strictEqual(b.r.line.failed, 'given back');
 });
 
+test('a split that holds (no valid split in its tries) is scored on the tree the split left, not a throw', async () => {
+  const l = taskLauncher({ plan: PLAN, splitReply: () => 'not json', taskEnd: () => ({ outcome: 'ceiling', reason: 'context', card: 'partial' }) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 2);
+  assert.match(r.line.held, /^no usable split in 2 tries/);
+  assert.strictEqual(r.line.pass, false);
+  assert.deepStrictEqual(r.line.filesChanged, ['src/a.js'], "the continued try's edits are the tree the split left");
+});
+
+test('a task trip past tripsPerTask, or past tripsPerItem, holds the item naming the task and both counts', async () => {
+  const fail = (file) => ({ outcome: 'failed', output: `test at ${file}:1:1\n✖ broken (1ms)\n` });
+  const own = taskLauncher();
+  const a = await score({ fx: threeFixture(), launcher: own, runner: withBase(fakeRunner(() => fail('src/a.js'))), route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(a.r.notRun, undefined, a.r.notRun);
+  assert.strictEqual(tasksOfName(own).length, 1 + PROC.limits.medium.tripsPerTask);
+  assert.strictEqual(a.r.line.held, `task 1 would need another trip back to build (tests-failed): 2 of 2 trips for the task, 2 of ${PROC.limits.medium.tripsPerItem} for the item`);
+  assert.strictEqual(a.r.line.trips, 2);
+  // the item's limit at 1: task 1 takes it, and task 2's first failure is held with its own trips left
+  const proc = { ...PROC, limits: { ...PROC.limits, medium: { ...PROC.limits.medium, tripsPerItem: 1 } } };
+  const item = taskLauncher();
+  const runner = withBase(fakeRunner((k) => ({ 1: fail('src/a.js'), 3: fail('src/b.js') })[k] || PASSED));
+  const b = await score({ fx: threeFixture(), launcher: item, runner, proc, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(b.r.notRun, undefined, b.r.notRun);
+  assert.strictEqual(b.r.line.held, 'task 2 would need another trip back to build (tests-failed): 0 of 2 trips for the task, 1 of 1 for the item');
+  assert.deepStrictEqual(tasksOfName(item).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2']);
+});
+
 // ---- the merged change's own tests, laid over (mergedTests) ----
 const { mergedTestPaths, layOver } = require('../../tools/engine-replay-score/merged-tests');
 
