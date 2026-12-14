@@ -15,6 +15,8 @@ const review = require(path.join(LIB, 'engine', 'review'));
 const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 const { world, cardText } = require('./engine-world');
 const { go, edit, secondEngine } = require('./run-item-harness');
+const findingsMod = require(path.join(LIB, 'engine', 'findings'));
+const acceptFixture = require('./accept-fixture');
 
 const proc = shapes.loadProcess();
 const { tripsPerItem } = proc.limits.medium;
@@ -470,4 +472,237 @@ test('a note task whose fix range cannot be recorded at its Test pass waits on t
   assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
   assert.deepStrictEqual(w.cp().reviewFix.notes[0].files, ['src/b.js']);
   assert.ok(!w.events().some((e) => e.kind === 'interrupted'), 'no restart is counted');
+});
+
+// ---- one read for each fix, and what is left as is (Task 7) ----
+
+const fixCard = cardText('done', { open: 'the fix card.' });
+// a note task's edit: the named files and the card that task's build leaves
+const fixWrites = (files) => ({ ...writes(files), card: fixCard });
+const findingsDoc = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'findings.json'), 'utf8'));
+const stateOf = (w, id) => findingsDoc(w).findings.find((f) => f.id === id).state;
+const finishedReads = (w) => reviewRead(w).filter((e) => e.kind === 'finished');
+const READ_KEYS = ['reviewLeft', 'reviewFiles', 'reviewReads', 'reviewFix'];
+const readKeys = (cp) => Object.fromEntries(READ_KEYS.filter((k) => k in cp).map((k) => [k, cp[k]]));
+// read records as a medium item past its fix read holds them; `start` a commit of the item's branch
+const SEEDED = (start) => ({
+  reviewLeft: ['src/z.js'], reviewFiles: 3, reviewReads: { change: 1, fix: 1 },
+  reviewFix: { base: start, notes: [{ id: 'f1', n: 6, start, from: start, to: start, files: ['src/b.js'], card: 'c', reads: 1 }], sent: 1 },
+});
+
+// The one-note item with its note task built and tested, at Review for the fix read.
+async function fixAtReview(t, { fixEdits = [fixWrites({ 'src/b.js': 900 })], testQueue = [] } = {}) {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  const start = w.cp().reviewFix.notes[0].start;
+  w.queue.push(...fixEdits);
+  w.testQueue.push(...testQueue);
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  return { w, start };
+}
+
+test('AC9.4/AC9.5: the next review launch\'s diff is that task\'s change only, and a reply with no note makes the item reviewed', async (t) => {
+  const { w, start } = await fixAtReview(t);
+  const change = w.cp();
+  w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const fix = w.reviewLaunches[1].input;
+  const diff = diffOf(fix);
+  assert.ok(diff.startsWith('diff --git a/src/b.js b/src/b.js'), diff.slice(0, 200));
+  assert.ok(!diff.includes('src/a.js'), 'no file the fix did not change');
+  assert.strictEqual(diff.trimEnd(), w.sh(path.join(w.itemDir, 'work'), 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames', start, change.commit, '--', 'src/b.js'), 'from the commit the note task began at to its tested commit');
+  assert.ok(fix.includes(NOTE_1.text) && fix.includes('Open: the fix card.'), 'sent its note and the card its task build left');
+  assert.ok(fix.includes(`### plan\n${fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')}`));
+  const cp = w.cp();
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual(cp.reviewReads, { change: 1, fix: 1 });
+  assert.strictEqual(cp.reviewFix.notes[0].reads, 1);
+  assert.deepStrictEqual([cp.reviewFiles, 'reviewLeft' in cp], [change.reviewFiles, false], 'the change read\'s records stay');
+  assert.strictEqual(stateOf(w, 'f1'), 'fixed');
+  assert.strictEqual(sentBack(w).length, 1, 'no trip after the fix read');
+  assert.deepStrictEqual(finishedReads(w).map((e) => e.left), [undefined, undefined]);
+  validAll(w);
+});
+
+test('two notes are read one fix at a time', async (t) => {
+  const w = await fiveAtReview(t);
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2]));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  w.queue.push(fixWrites({ 'src/c.js': 400 }), fixWrites({ 'src/d.js': 400 }));
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  const routed = (s, cp) => (checkpointMod.phaseOf(cp) === 'review' && cp.reviewReads && cp.reviewReads.fix === 1 ? { end: 'one-read' } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: routed } })).end, 'one-read');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  assert.notStrictEqual(w.cp().reviewed, true, 'not reviewed before the last fix is read');
+  assert.strictEqual(stateOf(w, 'f2'), 'open', 'a note whose fix is not read yet stays open');
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 3);
+  const [one, two] = w.reviewLaunches.slice(1).map((l) => l.input);
+  assert.ok(diffOf(one).startsWith('diff --git a/src/c.js b/src/c.js') && !diffOf(one).includes('src/d.js') && !diffOf(one).includes('src/a.js'), diffOf(one).slice(0, 200));
+  assert.ok(diffOf(two).startsWith('diff --git a/src/d.js b/src/d.js') && !diffOf(two).includes('src/c.js'), diffOf(two).slice(0, 200));
+  assert.ok(one.includes(NOTE_1.text) && !one.includes(NOTE_2.text), 'the first fix read is sent the first note alone');
+  assert.ok(two.includes(NOTE_2.text) && !two.includes(NOTE_1.text), 'the second, the second');
+  const cp = w.cp();
+  assert.strictEqual(cp.reviewReads.fix, 2);
+  assert.deepStrictEqual(cp.reviewFix.notes.map((x) => x.reads), [1, 1]);
+  assert.strictEqual(cp.reviewed, true);
+  assert.deepStrictEqual([stateOf(w, 'f1'), stateOf(w, 'f2')], ['listed', 'listed']);
+  validAll(w);
+});
+
+test('AC10.1: a note left after its fix\'s read is not made a task again', async (t) => {
+  const { w } = await fixAtReview(t);
+  // the fix read keeps the note open (no verdict) and reports a new note inside the change
+  w.reviewQueue.push(noteReply([{ where: 'src/a.js:3', text: 'The name is unclear.' }]));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(planTasks(w).length, 6, 'no task made again');
+  assert.strictEqual(sentBack(w).length, 1);
+  const doc = findingsDoc(w);
+  assert.deepStrictEqual(doc.findings.map((f) => [f.id, f.state]), [['f1', 'listed'], ['f2', 'listed']]);
+  assert.strictEqual(w.cp().reviewed, true);
+  assert.ok(!w.launches.slice(-1)[0].name.startsWith('task-7-7'), 'no build after the fix read');
+  validAll(w);
+});
+
+test('a fix whose first file alone does not fit launches no read: the note is left as is and the item reviewed', async (t) => {
+  const { w } = await fixAtReview(t, { fixEdits: [fixWrites({ 'src/b.js': 125000 })] });
+  const change = w.cp();
+  const r = await go(w);
+  assert.strictEqual(r.end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 1, 'the change read only');
+  assert.strictEqual(stateOf(w, 'f1'), 'listed');
+  const cp = w.cp();
+  assert.deepStrictEqual([cp.reviewed, cp.reviewReads, cp.reviewFix.notes[0].reads], [true, { change: 1, fix: 1 }, 1]);
+  assert.deepStrictEqual([cp.reviewFiles, 'reviewLeft' in cp], [change.reviewFiles, false], 'the change read\'s records stay');
+  assert.ok(w.lines.some((l) => /the fix of task 6: no room .*0 of 1 files read; not read: src\/b\.js/.test(l)), w.lines.join('\n'));
+  validAll(w);
+});
+
+test('a note task that fails its Test once still reads from the commit it began at', async (t) => {
+  const { w, start } = await fixAtReview(t, { fixEdits: [fixWrites({ 'src/b.js': 900 }), fixWrites({ 'src/b.js': 1200 })], testQueue: [{ result: { outcome: 'failed', output: 'not ok 1 - x\n' } }] });
+  const back = sentBack(w);
+  assert.deepStrictEqual(back.map((e) => [e.reason, e.task.n]), [['finding', 6], ['tests-failed', 6]]);
+  const cp = w.cp();
+  const [note] = cp.reviewFix.notes;
+  assert.deepStrictEqual([note.start, note.from, note.to], [start, start, cp.commit], 'the reviewFix entry survives the tests-failed trip');
+  assert.deepStrictEqual(cp.reviewReads, { change: 1, fix: 0 });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  assert.ok(diffOf(w.reviewLaunches[1].input).startsWith('diff --git a/src/b.js b/src/b.js'));
+});
+
+test('a change answer after a hold at Review reads the change again', async (t) => {
+  const w = await fiveAtReview(t, { itemTrips: tripsPerItem });
+  w.reviewQueue.push(noteReply([NOTE_1]));
+  assert.strictEqual((await go(w)).end, 'held');
+  // read records the hold leaves standing (as after an earlier fix read): the change answer's trip removes them
+  const held = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(held, SEEDED(held.commit)), new Date(w.now));
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change mind the retry' });
+  w.queue.push(edit('the change'));
+  assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
+  assert.deepStrictEqual(readKeys(w.cp()), {}, 'every read record is removed');
+  assert.strictEqual(w.cp().tasks.itemTrips, 0);
+  w.reviewQueue.push({ reply: JSON.stringify({ readings: READINGS, findings: [], verdicts: { f1: 'fixed' } }) });
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2);
+  const again = diffOf(w.reviewLaunches[1].input);
+  assert.ok(again.includes('diff --git a/src/a.js b/src/a.js') && again.includes('diff --git a/src/b.js b/src/b.js'), 'the whole change, read again');
+  const cp = w.cp();
+  assert.strictEqual(cp.reviewFiles, 2);
+  assert.ok(!('reviewFix' in cp) && !('reviewReads' in cp), 'fresh counts: no note was made a task');
+  validAll(w);
+});
+
+// ---- the read records' lifetime against every move that changes the visit or the branch (Task 7) ----
+
+test('a hold at a fix read keeps the read records', async (t) => {
+  const { w } = await fixAtReview(t);
+  const before = readKeys(w.cp());
+  w.reviewQueue.push({ outcome: 'ceiling', reason: 'turns' }, { outcome: 'ceiling', reason: 'turns' });
+  const r = await go(w);
+  assert.strictEqual(r.end, 'held');
+  assert.deepStrictEqual(w.events().filter((e) => e.kind === 'held').map((e) => [e.station, e.step]), [['review', 'read']]);
+  assert.deepStrictEqual(readKeys(w.cp()), before);
+});
+
+test('a kill between a fix read\'s findings write and its count routes it again once', async (t) => {
+  const { w } = await fixAtReview(t);
+  w.reviewQueue.push(noteReply([{ where: 'src/a.js:3', text: 'The name is unclear.' }]));
+  const real = findingsMod.writeFindings;
+  let writes = 0;
+  t.mock.method(findingsMod, 'writeFindings', (dir, doc) => {
+    real(dir, doc);
+    if (doc.findings.some((f) => f.state === 'listed')) { writes += 1; throw new Error('killed'); }
+  });
+  assert.strictEqual((await go(w)).end, 'faulted');
+  assert.strictEqual(writes, 1);
+  t.mock.restoreAll();
+  secondEngine(w);
+  assert.strictEqual((await go(w)).end, 'reviewed');
+  assert.strictEqual(w.reviewLaunches.length, 2, 'no second reviewer');
+  assert.deepStrictEqual(w.cp().reviewReads, { change: 1, fix: 1 });
+  assert.deepStrictEqual(findingsDoc(w).findings.map((f) => [f.id, f.state]), [['f1', 'listed'], ['f2', 'listed']]);
+});
+
+test('Accept\'s question and the question asked once more keep the read records', async (t) => {
+  const { w, mergeCommit } = await acceptFixture.toAccept(t);
+  acceptFixture.writeCp(w, SEEDED(w.cp().commit));
+  const before = readKeys(w.cp());
+  await acceptFixture.run(w);
+  assert.ok(w.cp().question, 'the question is asked');
+  assert.deepStrictEqual(readKeys(w.cp()), before);
+  // a take-out of a change main no longer carries: askAgain
+  w.sh(w.seed, 'revert', '--no-edit', mergeCommit);
+  w.sh(w.seed, 'push', 'origin', 'trunk');
+  acceptFixture.answer(w, '/answer take-out it broke the empty list');
+  const r = await acceptFixture.runOut(w);
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'accept'], JSON.stringify(r));
+  assert.strictEqual(acceptFixture.againQuestions(w).length, 1);
+  assert.deepStrictEqual(readKeys(w.cp()), before);
+});
+
+test('Accept\'s change re-cuts the branch and removes the read records: tripBack\'s small path', async (t) => {
+  const { w } = await acceptFixture.asked(t);
+  acceptFixture.writeCp(w, SEEDED(w.cp().commit));
+  acceptFixture.answer(w, '/answer change redo the summary');
+  const old = w.cp();
+  assert.strictEqual((await acceptFixture.runOn(w)).end, 'at-build');
+  assert.notStrictEqual(w.cp().branch, old.branch);
+  assert.deepStrictEqual(readKeys(w.cp()), {});
+});
+
+test('a medium item\'s change at Accept re-cuts the branch and removes the read records: taskTrip to a fresh branch', async (t) => {
+  const { w } = await acceptFixture.asked(t);
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY5 } });
+  planMod.writePlan(w.itemDir, { v: 1, tasks: [aTask(1), aTask(2)] });
+  const old = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(old, {
+    route: 'medium', models: modelsFor(proc, {}, 'medium'), tasks: { current: null, built: [1, 2], trips: {}, itemTrips: 0, from: old.base }, ...SEEDED(old.commit),
+  }), new Date(w.now));
+  acceptFixture.answer(w, '/answer change redo the summary');
+  const atTask = (s, cp) => (checkpointMod.phaseOf(cp) === 'task' && !cp.question ? { end: 'at-task' } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atTask } })).end, 'at-task');
+  assert.notStrictEqual(w.cp().branch, old.branch);
+  assert.deepStrictEqual(readKeys(w.cp()), {});
+});
+
+test('a small item\'s trip back for a finding removes the read records: tripBack\'s small path on the same branch', async (t) => {
+  const w = world(t);
+  w.queue.push(edit('v1'));
+  assert.strictEqual((await go(w, { deps: { beforeStep: afterTest } })).end, 'tested');
+  const at = w.cp();
+  checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(at, SEEDED(at.commit)), new Date(w.now));
+  w.reviewQueue.push(noteReply([{ where: 'src/a.js:1', text: 'Rename it.' }]));
+  const atBuild = (s, cp) => (checkpointMod.phaseOf(cp) === 'implement' && (cp.visit || 1) > 1 ? { end: 'at-build' } : null);
+  assert.strictEqual((await go(w, { deps: { beforeStep: atBuild } })).end, 'at-build');
+  assert.strictEqual(w.cp().branch, at.branch);
+  assert.deepStrictEqual(sentBack(w).map((e) => e.reason), ['finding']);
+  assert.deepStrictEqual(readKeys(w.cp()), {});
 });

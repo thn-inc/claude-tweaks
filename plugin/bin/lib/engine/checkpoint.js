@@ -119,9 +119,20 @@ const ADDITIVE = Object.freeze({
   planState: [(v) => ['written', 'ceiling', 'too-large'].includes(v), 'written, ceiling or too-large'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
-  // #7024, the medium route's Review read; each key is optional and a checkpoint without it reads as no read yet. Lifetime of all four: kept across a note
-  // task's own trips (a tests-failed trip included), cleared by a change answer's trip, a trip to a fresh branch and the small route's trip back, so a changed
-  // change is read and sized again. reviewLeft is present only after a cut or a no-room read; reviewReads.fix counts the fix reads done, all notes together.
+  // #7024, the medium route's Review read; each key is optional and a checkpoint without it reads as no read yet. Written: reviewFiles and reviewLeft by
+  // the change read (its started move, or its no-room write; a whole read removes reviewLeft), reviewFix and reviewReads.change by the notes made tasks
+  // (noteTrips), each note's start and its from, to, files and card by its task, and a note's reads and reviewReads.fix by its fix read's routing (a fix
+  // read's cut rides only on its finished event). reviewLeft is present only after a cut or a no-room read; reviewReads.fix counts the fix reads done, all
+  // notes together. Lifetime of all four, against every move that changes the visit or the branch (run-item.js READ_RECORDS_CLEARED removes them):
+  // - kept by taskTrip on the item's branch without resetTrips: a task's own trips, a note task's tests-failed trip that tripBack hands it included, so
+  //   a fix is read from the commit its task began at;
+  // - kept by a hold (item-state.js hold, whose move writes none of them) and by a run-again answer to it, which repeats the step with them;
+  // - kept by Accept's question (accept.js) and by the question askAgain asks once more (take-out.js): the item stays as merged, read as recorded;
+  // - removed by taskTrip with resetTrips (a change answer at a hold, at Accept or in its window) and by taskTrip to a fresh branch (Accept's change
+  //   re-cuts the branch at made.base, so no recorded fix range names a commit of it);
+  // - removed by tripBack's small path, below its medium hand-off to taskTrip, with or without a fresh branch (a small item's trips, a medium item's
+  //   ci-red, and Merge's conflict, which re-cuts the branch);
+  // so a changed change is read and sized again.
   reviewLeft: [(v) => Array.isArray(v) && v.every(isStr), 'a list of paths'],
   reviewFiles: [isCount, 'a non-negative integer'],
   reviewReads: [(v) => isObject(v) && isCount(v.change) && isCount(v.fix), '{change, fix} of non-negative integers'],
