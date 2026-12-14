@@ -542,6 +542,18 @@ test('AC14.1: with the real act and a fake GitHub, a network need posts the draw
   noBuildTask(w);
 });
 
+test('the give-back words come from plan-check.js givingBack, the one mapping the replay harness uses too', async (t) => {
+  const w = await mediumAt(t, { wider: true });
+  const mapping = t.mock.method(planCheckMod, 'givingBack');
+  const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'network', text: 'fake' }));
+  w.queue.push(reply(withTask2({ needs: [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }] })));
+  await go(w);
+  assert.strictEqual(mapping.mock.callCount(), 1);
+  assert.strictEqual(mapping.mock.calls[0].arguments[0].kind, 'give-back-need');
+  const [, , args] = act.mock.calls[0].arguments;
+  assert.deepStrictEqual({ need: args.need, words: args.words }, mapping.mock.calls[0].result);
+});
+
 // ---- the planner split (#7022) ----
 
 const planCheckMod = require(path.join(LIB, 'engine', 'plan-check'));

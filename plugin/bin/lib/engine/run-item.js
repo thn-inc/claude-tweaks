@@ -383,7 +383,7 @@ function planCheckPhase(s, cp) {
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
   const verdict = planCheck.checkPlan({ proc: s.proc, plan, doneWhen, card, planState: cp.planState, pathReason, sizeOfTask, release });
   // a give-back needs admit.json's wider: true (giveBack throws without it), which holds here: only a wider item takes the medium route
-  const givenBack = (need, words) => {
+  const givenBack = ({ need, words }) => {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'plan', need, words, spent: giveBack.spentOf(s), built: null, route: cp.route });
   };
@@ -393,12 +393,13 @@ function planCheckPhase(s, cp) {
       mv(s, { last: { ...PLAN_CHECK, try: 1 }, ends: [], restarts: without(cp.restarts, [keyOf(PLAN_WRITE), keyOf(PLAN_SPLIT), 'silences']), planEnds: undefined }, F('passed'));
       return null; // the next phase is `task` (One task a visit)
     case 'split':
-      if ((cp.splits || 0) >= s.proc.limits.medium.splits) return givenBack('large', planCheck.largeWords('no-split-left', s.proc, 'plan'));
+      // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan
+      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc));
       planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
       return null;
-    case 'give-back-large': return givenBack('large', planCheck.largeWords(verdict.cause, s.proc, 'plan'));
-    case 'give-back-path': return givenBack('protected', `${verdict.file}: ${verdict.words}`);
-    case 'give-back-need': return givenBack(verdict.word, `${verdict.words} (task ${verdict.task})`);
+    case 'give-back-large':
+    case 'give-back-path':
+    case 'give-back-need': return givenBack(planCheck.givingBack(verdict, s.proc));
     case 'replan': {
       const { text, end } = planCheck.replanOf(verdict.missing, s.proc);
       checkpoint.writeMaterial(s.itemDir, { ...checkpoint.readMaterial(s.itemDir), missing: text });

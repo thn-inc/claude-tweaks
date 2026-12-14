@@ -1387,6 +1387,15 @@ test('a medium plan naming a network need is given back at Plan: givenBack netwo
   assert.deepStrictEqual(r.line.tokens, TOKENS);
 });
 
+test('the give-back need comes from plan-check.js givingBack, the one mapping the engine uses too', async (t) => {
+  const plan = { v: 1, tasks: [{ ...PLAN.tasks[0], needs: [{ word: 'network', words: 'fetches a page', doneWhen: [] }] }] };
+  const mapping = t.mock.method(planCheckMod, 'givingBack');
+  const { r } = await score({ launcher: planLauncher({ reply: () => JSON.stringify(plan) }), route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(mapping.mock.callCount(), 1);
+  assert.strictEqual(mapping.mock.calls[0].arguments[0].kind, 'give-back-need');
+  assert.strictEqual(r.line.givenBack, mapping.mock.calls[0].result.need);
+});
+
 test('the planner split: two invalid replies hold the item no-valid-card; a ceiling or a visit too large gives it back as large', async () => {
   const issue = BIG_ISSUE;
   const bad = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), splitReply: () => 'not json' });

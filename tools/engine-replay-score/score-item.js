@@ -415,24 +415,25 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
   let ends = planned.ends || [];
   let splits = 0;
   const finish = (extra) => ({ splits, ...extra, tokens: total().tokens });
-  const givenBack = (need, words) => finish({ verdict: 'given-back', need, words, planState });
+  const givenBack = ({ need, words }) => finish({ verdict: 'given-back', need, words, planState });
   for (;;) {
     const plan = planState === 'written' ? planMod.readPlan(itemDir, { doneWhenCount: doneWhen.length }) : null;
     const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release });
     switch (v.kind) {
       case 'passed': return finish({ verdict: 'passed', planState });
       case 'split': {
-        if (splits >= proc.limits.medium.splits) return givenBack('large', planCheck.largeWords('no-split-left', proc, 'plan'));
+        // no split left is decided here, as the engine's planCheckPhase decides it: checkPlan reads no splits count
+        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc));
         const s = await splitTries({ ctx: splitCtx, itemDir, workDir, plan, n: v.tasks[0], doneWhen, proc, signal, scrub });
         blocks.push({ tokens: s.tokens });
-        if (s.givenBack) return givenBack('large', s.givenBack);
+        if (s.givenBack) return givenBack({ need: 'large', words: s.givenBack });
         if (s.held) return finish({ verdict: 'held', reason: s.held, planState });
         splits += 1;
         break;
       }
-      case 'give-back-large': return givenBack('large', planCheck.largeWords(v.cause, proc, 'plan'));
-      case 'give-back-path': return givenBack('protected', `${v.file}: ${v.words}`);
-      case 'give-back-need': return givenBack(v.word, `${v.words} (task ${v.task})`);
+      case 'give-back-large':
+      case 'give-back-path':
+      case 'give-back-need': return givenBack(planCheck.givingBack(v, proc));
       case 'replan': {
         const { text, end } = planCheck.replanOf(v.missing, proc); // the engine's own missing text and plan end, shared
         const again = await planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing: text, priorEnds: [...ends, end] });

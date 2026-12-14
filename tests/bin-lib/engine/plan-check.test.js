@@ -8,7 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
 const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
 
 const proc = shapes.loadProcess();
@@ -63,6 +63,22 @@ test("AC4.2: a protected name or a scored file gives back with the door's reason
 test("a reason the door names that has no words is refused, never given back with words undefined", () => {
   const unknown = () => ({ path: 'src/a.js', reason: 'mystery' });
   assert.throws(() => check({ pathReason: unknown }), { message: 'checkPlan: mystery is not a state the plan check knows; add it to the closed set' });
+});
+
+test('givingBack: the three give-back verdicts as the engine and the replay harness both word them', () => {
+  assert.deepStrictEqual(givingBack({ kind: 'give-back-large', cause: 'over-tasks' }, proc), { need: 'large', words: `the plan needs more than ${proc.limits.medium.tasks} tasks` });
+  assert.deepStrictEqual(givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc), { need: 'large', words: 'a task does not fit a visit and the planner has no split left' });
+  assert.deepStrictEqual(givingBack({ kind: 'give-back-path', task: 2, file: '.github/workflows/ci.yml', reason: 'protected-name', words: 'a protected name' }, proc), { need: 'protected', words: '.github/workflows/ci.yml: a protected name' });
+  assert.deepStrictEqual(givingBack({ kind: 'give-back-need', task: 3, word: 'network', words: 'to add the package yaml' }, proc), { need: 'network', words: 'to add the package yaml (task 3)' });
+  for (const kind of ['passed', 'split', 'replan']) assert.throws(() => givingBack({ kind }, proc), { message: `givingBack: ${kind} is not a state the plan check knows; add it to the closed set` });
+});
+
+test('noSplitLeft: true once the item has used limits.medium.splits splits; none used reads as 0', () => {
+  const limit = proc.limits.medium.splits;
+  assert.strictEqual(noSplitLeft(undefined, proc), false);
+  assert.strictEqual(noSplitLeft(limit - 1, proc), false);
+  assert.strictEqual(noSplitLeft(limit, proc), true);
+  assert.strictEqual(noSplitLeft(limit + 1, proc), true);
 });
 
 test('largeWords: no-split-left names the Plan sentence at plan and the Build sentence at build; over-tasks renders limits.medium.tasks', () => {

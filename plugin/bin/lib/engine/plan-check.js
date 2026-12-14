@@ -44,6 +44,21 @@ function largeWords(cause, proc, where = 'plan') {
   }
 }
 
+// The need and words a give-back verdict carries to the give-back act, one mapping for run-item's planCheckPhase and the replay
+// harness's planCheckTries alike: a large cause takes its Plan sentence, a path the door's words after the file, a need the
+// planner's words and its task. Any other verdict is refused. -> { need, words }
+function givingBack(verdict, proc) {
+  switch (verdict.kind) {
+    case 'give-back-large': return { need: 'large', words: largeWords(verdict.cause, proc, 'plan') };
+    case 'give-back-path': return { need: 'protected', words: `${verdict.file}: ${verdict.words}` };
+    case 'give-back-need': return { need: verdict.word, words: `${verdict.words} (task ${verdict.task})` };
+    default: throw refuse(verdict.kind, 'givingBack');
+  }
+}
+
+// Whether the item has no split left: `splits` (the checkpoint's count, none read as 0) at limits.medium.splits.
+const noSplitLeft = (splits, proc) => (splits || 0) >= proc.limits.medium.splits;
+
 const lineNo = (line) => (typeof line === 'number' ? line : line.n);
 const byNumber = (plan) => [...plan.tasks].sort((a, b) => a.n - b.n);
 
@@ -129,9 +144,9 @@ function startSplit(s, cp, n, { event } = {}) {
 // A split asked for task `n` (One task a visit, at Build): none left is a give-back-large verdict, with no move and no
 // launch, which the caller words with largeWords('no-split-left', proc, 'build'); else the split begins. -> verdict | null
 function splitTask(s, cp, n) {
-  if ((cp.splits || 0) >= s.proc.limits.medium.splits) return { kind: 'give-back-large', cause: 'no-split-left' };
+  if (noSplitLeft(cp.splits, s.proc)) return { kind: 'give-back-large', cause: 'no-split-left' };
   startSplit(s, cp, n);
   return null;
 }
 
-module.exports = { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };
+module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };
