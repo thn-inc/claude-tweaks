@@ -139,3 +139,9 @@ test('#7015: the setup doc says set-aside has no effect on a held item only wher
   assert.match(text, /removes the item's branch, releases its claim and replies once/);
   assert.doesNotMatch(text, /once the engine holds the item the label has no effect\./);
 });
+
+test('#7030: the setup steps say what the engine comments on a settings pull request', () => {
+  const body = section(readText(DOC), '## The comment on a settings pull request');
+  for (const w of ['engine-takes-wider', 'setting-prs.json']) assert.ok(body.includes(w), `missing ${w}`);
+  assert.deepStrictEqual(scanForPersonal(body), []);
+});

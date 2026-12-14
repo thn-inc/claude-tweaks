@@ -43,6 +43,7 @@ const liveness = require('./liveness');
 const { collapse, hhmm, msOf, engineVersion } = files;
 const settings = require('./settings');
 const orderClose = require('./order-close');
+const settingPr = require('./setting-pr');
 const { CARD_PATH } = require('./admit');
 const { parseProjectCard, validateProjectCard, parseEventLines, loadProcess } = require('./shapes');
 const door = require('./door');
@@ -636,6 +637,7 @@ async function runLoop(args, deps, engine) {
     const noted = new Map(); // repository -> the last note printed for it
     const settingsNoted = new Map(); // `repository:kind` -> the last settings line printed for it, never pruned (a pruned entry would print again every cycle)
     const ordersLookedAt = new Map(); // repository -> ms of its last order look (#7027), set before the look so a failed one waits the hour too
+    const settingPrMemo = new Map(); // the setting pull request pass's memory of the pull requests it read quiet (#7030), kept across cycles
     const unreadNoted = new Map(); // repository -> the last unread-grant line printed for it
     const lineSaid = new Map(); // repository -> the canonical text of the last `line` event written for it (a repository not read this pass keeps its entry)
     // repository -> the `orderBy` of its last `line` event, seeded from the events already in the folder: a note line after a restart keeps the order
@@ -882,6 +884,19 @@ async function runLoop(args, deps, engine) {
           if (!credential && !(err instanceof claim.GithubError)) throw err;
           if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
           out(collapse(sayScrub(`${repo}: the orders could not be read (${collapse(err.message, 200)}); looked at again in an hour`), 300));
+        }
+      }
+
+      // the settings pull requests of each repository the loop may take (#7030): the comment before a merge and the reply after it
+      for (const repo of list.repos || []) {
+        if (list.notes.has(repo) || !mayTake(repo)) continue;
+        try {
+          (deps.settingPrPass || settingPr.settingPrPass)({ github, slug: repo, dir, now: deps.now, doorWho, say: (l) => out(collapse(sayScrub(l), 300)), scrub: eventScrub, memo: settingPrMemo });
+        } catch (err) {
+          const credential = err && err.name === 'NoCredentialError';
+          if (!credential && !(err instanceof claim.GithubError)) throw err;
+          if (credential && tokenGate.refused(repo, err)) { skip.add(repo); continue; }
+          out(collapse(sayScrub(`${repo}: the settings pull requests could not be read (${collapse(err.message, 200)}); tried again next cycle`), 300));
         }
       }
 
