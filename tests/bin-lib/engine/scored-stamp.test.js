@@ -293,9 +293,9 @@ test('recordRun given the checked state stamps that state, not a later read', ()
   assert.deepEqual(checkStamp(tmp).errors, smallMessage('docs/workers/hooks.md changed after the last score of the small route'));
 });
 
-test('the shipped table: the small row scores its two briefs, the Needs fragment and docs/workers, the medium row the plan brief', () => {
+test('the shipped table: the small row scores its two briefs, the Needs fragment and docs/workers, the medium row the plan and task briefs', () => {
   assert.deepEqual(ROUTE_ROWS, {
     small: { files: ['plugin/engine/briefs/implement.md', 'plugin/engine/briefs/needs.md', 'plugin/engine/briefs/review.md'], dirs: ['docs/workers'] },
-    medium: { files: ['plugin/engine/briefs/plan.md'], dirs: [] },
+    medium: { files: ['plugin/engine/briefs/plan.md', 'plugin/engine/briefs/task.md'], dirs: [] },
   });
 });
