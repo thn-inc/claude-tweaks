@@ -40,7 +40,7 @@ Rules quoted verbatim from the project skills that govern these files:
 
 1. **Shared conventions.** Deliverable 2 says both "the conventions the plan's files map to, in the plan's file order" and "the documents admit kept in `admit.json` for the item's key files, fixed for the run and never recomputed from the plan". The second, with Gotchas ("build it once per item from `plan.json` and `admit.json`") and AC7's byte-identical prefix after a split, decides: the shared part's conventions are `admit.json`'s `conventions` in their stored order; a document a task's own files map to beyond those goes in the task's own part.
 2. **"Ended at the ceiling"** is the launcher's `ceiling` outcome with reason `context`. A `ceiling` with reason `turns`, or an `ended` worker with a partial or no valid card, is "its turns ran out / unfinished for another reason": one more try of the task, then today's hold at Build (AC10, AC12).
-3. **Trips line when the item's limit is reached.** The storyboard draws only the task's limit. When the item's limit is the one reached, the line reads `{itemTrips} trips back for this item, of at most {tripsPerItem}`.
+3. **Trips line when the item's limit is reached.** The storyboard draws only the task's limit. When the task's own limit is reached (`trips[n] >= tripsPerTask`), the line is the storyboard's task line, whether or not the item's limit is reached too; only when the task still has trips left and the item's limit is reached does the line read `{itemTrips} trips back for this item, of at most {tripsPerItem}` (`scope: 'item'`). Settled at plan review under the order's delegation (AC5, AC17).
 4. **`removeBranch`** already exists in `give-back.js` (Give-back act merged first); this part calls it and adds nothing there.
 5. **Test file.** The run-item tests go in a new `tests/bin-lib/engine/run-item-task.test.js` (not `run-item-plan.test.js`, which #7022 is editing heavily), so the two parts do not conflict on one test file.
 
@@ -127,6 +127,7 @@ Moves: a task visit starts at `last: build.task try 0` with `ends: []`; a per-ta
 ### Task 3: The checkpoint's `tasks` and the medium phases
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/checkpoint.js` (`tasks` additive key validation; `phaseOf` per the table above; `tasksOf`; `renumberAfterSplit`)
@@ -201,7 +202,7 @@ Moves: a task visit starts at `last: build.task try 0` with `ends: []`; a per-ta
 **Interfaces:**
 - Consumes: Task 2's `sharedPart`, `taskInput`, `sizeTaskVisit`, `runTask`; Task 3's `tasksOf` and phases; Task 4's `itemPoints`; Task 5's `TEST_HOLD`, `testHoldFound`, `testHoldEffects`, `taskLine`; `planMod.readPlan`; `failing-output.js`'s collector for the first failure block.
 - Produces (in `run-item.js`):
-  - `taskPhase(s, cp)`: picks `n` = `tasks.current` when set, else the first task in plan order not in `built` whose `after` tasks are all built; writes `tasks.current` and `tasks.from` (`cp.commit || cp.base`) with `put` on a visit's first try; `tries.afterEnds` with `build.task`'s tries; builds `taskInput`, sizes it (Task 7 owns the not-fit and ceiling paths: call `splitPath(s, cp, n)` and return), `pickGate`, `accountFor`, `establish`, `buildInstall`, then `startWorker(s, cp, TASK, { name: `task-${s.number}-${n}-${starts}`, fields: { task: { n, of } } })` (extend `startWorker` with an optional `name`; `starts` is the checkpoint's counter, written in the started move and never reset), `runTask`, `afterWorker(..., { where: TASK })`.
+  - `taskPhase(s, cp)`: picks `n` = `tasks.current` when set, else the first task in plan order not in `built` whose `after` tasks are all built; writes `tasks.current` with `put` when it picks a task, and `tasks.from` (`cp.commit || cp.base`) **only when a task first becomes current** (never on a second try, a trip back, a `change` answer, or a `run-again`), so a task's per-task Test always covers every file the task changed since it began; `tries.afterEnds` with `build.task`'s tries; builds `taskInput`, sizes it (Task 7 owns the not-fit and ceiling paths: call `splitPath(s, cp, n)` and return), `pickGate`, `accountFor`, `establish`, `buildInstall`, then `startWorker(s, cp, TASK, { name: `task-${s.number}-${n}-${starts}`, fields: { task: { n, of } } })` (extend `startWorker` with an optional `name`; `starts` is the checkpoint's counter, written in the started move and never reset), `runTask`, `afterWorker(..., { where: TASK })`.
   - `afterWorker` with `where === TASK`: tries from `build.task`; `judge` (Build's) for the end; the closing `finished`/`interrupted` event carries `task: { n, of }`; `silenceFault` and the restart map treat `build.task` as `build.implement` is treated (`ends` rewind, `recoverRestart` key).
   - `task-checks` → `checksPhase` (shared) with streams `task-{item}-{n}-*` on the medium route; its convention trip goes through `taskTrip` with reason `convention-not-read`; `commit` as today.
   - `task-test` → `testPhase` on the medium route runs `test.affected` over the files changed between `tasks.from` and HEAD (pass that range into `runTest`; read `test-step.js` for its changed-files input). Pass: one move `{ tasks: { ...built + n, current: null }, last: next unbuilt ? { ...TASK, try: 0 } : { ...AFFECTED, try: 0 }, ends: [] }` with the `finished` event at `test.affected` carrying `task: { n, of }`. Failure: today's sandbox and base comparison, then `taskTrip`.
@@ -213,9 +214,11 @@ Moves: a task visit starts at `last: build.task try 0` with `ends: []`; a per-ta
 - [ ] **Step 1: Write the failing tests** in `run-item-task.test.js`:
   - `AC1.1: 5 tasks run 5 build.task visits in plan order, each a new worker name; started events carry task.n 1..5 and task.of 5`.
   - `AC2.1 (engine): the 5 launches' inputs share the text up to the end of the plan's JSON` (capture inputs in the fake launcher).
+  - `a trip's per-task Test still runs the test that failed before, when the fix leaves that test file untouched` (`tasks.from` is the task's first start, not the trip's).
   - `AC3.1: a test that fails once then passes writes one sent-back with task.n and reason tests-failed` and `AC3.2: the second visit's input has the failing output and the card before the first file's text`.
   - `AC4.1: task 3 failing three times — two trips, then held at Test with the medium text, no fourth visit for task 3`.
-  - `AC5.1: six trips spread over tasks with none past 2 — the sixth is the item's last` and `AC5.2: the seventh failure holds at Test` (`for this item, of at most 6`).
+  - `AC5.1: six trips spread over tasks with none past 2 — the sixth is the item's last` and `AC5.2: the seventh failure holds at Test` (`for this item, of at most 6`, the failing task having a trip left).
+  - `a task at 2 trips when the item is also at 6 reads the task line` (settled reading 3).
   - `AC15.1 (engine): the hold's points equal itemPoints over the same events`.
   - `AC18.1: a small item's run is unchanged` — run `node --test tests/bin-lib/engine/run-item.test.js tests/bin-lib/engine/holds.test.js` with no edit to their expected values.
   - `Review Focus 1: a kill after the per-task Test's pass event and before its move clears pending: replay leaves task n built once and the next launch is task n+1` (the `checkpoint.move` kill seam the crash-tests skill names).
@@ -263,13 +266,14 @@ Moves: a task visit starts at `last: build.task try 0` with `ends: []`; a per-ta
 
 **Interfaces:**
 - Produces:
-  - `whole-test` → `testPhase` over every file changed since `cp.base` (today's affected set). Pass: today's `test.affected try 1` move, so Review follows. Failure (after today's sandbox and base checks): `n` = the highest-numbered task whose `tests` or `files` name a failing block's file (compare repo-relative, as `limits.sandboxRefusal` matches `workDir`), else the last task; un-mark `n` from `built`, then `taskTrip(... n ...)`; with `n` at its limit, the Test hold naming `n`.
+  - `whole-test` → `testPhase` over every file changed since `cp.base` (today's affected set). Pass: today's `test.affected try 1` move, so Review follows. Failure (after today's sandbox and base checks): `n` = the highest-numbered task whose `tests` or `files` name a failing block's file (compare repo-relative, as `limits.sandboxRefusal` matches `workDir`), else the last task; first one `put` of `tasks: { ...tasks, current: n, built: built without n }` (so the hold, and a later `change` or `run-again` through `tripBack`, read `current === n`, and the next per-task pass of `n` adds it to `built` once), then `taskTrip(... n ...)`; with `n` at its limit, the Test hold naming `n`. `tasks.from` for `n` is left as it was.
   - A `change <note>` on a medium hold tries the named task again with the note, keeps `built`, and resets that task's and the item's trips to 0 (through `tripBack` → `taskTrip` with `resetTrips`).
 
 - [ ] **Step 1: Write the failing tests**:
   - `AC9.1: the whole-change Test failing on a test file named in the tests of tasks 2 and 4 trips task 4` and `AC9.2: with task 4 at 2 trips the item is held at Test naming task 4`.
   - `Review Focus 5: a failing file no task names trips the last task`.
   - `AC6.1: a held medium item answered change <note>, whose task then fails once more, takes one trip back, not a new hold`.
+  - `a whole-change hold naming task 4, answered change, launches task 4` (the next `build.task` started event has `task.n` 4, and `built` holds 4 once after its pass).
   - `AC16.1: the task named in the hold is tried again with the note` (the note is in that launch's input) and `AC16.2: the tasks already built are not built again` (no launch for them).
 - [ ] **Step 2:** → FAIL. **Step 3:** Implement. **Step 4:** the Task 6 command plus `node --test tests/bin-lib/engine/answers.test.js` → PASS.
 - [ ] **Step 5: Commit** `git commit -m "Test the whole change once all tasks are built — a failure goes back to the task that names it (#7023)"`
