@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const workspace = require('./workspace');
 const shapes = require('./shapes');
-const { readStep, reviewInput } = require('./review');
+const { readStep, reviewInput, REVIEW_MATERIAL_OVER } = require('./review');
 const { sizeReviewRead, splitDiff, cutPieces } = require('./review-size');
 
 // A failure of the sizing that is not a material over its limit; the engine says it is a fault of the setup at review · read.
@@ -63,7 +63,7 @@ function sizeRead({ proc, plan, slot, change, finding, earlierTry }) {
     const brief = fs.readFileSync(path.join(shapes.BRIEFS_DIR, `${step.brief}.md`), 'utf8');
     ({ sizes } = reviewInput({ proc, brief, card: slot, material: { diff: '', ...fixedMaterial }, route: 'medium' }));
   } catch (err) {
-    if (!(err && err.code === 'REVIEW_MATERIAL_OVER')) throw new SizingError(err);
+    if (!(err && err.code === REVIEW_MATERIAL_OVER)) throw new SizingError(err);
   }
   const all = pieces.map((p) => p.text).join('');
   if (sizes === null) return { material: { diff: all, ...fixedMaterial }, left: over, files };

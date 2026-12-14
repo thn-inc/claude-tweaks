@@ -16,6 +16,9 @@ const { launchWorker } = require('./worker');
 const { workerSteps, BRIEFS_DIR } = require('./shapes');
 const { checkLimits, fillBrief, materialSections, setup } = require('./worker-material');
 
+// The code of the error reviewInput throws for a material kind over its limit, which review-read.js tells from any other failure.
+const REVIEW_MATERIAL_OVER = 'REVIEW_MATERIAL_OVER';
+
 function readStep(proc) {
   const step = workerSteps(proc).get('review.read');
   if (!step) throw new Error('the process data has no review.read worker step');
@@ -41,7 +44,7 @@ function reviewInput({ proc, brief, card, material = {}, route = 'small' }) {
   const verdict = checkLimits(material, limits);
   if (!verdict.ok) {
     const o = verdict.over[0];
-    throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: 'REVIEW_MATERIAL_OVER' });
+    throw Object.assign(new Error(`${o.kind} is ${o.size} characters; the limit is ${o.limit}`), { code: REVIEW_MATERIAL_OVER });
   }
   const head = fillBrief(brief, { turns: step.turns }).trimEnd();
   const slot = String(card === undefined || card === null ? '' : card);
@@ -128,4 +131,4 @@ async function runReview({ ctx, try: tryNo, material = {}, openIds = [], signal,
   return launchResult({ ...r, tryNo, reply });
 }
 
-module.exports = { readStep, reviewInput, replyText, launchReadOnly, launchResult, runReview };
+module.exports = { readStep, reviewInput, replyText, launchReadOnly, launchResult, runReview, REVIEW_MATERIAL_OVER };
