@@ -132,15 +132,17 @@ function bringUpToDate(s, cp, { beforeMerge, beforePush, fetched = false } = {})
   return { ...merged(r.commit), fetched: true };
 }
 
-// A merge from main into a medium item's branch while a task is current (#7023): the task's change is read from `tasks.from`,
-// so `from` moves to the merge `commit` (main's files are never the task's), and what the task had changed before it, from
-// its old `from` to the checkpoint's commit, is kept in `tasks.kept`: a task's change is `kept` and `from` to its tree. Every
-// update of the branch (a visit's, a red base's, a run-again's) writes this patch in the move that records the merge. -> a
-// checkpoint patch, {} when no task is current (the small route, the whole change's Test, Merge).
+// A merge from main into a medium item's branch (#7023): a task's change is read from `tasks.from`, so `from` moves to the
+// merge `commit` (main's files are never the task's), and what the task had changed before it, from its old `from` to the
+// checkpoint's commit, is kept in `tasks.kept`: a task's change is `kept` and `from` to its tree. This holds whether or not a
+// task is current: once every task is built, `from` and `kept` are still the last task's, which a failing Test of the whole
+// change or a change at Review or Merge sends back (a task that becomes current starts both again). Every merge of main into
+// the branch (a visit's update, a red base's, a run-again's, a merge answer's) writes this patch in the move that records it.
+// -> a checkpoint patch, {} for an item off the medium route or with no task begun.
 function reanchorPatch(s, cp, commit) {
   if (!cp || cp.route !== 'medium') return {};
   const t = checkpoint.tasksOf(cp);
-  if (t.current === null) return {};
+  if (t.from === null) return {};
   const own = workspace.changedFiles({ ...at(s), base: t.from || cp.base, tree: cp.commit });
   return { tasks: { ...t, from: commit, kept: [...new Set([...(t.kept || []), ...own])].sort() } };
 }

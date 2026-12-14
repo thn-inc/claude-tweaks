@@ -369,7 +369,7 @@ test('a merge from main during a task keeps the task\'s own earlier files: a ref
   const second = w.events().filter((e) => e.kind === 'started' && e.step === 'task')[1];
   assert.strictEqual(second.branchState, 'brought-up-to-date');
   assert.deepStrictEqual([...kept].sort(), ['src/a.js', 'tests/x.test.js'], 'the task\'s files before the merge, never main\'s t.txt');
-  assert.strictEqual(w.cp().tasks.kept, undefined, 'a built task keeps no files');
+  assert.deepStrictEqual(w.cp().tasks.kept, ['src/a.js', 'tests/x.test.js'], 'a built task keeps its files: a later trip back to it reads them');
 });
 
 test('a medium item\'s change after the merge at Accept starts the last task on the fresh branch, branchVisits reset, tasks.from its commit', async (t) => {
@@ -394,4 +394,31 @@ test('a medium item\'s change after the merge at Accept starts the last task on 
   const sent = w.events().filter((e) => e.kind === 'sent-back');
   assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n, e.task.of]), [['accept', 'ask', 'change', 2, 2]]);
   assert.strictEqual(checkpointMod.readMaterial(w.itemDir).note, 'redo the summary');
+});
+
+test('every task built, a merge from main at the whole-change Test, then a failure: the last task\'s next visit counts neither main\'s files nor loses its own earlier ones', async (t) => {
+  branchesOn(t);
+  const w = await mediumAtCheck(t, { plan: aPlan(2) });
+  const addTest = { act: ({ workDir }) => { fs.mkdirSync(path.join(workDir, 'tests'), { recursive: true }); fs.writeFileSync(path.join(workDir, 'tests', 'x.test.js'), '// x\n'); fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// t2\n'); }, card: cardText('done') };
+  w.queue.push(edit('t1'), addTest, edit('t2 fix'), edit('t2 again'));
+  const bad = failed(specFail('tests/a.test.js', 'one thing'));
+  w.testQueue.push(
+    fromMain('t1.txt'), // task 1's Test passes; main moves
+    { ...bad, ...fromMain('t2.txt') }, // task 2's first Test fails; main moves, so its trip's visit brings main in (kept: x.test.js)
+    fromMain('plugin/skills/y.md'), // task 2's Test passes, every task is built; main moves under the card's skills convention
+    bad, // the whole change's Test brings main in, then fails: task 2 goes back
+  );
+  const keptAtVisit3 = [];
+  const see = (s, cp) => {
+    const tk = cp.tasks || {};
+    if (checkpointMod.phaseOf(cp) === 'task' && tk.current === 2 && tk.itemTrips === 2 && keptAtVisit3.length === 0) keptAtVisit3.push([...(tk.kept || [])]);
+    return afterTest(s, cp);
+  };
+  const r = await go(w, { deps: { beforeStep: see } });
+  assert.strictEqual(r.end, 'tested');
+  const sent = w.events().filter((e) => e.kind === 'sent-back');
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.reason, e.task.n]), [['test', 'affected', 'tests-failed', 2], ['test', 'affected', 'tests-failed', 2]], 'no convention-not-read for main\'s skills file');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-3', 'task-7-2-4']);
+  assert.deepStrictEqual(keptAtVisit3, [['src/a.js', 'tests/x.test.js']], 'its own files from before both merges, and none of main\'s');
+  assert.deepStrictEqual(w.cp().tasks.built, [1, 2]);
 });
