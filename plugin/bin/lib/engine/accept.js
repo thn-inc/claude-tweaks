@@ -98,7 +98,6 @@ function routeLine(events, route, extra) {
   let trips = 0;
   for (const e of events.filter(shapes.isTripBack)) {
     trips += 1;
-    // "a finding" on the medium route only: a small item's comment stays byte-identical
     const reason = medium && e.reason === 'finding' ? 'a finding' : String(e.reason ?? '').replace(/-/g, ' ');
     if (!reasons.includes(reason)) reasons.push(reason);
   }
@@ -108,7 +107,6 @@ function routeLine(events, route, extra) {
   const restart = restarts === 0 ? 'no restart' : counted(restarts, 'restart');
   if (!medium) return `${capital(name)} route · ${counted(stations, 'station')}, ${trip}, ${restart} · ${counted(workers, 'worker')}`;
   let tasks = 0;
-  // from the events alone, never plan.json: a missing plan still shows the count (spec AC4)
   for (const e of events) if (e.task !== null && typeof e.task === 'object' && Number.isInteger(e.task.of)) tasks = e.task.of;
   const pointsLine = extra && Number.isFinite(extra.points) ? `${extra.points.toFixed(2)} points` : 'points not known';
   return `Medium route · ${counted(stations, 'station')}, ${counted(tasks, 'task')}, ${trip}, ${restart} · ${counted(workers, 'worker')}\n  · ${pointsLine}`;
