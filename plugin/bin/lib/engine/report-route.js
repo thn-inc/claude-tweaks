@@ -429,6 +429,26 @@ function readOtherActs({ githubFor, repos, window, stamps, readyAt }) {
 }
 
 const DAY = 24 * 3600e3;
+// Items stopped while held (a held event, then a decided 'stop' before any other decided) whose issue was labelled `set-aside` between the two.
+// Only those items' histories are read, once each; a failed read makes the figure { notRead }.
+function setAsideCount({ items, githubFor, inWindow }) {
+  let n = 0;
+  for (const f of items) {
+    const evs = f.events;
+    const stopAt = evs.findIndex((e, i) => e.kind === 'decided' && e.decision === 'stop' && evs.slice(0, i).some((h) => h.kind === 'held') && inWindow(e));
+    if (stopAt < 0) continue;
+    const heldAt = evs.slice(0, stopAt).reverse().find((e) => e.kind === 'held');
+    if (evs.slice(evs.indexOf(heldAt) + 1, stopAt).some((e) => e.kind === 'decided')) continue;
+    const [lo, hi] = [Date.parse(heldAt.at), Date.parse(evs[stopAt].at)];
+    try {
+      if (pulls.issueEvents(githubFor(f.repo), f.repo, f.number).some((e) => e.event === 'labeled' && e.label === 'set-aside' && Date.parse(e.createdAt) >= lo && Date.parse(e.createdAt) <= hi)) n += 1;
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  return n;
+}
 const NEED_LINE = 'The builder says, not checked: ';
 const issues = require('./issues');
 const files = require('./files');
@@ -447,7 +467,7 @@ const latestRefusal = (f) => f.events.filter((e) => e.kind === 'refused').reduce
 
 // The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeftOpen's, `small`/`medium`
 // the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
-function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, now }) {
+function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, githubFor, now }) {
   if (!window || window.state !== 'on') return null;
   const { givenBackCounts } = require('./report'); // required late: report.js is the one that will require this file
   const from = Date.parse(window.start);
@@ -487,7 +507,7 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims,
   return {
     laneByReason: laneRead ? tally(refused.map(([, r]) => REASON_WORDS[r.reason] || r.reason)) : { notRead: lane && lane.notRead },
     givenBack: { ...counts, mediumCount, smallCount, mediumCost: cost(mediumCount, base(medium)), smallCost: cost(smallCount, base(small)) },
-    setAside: items.filter((f) => f.events.some((e) => (e.kind === 'decided' && e.decision === 'set-aside' || e.setAside === true) && inWindow(e))).length,
+    setAside: setAsideCount({ items, githubFor, inWindow }),
     unnamedNeeds: { count: needWords.length, words: tally(needWords) },
     editsLeft: events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number').reduce((n, e) => n + e.editsLeft, 0),
     editIssuesOpen: editLeftOpen,

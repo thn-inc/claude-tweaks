@@ -610,12 +610,11 @@ test('door: held with a need the table does not name groups the builder\'s words
 
 test('door: sent back groups the engine\'s own note; edits left and set aside are counted', () => {
   const a = item({ route: 'small', extra: [{ kind: 'sent-back', to: 'build', reason: 'x', note: 'too many files' }, { kind: 'sent-back', to: 'build', reason: 'x', note: 'too many files' }, { kind: 'sent-back', to: 'build', reason: 'x' }, { kind: 'decided', decision: 'accept', editsLeft: 2 }] });
-  const b = item({ route: 'small', merged: false, extra: [{ kind: 'sent-back', to: 'build', reason: 'x', note: 'a limit' }, { kind: 'decided', decision: 'set-aside' }] });
+  const b = item({ route: 'small', merged: false, extra: [{ kind: 'sent-back', to: 'build', reason: 'x', note: 'a limit' }] });
   const d = door([a, b], { editLeftOpen: 4 });
   assert.deepStrictEqual(d.sentBackNotes, [['too many files', 2], ['a limit', 1]]);
   assert.strictEqual(d.editsLeft, 2);
   assert.strictEqual(d.editIssuesOpen, 4);
-  assert.strictEqual(d.setAside, 1);
 });
 
 test('door: the session lane by the engine\'s latest refusal reason, largest first', () => {
@@ -629,14 +628,18 @@ test('door: waited for a session pull over a day', () => {
   const refused = (at, reason = 'large') => item({ route: 'small', merged: false, at, extra: [{ kind: 'refused', reason, at }] });
   const slow = refused('2027-01-14T00:00:00Z');
   const quick = refused('2027-01-15T00:00:00Z');
-  const open = refused('2027-01-18T00:00:00Z'); // never claimed: waits to now (2027-01-20), 48 h
-  const waits = refused('2027-01-14T00:00:00Z', 'blocked'); // the engine's own wait, not the session lane's
   const claims = [
     { key: slow.key, claimedAt: '2027-01-15T07:00:00Z', release: '6.100.0' },
     { key: quick.key, claimedAt: '2027-01-15T02:00:00Z', release: '6.197.0' },
   ];
-  const d = door([slow, quick, open, waits], { claims, engineRelease: '6.197.0' }).waitedOverDay;
-  assert.deepStrictEqual(d, { count: 2, longestMs: 48 * 3600e3, lastClaimOlder: true });
+  assert.deepStrictEqual(door([slow, quick], { claims, engineRelease: '6.197.0' }).waitedOverDay, { count: 1, longestMs: 31 * 3600e3, lastClaimOlder: true });
+});
+
+test('door: an unclaimed refusal waits to now; the engine\'s own waits are not the session lane\'s', () => {
+  const refused = (at, reason) => item({ route: 'small', merged: false, at, extra: [{ kind: 'refused', reason, at }] });
+  const open = refused('2027-01-18T00:00:00Z', 'large'); // to now (2027-01-20): 48 h
+  const waits = refused('2027-01-14T00:00:00Z', 'blocked');
+  assert.deepStrictEqual(door([open, waits], { claims: [], engineRelease: '6.197.0' }).waitedOverDay, { count: 1, longestMs: 48 * 3600e3, lastClaimOlder: null });
 });
 
 test('door: a claim within 2 h and a refusal with no claim waiting to now', () => {
@@ -688,4 +691,53 @@ test('an edit-left read failing is not read only for its row', () => {
   const d = door([a], { editLeftOpen: n });
   assert.deepStrictEqual(d.editIssuesOpen, { notRead: 'HTTP 403' });
   assert.strictEqual(d.editsLeft, 1);
+});
+
+function claimsGithub(claims, files) {
+  return { api(args, call) {
+    const a = args[0];
+    if (call === 'read the claims branch') return { stdout: claims.map((c) => JSON.stringify({ sha: c.sha, message: c.message, date: '2027-01-15T00:00:00Z' })).join('\n'), failure: null, status: null };
+    const sha = /ref=(\w+)/.exec(a)[1];
+    return { stdout: JSON.stringify({ content: files[sha], sha }), failure: null, status: null };
+  } };
+}
+
+test('readSessionClaims: key matches the facts key, claimedAt and release come through, a null claimedAt is skipped', () => {
+  const blob = (o) => JSON.stringify(o);
+  const g = claimsGithub([{ sha: 'aaa', message: 'Claim issue #7' }, { sha: 'bbb', message: 'Claim issue #8' }],
+    { aaa: blob({ runId: 'sess-1', claimedAt: '2027-01-15T01:00:00Z', release: '6.100.0' }), bbb: blob({ runId: 'sess-2' })});
+  const got = rr.readSessionClaims({ githubFor: () => g, repos: ['a/b'], since: day(1) });
+  assert.deepStrictEqual(got, [{ key: 'a/b#7', claimedAt: '2027-01-15T01:00:00Z', release: '6.100.0' }]);
+  assert.strictEqual(got[0].key, item({ repo: 'a/b', n: 7, route: 'small' }).key); // the facts key format
+});
+
+test('door: points of the given-back events pass through', () => {
+  const d = door([item({ route: 'medium', merged: false, extra: [{ ...gb('network'), points: 2.5 }] })]).givenBack;
+  assert.strictEqual(d.points, 2.5);
+});
+
+// ---- the set-aside reading: stopped while held, labelled set-aside in between ----
+function historyGithub(byNumber, fail) {
+  const calls = [];
+  return { calls, api(args, call) {
+    calls.push(call);
+    assert.strictEqual(call, 'read the history of an issue');
+    if (fail) return { stdout: null, failure: 'x', status: 403, error: 'HTTP 403' };
+    const n = Number(/issues\/(\d+)\/events/.exec(args[0])[1]);
+    return { stdout: (byNumber[n] || []).map((e, i) => JSON.stringify({ id: i + 1, event: 'labeled', label: { name: e.label }, actor: { login: 'x' }, created_at: e.at })).join('\n'), failure: null, status: null };
+  } };
+}
+const heldStop = (n, { stop = true } = {}) => item({ repo: 'a/b', n, route: 'small', merged: false, extra: [{ kind: 'held', reason: 'plan', at: '2027-01-13T00:00:00Z' }, ...(stop ? [{ kind: 'decided', decision: 'stop', at: '2027-01-13T06:00:00Z' }] : [])] });
+
+test('door: set aside counts items stopped at a hold with a set-aside label put on between', () => {
+  const list = [heldStop(901), heldStop(902), heldStop(903), heldStop(904, { stop: false })];
+  const g = historyGithub({ 901: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z' }], 902: [{ label: 'set-aside', at: '2027-01-12T00:00:00Z' }], 903: [{ label: 'bug', at: '2027-01-13T03:00:00Z' }], 904: [{ label: 'set-aside', at: '2027-01-13T03:00:00Z' }] });
+  assert.strictEqual(door(list, { githubFor: () => g }).setAside, 1);
+  assert.strictEqual(g.calls.length, 3); // only the stopped-while-held items are read, once each
+});
+
+test('door: a failed issue-history read makes only set aside not read', () => {
+  const d = door([heldStop(905)], { githubFor: () => historyGithub({}, true) });
+  assert.deepStrictEqual(d.setAside, { notRead: 'HTTP 403' });
+  assert.strictEqual(d.givenBack.smallCount, 0);
 });
