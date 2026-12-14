@@ -128,9 +128,7 @@ function commentOf(row, { repoName, scrub } = {}) {
 // comments for its marker, so a kill between the post and the mark neither posts twice nor loses the comment.
 
 const NONE_RUNNABLE = 'none of the issue\'s test files can be run here';
-const said = new Set();
-// ctx.sayOnce is (key, text); without one a process-wide set keeps a line from repeating every cycle
-const onceOf = (ctx, say) => (typeof ctx.sayOnce === 'function' ? ctx.sayOnce : (key, text) => { if (said.has(key)) return; said.add(key); say(text); });
+const NO_DETAIL = 'the test command could not be run';
 const githubFault = (err) => err instanceof GithubError || (err && err.name === 'NoCredentialError');
 const messageOf = (err) => collapse(err && err.message ? err.message : String(err), 200);
 
@@ -205,15 +203,17 @@ async function runHead(ctx, { repo, failing, pr, card, say }) {
   // an install that fails at the head of a tests-failing issue: the tests were never run there
   else if (r.outcome === 'failed' && r.failure === 'install') Object.assign(row, { outcome: running.install ? 'failed' : 'setup', detail: installLine });
   else if (r.outcome === 'failed') row.outcome = 'failed';
-  else Object.assign(row, { outcome: 'setup', detail: chosen && chosen.command === null ? NONE_RUNNABLE : r.detail });
+  else Object.assign(row, { outcome: 'setup', detail: chosen && chosen.command === null ? NONE_RUNNABLE : (r.detail || NO_DETAIL) });
   // an outcome bases.json refused stays running: posting it now could never be marked, so the next cycle runs it again
   return baseState.recordFixRun(ctx.dir, repo, row, { say }) ? row : 'unrecorded';
 }
 
 // One cycle for a repository -> 'idle' | 'ran' | 'interrupted'. ctx is retryBases' base-run ctx plus readCard: () => card (throws
-// when the card cannot be read). Lines print through `say`; GitHub's refusals are said once and never thrown.
+// when the card cannot be read) and sayOnce: (key, text), the loop's once-per-key printer, which every line said once goes through.
+// Other lines print through `say`; GitHub's refusals are said once and never thrown.
 async function cycle(ctx, { repo, say = () => {} }) {
-  const once = onceOf(ctx, say);
+  if (typeof ctx.sayOnce !== 'function') throw new TypeError('fix-run cycle: ctx.sayOnce is required');
+  const once = ctx.sayOnce;
   const sayOnceText = (text) => once(`${ctx.dir}:${repo}:fix-run:${text}`, text);
   const failing = baseState.failingOf(ctx.dir, repo, { say });
   const open = failing !== null && Number.isInteger(failing.issue);

@@ -219,6 +219,7 @@ const ISSUE = 44;
 const ISSUE_TESTS = Array.from({ length: 11 }, (_, i) => 'not ok ' + (i + 1) + ' - tests/t' + (i % 3) + '.test.js › case ' + i);
 const CYCLE_CARD = { tests: { affected: 'npm test' } };
 const TOKENS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'];
+const { testEnv } = require(path.join(engine, 'sandbox'));
 const lead = (sha) => 'On the engine\'s machine at ' + sha.slice(0, 7) + ': ';
 const markerFor = (pr, sha) => '<!-- engine-fix-run widgets#' + pr + ' ' + sha.slice(0, 7) + ' -->';
 const span = (text) => '  \u0060' + text + '\u0060';
@@ -250,7 +251,9 @@ function fixWorld(t, { failure = 'tests', tests = ISSUE_TESTS, card = CYCLE_CARD
   w.said = [];
   w.installResult = { outcome: 'passed' };
   w.clockBreaks = false;
+  const onceKeys = new Set();
   w.fx = () => ({
+    sayOnce: (key, text) => { if (onceKeys.has(key)) return; onceKeys.add(key); w.said.push(text); },
     dir: w.dir, github: w.github, exec: (f, a, o) => w.exec(f, a, o), proc: { worker: { commandOutput: null, silence: null } }, signal: undefined,
     now: () => { if (w.clockBreaks) throw new Error('the clock broke'); return w.now; },
     scrub: pathScrubber(w.dir), account: 'primary',
@@ -565,6 +568,35 @@ test('with no base copy yet the run clones it at the branch and nothing is put b
   assert.deepStrictEqual(w.said, []);
 });
 
+test('cycle requires ctx.sayOnce: without it nothing is read or run', async (t) => {
+  const w = fixWorld(t);
+  const fx = w.fx();
+  delete fx.sayOnce;
+  await assert.rejects(w.cycle(fx), /sayOnce/);
+  assert.strictEqual(w.baseRuns.length, 0);
+});
+
+test('an outcome with no detail posts the could-not-run form with a fallback detail, never an empty line', async (t) => {
+  const w = fixWorld(t);
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  mock.method(baseState, 'runBaseAt', async () => ({ outcome: 'unrunnable', failure: null, tests: [], detail: null, endedAt: w.now }));
+  await w.cycle();
+  const lines = w.prComments(45)[0].body.split('\n');
+  assert.deepStrictEqual(lines.slice(0, 2), [lead(head) + 'the tests could not be run', span('the test command could not be run')]);
+  assert.strictEqual(w.rows()[0].detail, 'the test command could not be run');
+});
+
+test('AC8.2: an install-failing issue runs the card\'s base command alone, and a passing install and tests post the install form', async (t) => {
+  const w = fixWorld(t, { failure: 'install', tests: [], card: { tests: { affected: 'npm test', baseline: 'npm test -- --full', install: 'npm ci' } } });
+  const head = w.branch('fix-44');
+  w.closingPulls[ISSUE] = [w.pr(45, 'fix-44', head)];
+  await w.cycle();
+  assert.deepStrictEqual(w.baseRuns.map((o) => o.command), ['npm test -- --full']);
+  assert.strictEqual(w.prComments(45)[0].body, lead(head) + 'the install step and the tests pass\n\n' + markerFor(45, head));
+  assert.deepStrictEqual([w.rows()[0].outcome, w.rows()[0].install], ['passed', true]);
+});
+
 test('a card that cannot be read: no run, one printed line, nothing recorded', async (t) => {
   const w = fixWorld(t);
   const head = w.branch('fix-44');
@@ -595,7 +627,10 @@ test('Proof(auth): the run sees no token in its env, and the only fetch of the p
   const before = w.fetches().length;
   await w.cycle();
   assert.strictEqual(w.baseRuns.length, 1);
-  for (const o of w.baseRuns) for (const k of TOKENS) assert.ok(!(o.env && k in o.env), k);
+  // no env of its own: the runner builds the command's environment with sandbox.js's testEnv, which keeps no token
+  for (const o of w.baseRuns) assert.ok(!('env' in o), 'runTestCommand was handed an env: ' + JSON.stringify(o.env));
+  const filtered = testEnv({ PATH: '/usr/bin', ...Object.fromEntries(TOKENS.map((k) => [k, 'tok_' + k])) }, { tmpDir: '/srv/run/tmp' });
+  for (const k of TOKENS) assert.ok(!(k in filtered), k);
   const fetched = w.fetches().slice(before);
   assert.strictEqual(fetched.length, 1);
   assert.ok(fetched[0].args.includes('fetch') && fetched[0].args.includes('+refs/heads/fix-44:refs/remotes/origin/fix-44'), fetched[0].args.join(' '));
