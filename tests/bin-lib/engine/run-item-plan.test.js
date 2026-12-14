@@ -440,6 +440,20 @@ test('AC2.2: a plan visit at the ceiling gives back as large with one plan launc
   noBuildTask(w);
 });
 
+test('a plan visit too large to start gives the item back as large at Plan: giveBack once, no launch, no build.task visit', async (t) => {
+  const w = await mediumAt(t, { wider: true, keyFiles: ['src/a.js', 'src/big.js'] });
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000));
+  const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
+  const r = await go(w);
+  assert.strictEqual(r.end, 'given-back');
+  assert.strictEqual(act.mock.callCount(), 1);
+  const [, , args] = act.mock.calls[0].arguments;
+  assert.deepStrictEqual([args.where, args.need, args.words, args.built], ['plan', 'large', 'the plan visit is too large to start', null]);
+  assert.strictEqual(w.launches.length, 0);
+  assert.deepStrictEqual(checkEvents(w).map((e) => `${e.kind}#${e.try}=${e.outcome}`), ['finished#1=given-back']);
+  noBuildTask(w);
+});
+
 test('AC3.1 run: a replan sends the planner what is missing and the second plan passes the check', async (t) => {
   const w = await mediumAt(t);
   w.queue.push(reply(gapPlan()), reply());
