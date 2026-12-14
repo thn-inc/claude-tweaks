@@ -1,17 +1,11 @@
 'use strict';
-// The medium route's Review read, sized by code (#7024). Pure but for the default file-existence check of noteTask and the
-// CHECKPOINT_INVALID throw of noteFinding (a note that is not a finding of findings.json).
+// The medium route's Review read, sized by code (#7024). Pure.
 // sizeReviewRead sizes the diff beside the brief, card, plan and open findings through sizeVisit (the one place that
-// divides by charsPerToken); splitDiff, cutPieces and cutDiff keep whole files of the diff, in order, while they fit; noteTask
-// turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is, and
-// noteFinding is that note as its task's `finding` material.
-const fs = require('node:fs');
-const path = require('node:path');
-const { isRepoRelative, PLAN_TITLE_MAX, tokensFor } = require('./shapes');
+// divides by charsPerToken); splitDiff, cutPieces and cutDiff keep whole files of the diff, in order, while they fit. What a
+// review note becomes, and the other decisions about notes, are review-notes.js's.
+const { tokensFor } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
-const findings = require('./findings');
-const checkpoint = require('./checkpoint');
-const { newSidePath } = findings;
+const { newSidePath } = require('./findings');
 
 const ROUTE = 'medium';
 const STEP = 'review.read';
@@ -86,42 +80,4 @@ function cutPieces(pieces, room) {
 
 const cutDiff = (diff, room) => cutPieces(splitDiff(diff), room);
 
-const SPAN = /`([^`\n]+)`/g;
-const bare = (s) => s.trim().replace(/:\d+(?:[-:]\d+)*$/, '');
-
-function noteTask(finding, plan, { workDir, built = [], fileExists } = {}) {
-  const exists = fileExists || ((rel) => {
-    try { return fs.statSync(path.join(workDir, rel)).isFile(); } catch { return false; }
-  });
-  const text = String(finding.text || '').trim();
-  const candidates = [finding.where, ...[...text.matchAll(SPAN)].map((m) => m[1])]
-    .filter((c) => typeof c === 'string' && c.trim() !== '').map(bare);
-  const files = [];
-  for (const rel of candidates) {
-    if (isRepoRelative(rel) && !files.includes(rel) && exists(rel)) files.push(rel);
-  }
-  const tasks = plan.tasks;
-  const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(text);
-  const title = (sentence ? sentence[0] : text).trim().slice(0, PLAN_TITLE_MAX);
-  return {
-    n: tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1,
-    title,
-    files: files.length > 0 ? files : (tasks.length > 0 ? [...tasks[tasks.length - 1].files] : []),
-    doneWhen: [],
-    tests: [],
-    after: [...built].sort((a, b) => a - b),
-    needs: [],
-  };
-}
-
-// The review note (reviewFix.notes) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
-const noteOf = (reviewFix, n) => ((reviewFix && reviewFix.notes) || []).find((x) => n >= x.n && n <= (x.last || x.n));
-
-// A review note as its task's `finding` material: findingMaterial's entry for that one finding of `doc`.
-function noteFinding(doc, id) {
-  const one = findings.findingMaterial({ findings: ((doc && doc.findings) || []).filter((f) => f.id === id) });
-  if (one.length !== 1) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${id} is not an open finding of findings.json`);
-  return one;
-}
-
-module.exports = { sizeReviewRead, splitDiff, cutPieces, cutDiff, noteTask, noteOf, noteFinding };
+module.exports = { sizeReviewRead, splitDiff, cutPieces, cutDiff };

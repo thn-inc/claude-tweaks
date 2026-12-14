@@ -37,7 +37,7 @@ const { pathReason } = require('../../plugin/bin/lib/engine/door');
 const { loadRelease } = require('../../plugin/bin/lib/engine/release');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
 const reviewRead = require('../../plugin/bin/lib/engine/review-read');
-const { noteTask, noteOf, noteFinding } = require('../../plugin/bin/lib/engine/review-size');
+const { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
@@ -330,8 +330,8 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
 // under the write model), `splitBlocks` (the splits' own tokens, under the split model), `final` (its local commit and tree)
 // once a Test ran on the tree it leaves, and `testsFirstTime` and `testsLastTime` once any Test ran; the blocks and ceilings
 // are that run's alone. notes(doc) is run-item's noteTrips on the medium route after Review's change read (#7024): each open
-// note becomes a task through review-size.js's noteTask, appended to plan.json, one trip of the item each, all or nothing
-// against limits.medium.tripsPerItem; -> the hold's words, or null and the next run() builds the note tasks (a note's task is
+// note becomes a task through review-notes.js's noteTask, appended to plan.json, one trip of the item each, all or nothing
+// against limits.medium.tripsPerItem (review-notes.js's notesHold); -> the hold's words, or null and the next run() builds the note tasks (a note's task is
 // handed its note as `finding`, and records its fix, from the commit its first task began at to the one its Test passed at, as
 // taskPassed does). fix() is run-item's reviewFix: { notes: [{ id, n, last?, start?, from?, to?, files?, card? }] } or null.
 function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCard, issue, conventions, material: first, trips: tripsSoFar, signal, deps, scratch, root, planStation }) {
@@ -374,7 +374,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   let testsLastTime = false;
   let fix = null; // run-item's reviewFix: the review notes made tasks
   let noteDoc = null; // findings.json as the notes were made from it
-  const withNote = (id, patch) => { fix = { ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) }; };
+  const patchNote = (id, patch) => { fix = withNote(fix, id, patch); };
   const out = (v) => ({ blocks, planBlocks, splitBlocks, ceilings, trips: tripsSoFar, taskTrips: tasks.itemTrips, material: handed, ...v, ...(testsFirstTime === null ? {} : { testsFirstTime, testsLastTime }) });
   const runTest = async (tree) => {
     const tested = await step('Test', () => testStep.runTest({
@@ -471,7 +471,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         // commit its first task begins at (`start`)
         const note = noteOf(fix, next.n);
         handed = note ? { ...first, finding: noteFinding(noteDoc, note.id) } : first;
-        if (note && note.start === undefined) withNote(note.id, { start: from });
+        if (note && note.start === undefined) patchNote(note.id, { start: from });
         start = startTree === null ? null : { tree: startTree, card: null };
       }
       const n = current;
@@ -539,16 +539,12 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       startTree = chk.tree;
       const { tested, passed } = await runTest(chk.tree);
       if (passed) {
-        // run-item's taskPassed: the last task of a review note records its fix, from `start` to the tested commit, with its files and card
+        // run-item's taskPassed: a task of a review note records on its note what review-notes.js's passedPatch gives (the last task
+        // its fix, from `start` to the tested commit, with its files and card; an earlier split part its own files)
         const note = noteOf(fix, n);
-        // each task of a note a split made of it adds the files it changed itself to the note's partFiles; the last records the fix
-        // with all of them as its files, and clears them; a task of a note whose fix is recorded (built again after the whole
-        // change's Test sent it back) moves the fix's `to` to its commit and adds its files
         if (note) {
-          const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...workspace.changedFiles({ github, workDir, base: from, tree: chk.tree })])].sort();
-          if (note.to !== undefined) withNote(note.id, { to: commit, files, ...((note.last || note.n) === n ? { card: checkpoint.readCard(itemDir) || '' } : {}) });
-          else if ((note.last || note.n) === n) withNote(note.id, { from: note.start, to: commit, files, card: checkpoint.readCard(itemDir) || '', partFiles: undefined });
-          else withNote(note.id, { partFiles: files });
+          const changedHere = workspace.changedFiles({ github, workDir, base: from, tree: chk.tree });
+          patchNote(note.id, passedPatch(note, n, { changed: changedHere, commit, readCard: () => checkpoint.readCard(itemDir) }));
         }
         tasks = { ...tasks, built: [...tasks.built, n] };
         current = null;
@@ -564,10 +560,9 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   };
   const notes = async (doc) => {
     const open = findings.openFindings(doc);
-    if (tasks.itemTrips + open.length > tripsPerItem) {
-      // the engine's third-trip-back hold, cause finding (noteTrips): its found line, which the item's held words carry
-      return `${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`;
-    }
+    // the engine's third-trip-back hold, cause finding (noteTrips): its found line, which the item's held words carry
+    const over = notesHold(open.length, tasks.itemTrips, tripsPerItem);
+    if (over) return over.found;
     const made = open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i }));
     const list = [...plan.tasks];
     for (const [i, f] of open.entries()) {
@@ -978,9 +973,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
           const prev = now;
           now = await step('Review', () => findings.mergePass(prev, got.reply.reply, { hunks: findings.hunksOf(whole), worker: got.name, workDir }));
         }
+        const { listed } = fixRouting(now, t.fix().notes, note.id, { fixReads: perNote, readsOf: (x) => reads[x.id] || 0 });
         reads[note.id] = (reads[note.id] || 0) + 1;
-        const waiting = new Set(t.fix().notes.filter((x) => x.id !== note.id && (reads[x.id] || 0) < perNote).map((x) => x.id));
-        for (const f of now.findings) if (f.state === 'open' && !waiting.has(f.id)) f.state = 'listed';
+        for (const f of listed) f.state = 'listed';
       }
     }
     return now;

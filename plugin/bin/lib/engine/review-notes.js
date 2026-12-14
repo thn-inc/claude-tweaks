@@ -1,0 +1,91 @@
+'use strict';
+// The medium route's review notes (#7024): the decisions about them that the engine (run-item.js's noteTrips, taskPhase,
+// taskPassed, fixRead and fixRouted) and the replay harness (tools/engine-replay-score/score-item.js's taskBuilds and fixReads)
+// both take, so both take them by this code; the order they are taken in is mirrored by hand.
+// noteTask turns a review note into a plan task so the task loop builds it; noteOf finds the note whose task a task number is;
+// noteFinding is a note as its task's `finding` material; notesHold is the all-or-nothing trip budget for the notes; passedPatch
+// is what a passed task records on its note; fixRouting is which notes a routed fix read leaves waiting and which open findings
+// it lists. Pure but for the default file-existence check of noteTask and the CHECKPOINT_INVALID throw of noteFinding (a note
+// that is not an open finding of findings.json).
+const fs = require('node:fs');
+const path = require('node:path');
+const { isRepoRelative, PLAN_TITLE_MAX } = require('./shapes');
+const findings = require('./findings');
+const checkpoint = require('./checkpoint');
+
+const SPAN = /`([^`\n]+)`/g;
+const bare = (s) => s.trim().replace(/:\d+(?:[-:]\d+)*$/, '');
+
+// A note made a plan task. `files`: the note's `where`, then each backticked path of its text, each with a :N or :N-M suffix
+// dropped, kept when repository-relative and existing. A note that names no file gets the last task's files.
+function noteTask(finding, plan, { workDir, built = [], fileExists } = {}) {
+  const exists = fileExists || ((rel) => {
+    try { return fs.statSync(path.join(workDir, rel)).isFile(); } catch { return false; }
+  });
+  const text = String(finding.text || '').trim();
+  const candidates = [finding.where, ...[...text.matchAll(SPAN)].map((m) => m[1])]
+    .filter((c) => typeof c === 'string' && c.trim() !== '').map(bare);
+  const files = [];
+  for (const rel of candidates) {
+    if (isRepoRelative(rel) && !files.includes(rel) && exists(rel)) files.push(rel);
+  }
+  const tasks = plan.tasks;
+  const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(text);
+  const title = (sentence ? sentence[0] : text).trim().slice(0, PLAN_TITLE_MAX);
+  return {
+    n: tasks.reduce((max, t) => Math.max(max, t.n), 0) + 1,
+    title,
+    files: files.length > 0 ? files : (tasks.length > 0 ? [...tasks[tasks.length - 1].files] : []),
+    doneWhen: [],
+    tests: [],
+    after: [...built].sort((a, b) => a - b),
+    needs: [],
+  };
+}
+
+const lastOf = (note) => note.last || note.n;
+
+// The review note (reviewFix.notes) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
+const noteOf = (reviewFix, n) => ((reviewFix && reviewFix.notes) || []).find((x) => n >= x.n && n <= lastOf(x));
+
+const withNote = (fix, id, patch) => ({ ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
+
+// A review note as its task's `finding` material: findingMaterial's entry for that one finding of `doc`.
+function noteFinding(doc, id) {
+  const one = findings.findingMaterial({ findings: ((doc && doc.findings) || []).filter((f) => f.id === id) });
+  if (one.length !== 1) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${id} is not an open finding of findings.json`);
+  return one;
+}
+
+// All or nothing: `open` notes would each take one trip of the item, which has made `itemTrips` of its `tripsPerItem`. When
+// they would pass it, no note is made a task, and the words of the third-trip-back hold (cause `finding`) are returned; else null.
+function notesHold(open, itemTrips, tripsPerItem) {
+  if (itemTrips + open <= tripsPerItem) return null;
+  return {
+    found: `${open} review note${open === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`,
+    checked: `the item has made ${itemTrips} of its ${tripsPerItem} trips back (${open} more would pass it)`,
+  };
+}
+
+// What task n, a task of `note`, records on the note when its Test passes at `commit`. `changed` is the files the task changed
+// itself (never what main brought in); `readCard` reads the card its build left, called only when the card is recorded. Each task
+// of a note a split made adds its own files to the note's partFiles; the last records the fix with all of them as its files.
+function passedPatch(note, n, { changed, commit, readCard }) {
+  const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...changed])].sort();
+  // a note whose range is recorded, one of whose tasks passes again (the whole change's Test sent it back to it, taskOfFailure):
+  // the range ends at this commit and holds this task's files too; the note's last task built again also leaves the card its fix
+  // read is sent
+  if (note.to !== undefined) return { to: commit, files, ...(lastOf(note) === n ? { card: readCard() || '' } : {}) };
+  if (lastOf(note) === n) return { from: note.start, to: commit, files, card: readCard() || '', partFiles: undefined };
+  return { partFiles: files };
+}
+
+// A fix read of note `id` routed: the notes whose fix is not read yet (every other note read fewer than `fixReads` times;
+// `readsOf(note)` is a note's reads before this read) stay `waiting`, open; every other open finding of `doc` is `listed`, left
+// as is (a note found in a fix read is never made a task again). -> { waiting: Set of ids, listed: [findings of doc] }
+function fixRouting(doc, notes, id, { fixReads, readsOf = (x) => x.reads || 0 }) {
+  const waiting = new Set(notes.filter((x) => x.id !== id && readsOf(x) < fixReads).map((x) => x.id));
+  return { waiting, listed: doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id)) };
+}
+
+module.exports = { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting };

@@ -100,7 +100,7 @@ const deputy = require('./deputy');
 const { collapse, faultText, engineVersion, readText } = require('./files');
 const findings = require('./findings');
 const { readStep, replyText, runReview } = require('./review');
-const { noteTask, noteOf, noteFinding } = require('./review-size');
+const { noteTask, noteOf, withNote, noteFinding, notesHold, passedPatch, fixRouting } = require('./review-notes');
 const reviewRead = require('./review-read');
 const planMod = require('./plan');
 const taskMod = require('./task');
@@ -906,7 +906,6 @@ const taskChanged = (s, cp, tree) => withKept(cp, workspace.changedFiles({ ...at
 const ownTasks = (t) => { const { kept: _kept, ...rest } = t; return rest; };
 // The review note (#7024) whose task task n is, or one a split made of it (n to last); undefined when n is no note's.
 const noteOfTask = (cp, n) => noteOf(cp.reviewFix, n);
-const withNote = (fix, id, patch) => ({ ...fix, notes: fix.notes.map((x) => (x.id === id ? { ...x, ...patch } : x)) });
 
 // The output streams of task n's workers, oldest first (task-{item}-{n}-{starts}).
 function taskStreamsOf(s, n) {
@@ -1074,10 +1073,10 @@ function builtWords(tasks, plan) {
   }).join('; ');
 }
 
-// A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move. The last task
-// of a review note (#7024) records its fix in the same move: from its `start` to the tested commit, its files and its card; an
-// earlier task a split made of the note adds its own files to the note's `partFiles` in that move. A task of a note whose fix is
-// recorded already (built again after the whole change's Test) moves the fix's `to` to its tested commit and adds its files.
+// A task's Test passed: the task is built and the next one, or the whole change's Test, comes next, in one move. A task of a
+// review note (#7024) records on its note, in the same move, what review-notes.js's passedPatch gives: the note's last task its
+// fix (from its `start` to the tested commit, its files and its card), an earlier task a split made of it its own files in
+// `partFiles`, and a task of a note whose fix is recorded already (built again after the whole change's Test) the fix's new end.
 function taskPassed(s, cp, { plan, ms, fields, tree }) {
   const tasks = checkpoint.tasksOf(cp);
   const n = tasks.current;
@@ -1086,16 +1085,8 @@ function taskPassed(s, cp, { plan, ms, fields, tree }) {
   let fixed = {};
   if (note) {
     try {
-      // each task of a note a split made tasks n..last of adds the files it changed itself (taskChanged: never what main brought
-      // in) to the note's partFiles; the last records the fix with all of them as its files
-      const files = [...new Set([...(note.files || []), ...(note.partFiles || []), ...taskChanged(s, cp, tree)])].sort();
-      let patch;
-      // a note whose range is recorded and one of whose tasks passes again (a whole change's Test failure sent back to an earlier
-      // part, taskOfFailure): the range ends at this commit and holds this task's files too
-      // the note's last task built again also leaves the card its fix read is sent
-      if (note.to !== undefined) patch = { to: cp.commit, files, ...((note.last || note.n) === n ? { card: checkpoint.readCard(s.itemDir) || '' } : {}) };
-      else if ((note.last || note.n) === n) patch = { from: note.start, to: cp.commit, files, card: checkpoint.readCard(s.itemDir) || '', partFiles: undefined };
-      else patch = { partFiles: files };
+      // the files the task changed itself (taskChanged: never what main brought in)
+      const patch = passedPatch(note, n, { changed: taskChanged(s, cp, tree), commit: cp.commit, readCard: () => checkpoint.readCard(s.itemDir) });
       fixed = { reviewFix: withNote(cp.reviewFix, note.id, patch) };
     } catch (err) {
       // as a trip's preparation: `engine` is cleared (no restart is counted) and the step is a fault of the setup, repeated next run
@@ -1660,9 +1651,7 @@ async function fixRead(s, cp, { note, doc, tryNo, step, ends, pick, earlierTry }
 function fixRouted(s, cp, doc, note, { unread = {}, unreadFiles = {} } = {}) {
   // noteTrips writes reviewReads with reviewFix: a fix routed without it is a damaged checkpoint, never counted from a default
   if (!cp.reviewReads) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id}'s fix read is routed with no reviewReads`);
-  const { fixReads } = s.proc.limits.medium;
-  const waiting = new Set(cp.reviewFix.notes.filter((x) => x.id !== note.id && (x.reads || 0) < fixReads).map((x) => x.id));
-  const left = doc.findings.filter((f) => f.state === 'open' && !waiting.has(f.id));
+  const { listed: left } = fixRouting(doc, cp.reviewFix.notes, note.id, { fixReads: s.proc.limits.medium.fixReads });
   for (const f of left) f.state = 'listed';
   if (left.length > 0) findings.writeFindings(s.itemDir, doc);
   const reviewFix = withNote(cp.reviewFix, note.id, { reads: (note.reads || 0) + 1, ...unreadFiles });
@@ -1799,7 +1788,7 @@ async function routePhase(s, cp) {
   return null;
 }
 
-// The open notes of the medium route's change read made tasks (#7024): each appended to plan.json by code (review-size.js
+// The open notes of the medium route's change read made tasks (#7024): each appended to plan.json by code (review-notes.js
 // noteTask) and sent back as one trip of the item, with its own sent-back event. All or nothing: when the item's trips and the
 // notes would pass limits.medium.tripsPerItem, no note makes a task and the item is held with today's third-trip hold, cause
 // `finding`. In order, so a restart at any point goes on where it stopped: (1) reviewFix names the notes and their task numbers,
@@ -1811,14 +1800,8 @@ async function noteTrips(s, cp, doc) {
   let plan = writtenPlan(s);
   if (!cp.reviewFix) {
     const open = findings.openFindings(doc);
-    const { itemTrips } = checkpoint.tasksOf(cp);
-    if (itemTrips + open.length > tripsPerItem) {
-      return hold(s, {
-        reason: 'third-trip-back', where: READ, cause: 'finding',
-        found: [`${open.length} review note${open.length === 1 ? '' : 's'} would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`],
-        checked: `the item has made ${itemTrips} of its ${tripsPerItem} trips back (${open.length} more would pass it)`,
-      });
-    }
+    const over = notesHold(open.length, checkpoint.tasksOf(cp).itemTrips, tripsPerItem);
+    if (over) return hold(s, { reason: 'third-trip-back', where: READ, cause: 'finding', found: [over.found], checked: over.checked });
     put(s, { reviewFix: { base: cp.commit, notes: open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i })), sent: 0 } });
     cp = checkpoint.readCheckpoint(s.itemDir);
   }

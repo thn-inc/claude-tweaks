@@ -1,0 +1,83 @@
+'use strict';
+// review-notes (#7024): a review note made a plan task, and the decisions about notes the engine and the replay harness share.
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
+const shapes = require(path.join(LIB, 'shapes'));
+const { noteTask, noteFinding, notesHold, passedPatch } = require(path.join(LIB, 'review-notes'));
+
+const plan = { v: 1, tasks: [1, 2, 3].map((n) => ({ n, title: `t${n}`, files: [`src/t${n}.js`], doneWhen: [1], tests: [], after: [], needs: [] })) };
+const has = (...ok) => (rel) => ok.includes(rel);
+
+test('AC3.1: a note naming src/a.js:12 and a missing file, with src/b.js in its text', () => {
+  const finding = { where: 'src/a.js:12', text: 'Guard the empty case. See `src/b.js` and `src/missing.js`.' };
+  assert.deepStrictEqual(noteTask(finding, plan, { workDir: '/w', built: [2, 1], fileExists: has('src/a.js', 'src/b.js') }),
+    { n: 4, title: 'Guard the empty case.', files: ['src/a.js', 'src/b.js'], doneWhen: [], tests: [], after: [1, 2], needs: [] });
+});
+
+test('AC3.2: a note naming no existing file gets the last task\'s files', () => {
+  const task = noteTask({ where: 'nowhere.js', text: 'Fix it.' }, plan, { workDir: '/w', fileExists: () => false });
+  assert.deepStrictEqual(task.files, plan.tasks[2].files);
+});
+
+test('a where outside the repository is never a task file', () => {
+  const task = noteTask({ where: '../x.js', text: 'See `/etc/passwd`.' }, plan, { workDir: '/w', fileExists: () => true });
+  assert.ok(!task.files.includes('../x.js') && !task.files.includes('/etc/passwd'));
+});
+
+test('a title is the first sentence, at most 120 characters', () => {
+  const task = noteTask({ where: 'src/a.js', text: 'W'.repeat(300) + '. Second.' }, plan, { workDir: '/w', fileExists: has('src/a.js') });
+  assert.strictEqual(task.title.length, 120);
+  assert.strictEqual(shapes.validatePlan({ v: 1, tasks: [...plan.tasks, task] }, { doneWhenCount: 5 }).ok, true);
+});
+
+test('a note on a plan with no tasks and no existing file has no files and does not throw', () => {
+  const task = noteTask({ where: 'x.js', text: 'Fix.' }, { v: 1, tasks: [] }, { workDir: '/w', fileExists: () => false });
+  assert.deepStrictEqual({ n: task.n, files: task.files }, { n: 1, files: [] });
+});
+
+test('a where with a :N-M suffix names the bare path', () => {
+  const task = noteTask({ where: 'src/a.js:12-20', text: 'Fix.' }, plan, { workDir: '/w', fileExists: has('src/a.js') });
+  assert.deepStrictEqual(task.files, ['src/a.js']);
+});
+
+test('the default fileExists is a file check under workDir', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-size-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'real.js'), 'x');
+    const task = noteTask({ where: 'src/real.js', text: 'See `src/missing.js` and `src`.' }, plan, { workDir: dir });
+    assert.deepStrictEqual(task.files, ['src/real.js']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('notesHold: all or nothing against tripsPerItem, with the third-trip-back hold\'s words', () => {
+  assert.strictEqual(notesHold(2, 4, 6), null);
+  assert.deepStrictEqual(notesHold(1, 6, 6), {
+    found: '1 review note would each need a trip back to build (finding); no note is made a task, and it takes a decision from you',
+    checked: 'the item has made 6 of its 6 trips back (1 more would pass it)',
+  });
+  assert.strictEqual(notesHold(2, 5, 6).found, '2 review notes would each need a trip back to build (finding); no note is made a task, and it takes a decision from you');
+});
+
+test('passedPatch: the last task records the fix, an earlier split part its files, a recorded fix moves its end', () => {
+  let cards = 0;
+  const readCard = () => { cards += 1; return 'the card'; };
+  const split = { id: 'f1', n: 6, last: 7, start: 'c0', files: undefined };
+  assert.deepStrictEqual(passedPatch(split, 6, { changed: ['src/b.js'], commit: 'c1', readCard }), { partFiles: ['src/b.js'] });
+  assert.strictEqual(cards, 0, 'an earlier part reads no card');
+  assert.deepStrictEqual(passedPatch({ ...split, partFiles: ['src/b.js'] }, 7, { changed: ['src/a.js'], commit: 'c2', readCard }),
+    { from: 'c0', to: 'c2', files: ['src/a.js', 'src/b.js'], card: 'the card', partFiles: undefined });
+  const recorded = { id: 'f1', n: 6, last: 7, start: 'c0', from: 'c0', to: 'c2', files: ['src/a.js'], card: 'old' };
+  assert.deepStrictEqual(passedPatch(recorded, 6, { changed: ['src/c.js'], commit: 'c3', readCard }), { to: 'c3', files: ['src/a.js', 'src/c.js'] });
+  assert.deepStrictEqual(passedPatch(recorded, 7, { changed: [], commit: 'c4', readCard: () => null }), { to: 'c4', files: ['src/a.js'], card: '' });
+});
+
+const finding = (id, state = 'open') => ({ id, inside: true, ship: false, where: 'src/a.js:1', text: `note ${id}.`, state });
+
+test('noteFinding: a note that is not an open finding is a damaged checkpoint', () => {
+  assert.throws(() => noteFinding({ findings: [finding('f1', 'listed')] }, 'f1'), (err) => err.code === 'CHECKPOINT_INVALID');
+});
