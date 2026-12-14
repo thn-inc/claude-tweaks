@@ -10,6 +10,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { isRepoRelative, PLAN_TITLE_MAX } = require('./shapes');
+const { canonicalPath } = require('../issues/blast-radius');
 const findings = require('./findings');
 const checkpoint = require('./checkpoint');
 
@@ -17,17 +18,21 @@ const SPAN = /`([^`\n]+)`/g;
 const bare = (s) => s.trim().replace(/:\d+(?:[-:]\d+)*$/, '');
 
 // A note made a plan task. `files`: the note's `where`, then each backticked path of its text, each with a :N or :N-M suffix
-// dropped, kept when repository-relative and existing. A note that names no file gets the last task's files.
-function noteTask(finding, plan, { workDir, built = [], fileExists } = {}) {
+// dropped, kept when repository-relative, existing, and not refused by the door's `pathReason` (door.js's, handed in with the
+// project card and the release, as the plan check asks it of a planner's task), so a note never points a build at a path the
+// planner may not name. A note that names no file left gets the last task's files.
+function noteTask(finding, plan, { workDir, built = [], fileExists, pathReason, card, release } = {}) {
+  if (typeof pathReason !== 'function') throw new TypeError('noteTask needs the door\'s pathReason, with the card and release');
   const exists = fileExists || ((rel) => {
     try { return fs.statSync(path.join(workDir, rel)).isFile(); } catch { return false; }
   });
+  const refused = (rel) => pathReason([canonicalPath(rel)], { card, release }) !== null;
   const text = String(finding.text || '').trim();
   const candidates = [finding.where, ...[...text.matchAll(SPAN)].map((m) => m[1])]
     .filter((c) => typeof c === 'string' && c.trim() !== '').map(bare);
   const files = [];
   for (const rel of candidates) {
-    if (isRepoRelative(rel) && !files.includes(rel) && exists(rel)) files.push(rel);
+    if (isRepoRelative(rel) && !files.includes(rel) && exists(rel) && !refused(rel)) files.push(rel);
   }
   const tasks = plan.tasks;
   const sentence = /^[\s\S]*?\.(?=\s|$)/.exec(text);

@@ -565,8 +565,10 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     if (over) return over.found;
     const made = open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i }));
     const list = [...plan.tasks];
+    // noteTrips' door: a note's files pass door.js's pathReason, with the card and the release the plan check reads
+    const door = { pathReason, card: projectCard, release: loadRelease({ process: proc }) };
     for (const [i, f] of open.entries()) {
-      const task = noteTask(f, { ...plan, tasks: list }, { workDir, built: tasks.built });
+      const task = noteTask(f, { ...plan, tasks: list }, { workDir, built: tasks.built, ...door });
       if (task.n !== made[i].n) stop(`review note ${f.id} would be task ${task.n}, not ${made[i].n}`);
       list.push(task);
     }

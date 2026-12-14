@@ -1810,10 +1810,12 @@ async function noteTrips(s, cp, doc) {
   const last = fix.notes[fix.notes.length - 1].n;
   if (plan.tasks.length === first - 1) {
     const tasks = [...plan.tasks];
+    // a note's files pass the door a planner's task passes at the plan check (door.js's pathReason, the admitted card, the release)
+    const door = { pathReason, card: admittedForPlan(s).projectCard, release: s.deps.release || loadRelease({ process: s.proc }) };
     for (const note of fix.notes) {
       const f = ((doc && doc.findings) || []).find((x) => x.id === note.id);
       if (!f) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} is not in findings.json`);
-      const task = noteTask(f, { ...plan, tasks }, { workDir: s.workDir, built: checkpoint.tasksOf(cp).built });
+      const task = noteTask(f, { ...plan, tasks }, { workDir: s.workDir, built: checkpoint.tasksOf(cp).built, ...door });
       if (task.n !== note.n) throw checkpoint.named('CHECKPOINT_INVALID', `review note ${note.id} would be task ${task.n}, not ${note.n}`);
       tasks.push(task);
     }
