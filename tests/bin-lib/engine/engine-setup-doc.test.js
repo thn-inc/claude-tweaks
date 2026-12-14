@@ -171,7 +171,7 @@ test('the report section names every block, the window and the unread wording, a
   const own = ['read the history of a file on main', 'search closed issues and their closing pull requests', 'search issues', 'list the runs of a workflow'];
   // the others go through the issue, pull and claim readers the report-route calls
   for (const call of [...own, 'read the history of an issue', 'list open issues', 'read the claims branch', 'read the claim']) {
-    assert.ok(section.includes(String.fromCharCode(96) + call + String.fromCharCode(96)), 'the setup steps name ' + call);
+    assert.ok(section.includes('`' + call + '`'), 'the setup steps name ' + call);
   }
   for (const call of own) assert.ok(source.includes("'" + call + "'"), 'report-route.js makes ' + call);
 });

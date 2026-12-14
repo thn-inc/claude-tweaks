@@ -40,9 +40,8 @@ function client() {
 }
 
 test('the file-history read is contents read and the per-commit read is gone', () => {
-  for (const name of ['read the history of a file on main']) {
-    assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'contents', level: 'read' }, name);
-  }
+  const name = 'read the history of a file on main';
+  assert.deepStrictEqual({ ...claim.CALL_PERMISSIONS[name] }, { permission: 'contents', level: 'read' }, name);
 });
 
 test('the per-commit file read no longer has a name', () => {
