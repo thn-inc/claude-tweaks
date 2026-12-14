@@ -6,7 +6,7 @@
 const { GithubError, NoCredentialError, checkSlug } = require('./claim');
 const pulls = require('./pulls');
 const { parseFlatLines } = require('../policy-schema');
-
+const baseline = require('./baseline');
 const POLICY_PATH = '.claude-tweaks/policy.yml';
 const WINDOW_MS = 28 * 24 * 60 * 60 * 1000;
 const MEDIUM_LANDS = 20;
@@ -85,4 +85,124 @@ function readWindow({ githubFor, repos, mediumLands, now }) {
   return windowOf({ merges, mediumLands, now });
 }
 
-module.exports = { settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+// The route an item took: its planned event's `route`, small when it names none.
+function routeOf(item) {
+  const plan = item.events.find((e) => e.kind === 'planned');
+  return plan && plan.route === 'medium' ? 'medium' : 'small';
+}
+
+// True when any of the item's events carries an order: the item is a part of one.
+const isPart = (item) => item.events.some((e) => e.order !== null && e.order !== undefined);
+
+const sum = (list) => list.reduce((s, x) => s + x, 0);
+const ratio = (n, d) => (d > 0 ? n / d : null);
+const BUILD_SIDE = new Set(['plan', 'build', 'test', 'review']);
+const isHold = (e) => e.kind === 'held';
+const endsHold = (e) => e.kind === 'decided' || e.kind === 'stopped';
+const GUARD = { small: { limit: 1 / 10, stoppedCounts: false }, medium: { limit: 1 / 5, stoppedCounts: true } };
+
+// A held event's wait in ms: to the item's next decided or stopped event, to `nowMs` while none came. { ms, open }.
+function waitOf(events, i, nowMs) {
+  const end = events.slice(i + 1).find(endsHold);
+  return end ? { ms: Date.parse(end.at) - Date.parse(events[i].at), open: false } : { ms: nowMs - Date.parse(events[i].at), open: true };
+}
+
+// One route's column: `items` are the facts taken on the route inside the window; `laneIn` the session lane's entries of the
+// route inside it (null when the lane was not read); `base` the route's baseline median or null.
+function columnOf({ route, items, laneIn, base, valueOf, totalOf, workerEvents, nowMs }) {
+  const merged = items.filter((f) => f.merged);
+  const spend = sum(items.map(totalOf));
+  const spendPerMerged = ratio(spend, merged.length);
+  const bar = base === null ? null : base / 5;
+  const laneOwn = laneIn === null ? null : laneIn.filter((x) => !x.givenBack);
+  const laneMerged = laneOwn === null ? null : laneOwn.filter((x) => !x.olderRelease).length;
+  const both = laneMerged === null || base === null ? null : ratio(spend + base * laneMerged, merged.length + laneMerged);
+  const givenBack = items.filter((f) => f.events.some((e) => e.kind === 'given-back'));
+  const stopped = items.filter((f) => f.stopped);
+  const rule = GUARD[route];
+  const guarded = rule.stoppedCounts ? new Set([...givenBack, ...stopped]) : new Set(givenBack);
+  const events = items.flatMap((f) => f.events);
+  const holds = items.flatMap((f) => f.events.map((e, i) => [e, i, f]).filter(([e]) => isHold(e)));
+  const per = (n) => ratio(n, merged.length);
+  const countHolds = (fn) => holds.filter(([e]) => fn(e)).length;
+  const buildSide = countHolds((e) => e.reason !== 'accept' && e.reason !== 'guarded-file' && BUILD_SIDE.has(e.station));
+  const editsLeft = events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number' && e.editsLeft >= 1).length;
+  const together = per(buildSide + editsLeft);
+  const waits = holds.map(([e, i, f]) => waitOf(f.events, i, nowMs));
+  const finishedWorker = events.filter((e) => e.kind === 'finished' && workerEvents({ events: [e] }).length > 0);
+  const ceilings = {};
+  for (const e of finishedWorker) {
+    const c = ceilings[e.station] || (ceilings[e.station] = { ceiling: 0, of: 0 });
+    c.of += 1;
+    if (e.outcome === 'ceiling') c.ceiling += 1;
+  }
+  let dearest = null;
+  for (const f of items) {
+    const points = totalOf(f);
+    if (dearest === null || points > dearest.points) dearest = { key: f.key, points };
+  }
+  let cacheShare = null;
+  if (route === 'medium') {
+    let read = 0;
+    let all = 0;
+    for (const e of events) {
+      if (!e.worker) continue;
+      for (const t of Object.values(require('./report').blockTokens(e.worker))) { read += t.cacheRead; all += t.input + t.cacheWrite + t.cacheRead; }
+    }
+    cacheShare = ratio(read, all);
+  }
+  return {
+    engineMerged: merged.length,
+    laneMerged,
+    laneOlder: laneOwn === null ? null : laneOwn.filter((x) => x.olderRelease).length,
+    laneGivenBack: laneIn === null ? null : laneIn.filter((x) => x.givenBack).length,
+    medianPoints: baseline.median(merged.map(totalOf)),
+    spendPerMerged, baseline: base, bar,
+    barVerdict: bar === null || spendPerMerged === null ? null : (spendPerMerged <= bar ? 'met' : 'missed'),
+    bothLanes: both,
+    taken: items.length, givenBack: givenBack.length, stopped: stopped.length,
+    guard: { count: guarded.size, of: items.length, limit: rule.limit, met: items.length === 0 ? null : guarded.size / items.length <= rule.limit },
+    questions: {
+      all: per(holds.length), accept: per(countHolds((e) => e.reason === 'accept')), guarded: per(countHolds((e) => e.reason === 'guarded-file')),
+      buildSide: per(buildSide), editsLeft: per(editsLeft),
+      together: route === 'medium' ? together : null,
+      togetherVerdict: route === 'medium' && together !== null ? (together <= 0.9 ? 'met' : 'missed') : null,
+    },
+    waiting: { now: waits.filter((x) => x.open).length, medianMs: baseline.median(waits.map((x) => x.ms)) },
+    ceilings,
+    readsCut: events.filter((e) => e.kind === 'finished' && e.station === 'review' && e.step === 'read' && (e.left !== undefined && e.left !== null || e.worker && e.worker.left !== undefined && e.worker.left !== null)).length,
+    dearest, cacheShare,
+  };
+}
+
+// facts: report.js decode's `facts`; window: a windowOf result (any state but 'on' gives null); small, medium: each route's baseline
+// (an object with a numeric `median`, anything else is no baseline); lane: Task 4's lane or { notRead }. Points come in through
+// valueOf/totalOf/workerEvents, made by report.js.
+function routeFigures({ facts, window, valueOf, totalOf, workerEvents, small, medium, lane, now }) {
+  if (!window || window.state !== 'on') return null;
+  const start = Date.parse(window.start);
+  const earliest = Date.parse(window.earliest);
+  const end = Date.parse(window.end);
+  const nowMs = Date.parse(now);
+  const taken = [...facts.items.values()].filter((f) => f.takenAt !== null);
+  const inRoute = (route) => taken.filter((f) => {
+    if (routeOf(f) !== route) return false;
+    const t = Date.parse(f.takenAt);
+    return t <= end && (route === 'small' ? t >= start : t >= earliest && window.repos.includes(f.repo));
+  });
+  const laneIn = (route) => {
+    if (!lane || lane.notRead !== undefined) return null;
+    const from = route === 'small' ? start : earliest;
+    return ((lane.bySize || {})[route] || []).filter((x) => {
+      const t = Date.parse(x.closedAt);
+      const repo = String(x.key).split('#')[0];
+      return t >= from && t <= end && (route === 'small' || window.repos.includes(repo));
+    });
+  };
+  const baseOf = (b) => (b && typeof b.median === 'number' ? b.median : null);
+  const column = (route, base) => columnOf({ route, items: inRoute(route), laneIn: laneIn(route), base: baseOf(base), valueOf, totalOf, workerEvents, nowMs });
+  const parts = new Set([...inRoute('small'), ...inRoute('medium')].filter(isPart).map((f) => f.key)).size;
+  return { small: column('small', small), medium: column('medium', medium), parts };
+}
+
+module.exports = { routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

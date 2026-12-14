@@ -116,3 +116,137 @@ test('readWindow: both repositories read give the window', () => {
   const g = fake({ commits: [{ sha: 'c1', at: day(9), text: text(true) }] });
   assert.strictEqual(rr.readWindow({ githubFor: () => g, repos: ['a/b', 'c/d'], mediumLands: [], now: day(10) }).state, 'on');
 });
+
+// ---- routeFigures (Task 3) ----
+let seq = 0;
+const ev = (o) => ({ v: 1, key: 'k', at: day(10), repo: 'A', item: 1, order: null, account: 'a', ...o });
+// an item: planned on a route at `at`, plus extra events; points per item come from the `pts` table
+function item({ repo = 'A', n = (seq += 1), route, at = '2027-01-12T10:00:00Z', merged = true, stopped = false, extra = [], order = null }) {
+  const events = [ev({ repo, item: n, kind: 'planned', at, mode: 'loop', ...(route ? { route } : {}), order })];
+  if (merged) events.push(ev({ repo, item: n, kind: 'finished', station: 'merge', step: 'land', outcome: 'passed', at }));
+  if (stopped) events.push(ev({ repo, item: n, kind: 'stopped', at }));
+  events.push(...extra.map((e) => ev({ repo, item: n, at, ...e })));
+  return { key: `${repo}#${n}`, repo, number: n, takenAt: at, merged, stopped, events };
+}
+const factsOf = (list) => ({ items: new Map(list.map((f) => [f.key, f])) });
+const WIN = { state: 'on', start: '2027-01-12T00:00:00Z', earliest: '2027-01-09T00:00:00Z', end: '2027-01-30T00:00:00Z', open: true, repos: ['A', 'B'] };
+const NOW = '2027-01-20T00:00:00Z';
+const figs = (list, over = {}) => rr.routeFigures({
+  facts: factsOf(list), window: WIN, valueOf: () => 10, totalOf: (f) => f.pts === undefined ? 10 : f.pts, workerEvents: (f) => f.events.filter((e) => e.worker),
+  small: { median: 100 }, medium: { median: 200 }, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, now: NOW, ...over });
+const many = (n, o) => Array.from({ length: n }, () => item(o));
+
+test('routeOf: no route is small', () => {
+  assert.strictEqual(rr.routeOf(item({})), 'small');
+  assert.strictEqual(rr.routeOf(item({ route: 'medium' })), 'medium');
+});
+
+test('parts: an event with order counts the item as a part', () => {
+  const part = item({ route: 'medium', order: 5 });
+  assert.strictEqual(rr.isPart(part), true);
+  assert.strictEqual(rr.isPart(item({})), false);
+  assert.strictEqual(figs([part, item({})]).parts, 1);
+});
+
+test('given-back guard flips: 5 of 24 given back or stopped is not met (medium)', () => {
+  const gb = (m) => item({ route: 'medium', extra: [{ kind: 'given-back', need: 'large', where: 'plan', points: 3 }], ...m });
+  const four = [...many(20, { route: 'medium' }), gb(), gb(), item({ route: 'medium', stopped: true }), item({ route: 'medium', stopped: true })];
+  assert.strictEqual(figs(four).medium.guard.met, true); // 4 of 24
+  const g = figs([...many(19, { route: 'medium' }), gb(), gb(), gb(), item({ route: 'medium', stopped: true }), item({ route: 'medium', stopped: true })]).medium.guard;
+  assert.deepStrictEqual([g.count, g.of, g.met], [5, 24, false]);
+});
+
+test('small guard: 4 of 34 is not met, 3 of 34 is', () => {
+  const gb = () => item({ extra: [{ kind: 'given-back', need: 'large', where: 'plan', points: 3 }] });
+  assert.strictEqual(figs([...many(31, {}), gb(), gb(), gb()]).small.guard.met, true);
+  const g = figs([...many(30, {}), gb(), gb(), gb(), gb()]).small.guard;
+  assert.deepStrictEqual([g.count, g.of, g.met], [4, 34, false]);
+  assert.strictEqual(figs([...many(30, {}), item({ stopped: true }), item({ stopped: true }), item({ stopped: true }), item({ stopped: true })]).small.guard.count, 0); // stopped does not count for small
+});
+
+test('Build-side and edits left at 0.95 is not met', () => {
+  const list = many(20, { route: 'medium' });
+  const held = (i) => ({ kind: 'held', station: 'build', reason: 'screen-path', text: 'x', _i: i });
+  list[0].events.push(ev({ ...held(0), item: list[0].number }));
+  for (let i = 0; i < 18; i += 1) list[i].events.push(ev({ kind: 'decided', station: 'accept', decision: 'accept', editsLeft: 1, item: list[i].number }));
+  const q = figs(list).medium.questions; // 1 + 18 = 19 of 20
+  assert.strictEqual(q.together, 0.95);
+  assert.strictEqual(q.togetherVerdict, 'missed');
+  assert.strictEqual(figs(list.slice(0, 20).map((f, i) => (i === 0 ? { ...f, events: f.events.filter((e) => e.kind !== 'held') } : f))).medium.questions.togetherVerdict, 'met');
+  assert.strictEqual(figs(list).small.questions.togetherVerdict, null);
+});
+
+test('held reasons by kind', () => {
+  const f = item({ route: 'medium', extra: [
+    { kind: 'held', station: 'accept', reason: 'accept', text: 'a' },
+    { kind: 'held', station: 'merge', reason: 'guarded-file', text: 'b' },
+    { kind: 'held', station: 'build', reason: 'screen-path', text: 'c' },
+    { kind: 'held', station: 'merge', reason: 'gap', text: 'd' },
+  ] });
+  const q = figs([f]).medium.questions;
+  assert.deepStrictEqual([q.all, q.accept, q.guarded, q.buildSide], [4, 1, 1, 1]);
+});
+
+test('an open question waits to now', () => {
+  const f = item({ route: 'medium', at: '2027-01-12T10:00:00Z', extra: [{ kind: 'held', station: 'accept', reason: 'accept', text: 'a' }] });
+  const w = figs([f]).medium.waiting;
+  assert.strictEqual(w.now, 1);
+  assert.strictEqual(w.medianMs, Date.parse(NOW) - Date.parse('2027-01-12T10:00:00Z'));
+  const done = item({ route: 'medium', extra: [{ kind: 'held', station: 'accept', reason: 'accept', text: 'a' }, { kind: 'decided', station: 'accept', decision: 'accept', at: '2027-01-12T12:00:00Z' }] });
+  assert.deepStrictEqual(figs([done]).medium.waiting, { now: 0, medianMs: 2 * 3600e3 });
+});
+
+test('a medium merge before the later setting merge counts in the medium column, a small one does not count in small', () => {
+  const early = '2027-01-10T10:00:00Z';
+  const f = figs([item({ route: 'medium', at: early }), item({ at: early })]);
+  assert.strictEqual(f.medium.engineMerged, 1);
+  assert.strictEqual(f.small.engineMerged, 0);
+});
+
+test('a repository without the line adds nothing to medium', () => {
+  const f = figs([item({ route: 'medium', repo: 'C' }), item({ route: 'medium', repo: 'B' })]);
+  assert.strictEqual(f.medium.taken, 1);
+});
+
+test('a session-lane small merge between earliest and start is not counted, a medium one is', () => {
+  const e = (key, closedAt, x = {}) => ({ key, number: 1, closedAt, olderRelease: false, givenBack: false, ...x });
+  const lane = { bySize: { small: [e('A#1', '2027-01-10T00:00:00Z'), e('A#2', '2027-01-13T00:00:00Z'), e('A#3', '2027-01-14T00:00:00Z', { olderRelease: true })], medium: [e('A#4', '2027-01-10T00:00:00Z'), e('C#5', '2027-01-13T00:00:00Z'), e('B#6', '2027-01-13T00:00:00Z', { givenBack: true })] }, givenBack: [] };
+  const f = figs([item({}), item({ route: 'medium' })], { lane });
+  assert.deepStrictEqual([f.small.laneMerged, f.small.laneOlder, f.small.laneGivenBack], [1, 1, 0]);
+  assert.deepStrictEqual([f.medium.laneMerged, f.medium.laneGivenBack], [1, 1]);
+  // both lanes = (spend + baseline x lane merged) / (engine merged + lane merged)
+  assert.strictEqual(f.small.bothLanes, (10 + 100 * 1) / 2);
+  assert.strictEqual(figs([item({})], { lane: { notRead: 'x' } }).small.laneMerged, null);
+});
+
+test('spend and bar: stopped and given-back items are in the spend; bar is baseline / 5', () => {
+  const f = figs([item({}), item({ merged: false, stopped: true })], { small: { median: 100 } }).small;
+  assert.strictEqual(f.spendPerMerged, 20);
+  assert.strictEqual(f.bar, 20);
+  assert.strictEqual(f.barVerdict, 'met');
+  assert.strictEqual(figs([item({}), item({ merged: false, stopped: true }), item({ merged: false, stopped: true })], { small: { median: 100 } }).small.barVerdict, 'missed');
+});
+
+test('no medium baseline: baseline and bar null', () => {
+  const f = figs([item({ route: 'medium' })], { medium: { refused: 'no weights file' } }).medium;
+  assert.deepStrictEqual([f.baseline, f.bar, f.barVerdict, f.bothLanes], [null, null, null, null]);
+});
+
+test('ceilings, reads cut, cache share and dearest', () => {
+  const tok = (o) => ({ tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, ...o }, model: 'claude-sonnet-5-5' });
+  const f = item({ route: 'medium', extra: [
+    { kind: 'finished', station: 'build', step: 'implement', outcome: 'ceiling', worker: tok({ input: 10, cacheRead: 30 }) },
+    { kind: 'finished', station: 'build', step: 'implement', outcome: 'passed', worker: tok({ input: 10, cacheRead: 50 }) },
+    { kind: 'finished', station: 'review', step: 'read', outcome: 'passed', left: ['x'], worker: tok({}) },
+  ] });
+  f.pts = 77;
+  const m = figs([f, item({ route: 'medium' })]).medium;
+  assert.deepStrictEqual(m.ceilings.build, { ceiling: 1, of: 2 });
+  assert.strictEqual(m.readsCut, 1);
+  assert.strictEqual(m.cacheShare, 80 / 100);
+  assert.deepStrictEqual(m.dearest, { key: f.key, points: 77 });
+});
+
+test('a window that is not on gives no figures', () => {
+  assert.strictEqual(figs([], { window: { state: 'off' } }), null);
+});
