@@ -568,6 +568,53 @@ test('#7021: planState, planInput and planSize are checked when present', () => 
   assert.strictEqual(cp.readCheckpoint(i).planState, 'written');
 });
 
+test('#7023: tasksOf gives the defaults of a medium checkpoint with no tasks and never mutates it', () => {
+  const c = { ...EXAMPLE, route: 'medium' };
+  assert.deepStrictEqual(cp.tasksOf(c), { current: null, built: [], trips: {}, itemTrips: 0, from: null });
+  assert.strictEqual('tasks' in c, false);
+  const t = { current: 2, built: [1], trips: { 1: 1 }, itemTrips: 1, from: 'abc', split: { n: 2, of: 5 } };
+  const out = cp.tasksOf({ ...c, tasks: t });
+  assert.deepStrictEqual(out, t);
+  out.built.push(9);
+  assert.deepStrictEqual(t.built, [1]);
+});
+
+test('#7023: phaseOf on the medium route: plan.check, build.task, build.commit and test.affected; the small route is unchanged', () => {
+  const at = (route, station, step, tryN, extra = {}) => ({ ...EXAMPLE, route, last: { station, step, try: tryN }, ...extra });
+  assert.strictEqual(cp.phaseOf(at('medium', 'plan', 'check', 0)), 'task');
+  assert.strictEqual(cp.phaseOf(at('medium', 'build', 'task', 0, { ends: [] })), 'task');
+  assert.strictEqual(cp.phaseOf(at('medium', 'build', 'task', 1, { ends: [] })), 'task-checks');
+  assert.strictEqual(cp.phaseOf(at('medium', 'build', 'task', 1, { ends: [{}] })), 'task');
+  assert.strictEqual(cp.phaseOf(at('medium', 'build', 'commit', 0)), 'task-test');
+  assert.strictEqual(cp.phaseOf(at('medium', 'test', 'affected', 0)), 'whole-test');
+  assert.strictEqual(cp.phaseOf(at('medium', 'test', 'affected', 1)), 'review');
+  assert.strictEqual(cp.phaseOf(at('small', 'build', 'commit', 0)), 'test');
+  assert.strictEqual(cp.phaseOf(at('small', 'test', 'affected', 0)), 'review');
+  assert.strictEqual(cp.phaseOf(at(undefined, 'test', 'affected', 0)), 'review');
+  assert.strictEqual(cp.phaseOf(at('small', 'build', 'implement', 1, { ends: [] })), 'checks');
+});
+
+test('#7023: renumberAfterSplit shifts later tasks, drops the split task, keeps itemTrips and clears current and split', () => {
+  const split2of5 = cp.renumberAfterSplit({ current: 2, built: [1], trips: {}, itemTrips: 0, from: null, split: { n: 2, of: 5 } }, { n: 2, of: 5, newOf: 6 });
+  assert.deepStrictEqual(split2of5, { current: null, built: [1], trips: {}, itemTrips: 0, from: null });
+  const t3 = cp.renumberAfterSplit({ current: 3, built: [1, 2, 4], trips: { 4: 1, 3: 2, 1: 1 }, itemTrips: 4, from: 'x', split: { n: 3, of: 5 } }, { n: 3, of: 5, newOf: 6 });
+  assert.deepStrictEqual(t3, { current: null, built: [1, 2, 5], trips: { 1: 1, 5: 1 }, itemTrips: 4, from: 'x' });
+  const zero = cp.renumberAfterSplit({ current: 2, built: [1, 3], trips: { 3: 1 }, itemTrips: 1, from: null }, { n: 2, of: 3, newOf: 3 });
+  assert.deepStrictEqual(zero, { current: null, built: [1, 3], trips: { 3: 1 }, itemTrips: 1, from: null });
+  const neg = cp.renumberAfterSplit({ current: 2, built: [1, 3], trips: { 3: 1 }, itemTrips: 0, from: null }, { n: 2, of: 3, newOf: 2 });
+  assert.deepStrictEqual(neg, { current: null, built: [1, 2], trips: { 2: 1 }, itemTrips: 0, from: null });
+});
+
+test('#7023: a tasks value of the wrong shape is refused with the key named', () => {
+  const { i } = item();
+  const good = { current: null, built: [1], trips: { 1: 1 }, itemTrips: 1, from: null };
+  const bad = (tasks) => assert.throws(() => cp.writeCheckpoint(i, cp.bump(EXAMPLE, { tasks }), NOW), /tasks/);
+  bad('x'); bad({ ...good, current: 0 }); bad({ ...good, built: ['1'] }); bad({ ...good, trips: { a: 1 } }); bad({ ...good, trips: { 1: -1 } });
+  bad({ ...good, itemTrips: 1.5 }); bad({ ...good, from: 5 }); bad({ ...good, split: { n: 1 } });
+  cp.writeCheckpoint(i, cp.bump(EXAMPLE, { tasks: { ...good, current: 2, split: { n: 2, of: 4 } } }), NOW);
+  assert.deepStrictEqual(cp.readCheckpoint(i).tasks.built, [1]);
+});
+
 test('#7019: editLeft round-trips with each step and with step null; a wrong shape is refused with the key named', () => {
   assert.deepStrictEqual(cp.EDIT_LEFT_STEPS, ['labelled', 'reopened', 'released', 'replied']);
   const { i } = item();

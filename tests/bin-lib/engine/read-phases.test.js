@@ -13,7 +13,7 @@ test('AC12.1: READ_PHASES is exactly the phases that start no worker', () => {
 });
 
 test('AC12.2: every phaseOf value outside READ_PHASES is a known worker phase', () => {
-  const WORKER = ['workspace', 'plan', 'implement', 'checks', 'test', 'review', 'unknown'];
+  const WORKER = ['workspace', 'plan', 'implement', 'checks', 'test', 'review', 'task', 'task-checks', 'task-test', 'whole-test', 'unknown'];
   const seen = new Set();
   for (const step of Object.values(STEPS)) {
     for (const ends of [[], [{}], [{}, {}]]) {
