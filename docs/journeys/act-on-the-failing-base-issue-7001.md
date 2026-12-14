@@ -56,6 +56,7 @@ files:
   - A second issue for the same repository and set of tests (after a crash, too).
   - The same comment posted twice.
   - The engine adding `ready`, `auto:build` or `auto:merge` to anything.
+  - A fix-run comment on a fork's pull request, or a second one for the same head commit.
 
 ### 4. See a passing base close it
 - **URL:** the issue and `engine status`
@@ -71,4 +72,5 @@ files:
 
 ## Origin
 - Created during the build of #7001 (run `2026-12-13T091129-spec-7001`), walk 4b of the factory v7 slice 4 storyboard ("A day main fails in the engine").
+- Updated during the build of #7002 (run `2026-12-14T063155-spec-7002`): the engine's run of the issue's tests on the fix pull request, and its comment there.
 - Related: `wait-on-a-red-base-instead-of-a-trip-6572.md` (the failing state and its block, #7000), `pause-resume-and-read-the-engine-6388.md` (`engine status`).
