@@ -40,13 +40,13 @@ const heldComment = (w) => w.comments.find((c) => /engine-question/.test(String(
 
 // A medium item at plan · check with a checked plan.json: admitted as the world admits, the checkpoint on the medium route
 // with its models, admit.json holding a body with five done-when lines.
-async function mediumAtCheck(t, { plan = aPlan(), patch = {} } = {}) {
+async function mediumAtCheck(t, { plan = aPlan(), patch = {}, wider = false } = {}) {
   const w = world(t);
   const atWorkspace = (s, cp) => (cp.last.station === 'schedule' && cp.last.step === 'workspace' ? { end: 'at-workspace', reason: null } : null);
   const r = await go(w, { deps: { beforeStep: atWorkspace } });
   assert.strictEqual(r.end, 'at-workspace');
   const admit = checkpointMod.readAdmit(w.itemDir);
-  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY }, keyFiles: ['src/a.js'] });
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY }, keyFiles: ['src/a.js'], ...(wider ? { wider: true } : {}) });
   planMod.writePlan(w.itemDir, plan);
   const cp = checkpointMod.readCheckpoint(w.itemDir);
   checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(cp, { route: 'medium', models: modelsFor(proc, {}, 'medium'), planState: 'written', last: AT_CHECK, ends: [], ...patch }), new Date(w.now));
@@ -421,4 +421,143 @@ test('every task built, a merge from main at the whole-change Test, then a failu
   assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-3', 'task-7-2-4']);
   assert.deepStrictEqual(keptAtVisit3, [['src/a.js', 'tests/x.test.js']], 'its own files from before both merges, and none of main\'s');
   assert.deepStrictEqual(w.cp().tasks.built, [1, 2]);
+});
+
+// ---- a visit at the ceiling, a visit too large, a visit whose turns ran out ----
+
+const ceilingAt = (reason) => ({ ...edit('c', cardText('partial')), outcome: 'ceiling', reason });
+// Task 2 of 5 split into two: a plan of 6, the later tasks one higher.
+const splitPlan = () => ({ v: 1, tasks: [aTask(1), aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2] }), aTask(4, { title: 'the step 3', doneWhen: [3] }), aTask(5, { title: 'the step 4', doneWhen: [4] }), aTask(6, { title: 'the step 5', doneWhen: [5] })] });
+// A fake of plan-check's splitTask: the split's own visit and plan check done at once, the item left at plan · check.
+function fakeSplit(w, calls) {
+  return (s, cp, n) => {
+    calls.push({ n, split: cp.tasks.split });
+    planMod.writePlan(w.itemDir, splitPlan());
+    const now = checkpointMod.readCheckpoint(w.itemDir);
+    checkpointMod.writeCheckpoint(w.itemDir, checkpointMod.bump(now, { last: AT_CHECK, ends: [], splits: (now.splits || 0) + 1 }), new Date(w.now));
+    return null;
+  };
+}
+const noSplitLeft = (calls) => (s, cp, n) => { calls.push({ n }); return { kind: 'give-back-large', cause: 'no-split-left' }; };
+const sharedPrefix = (input) => input.slice(0, input.indexOf('## The plan\n') + '## The plan\n'.length);
+
+// Task 1 fails its Test once (one trip), then task 2's visit ends at the context ceiling and the fake splits it.
+async function splitRun(t) {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), edit('v2'), ceilingAt('context'), ...edits(5));
+  w.testQueue.push(failed(specFail('tests/a.test.js', 'one thing')));
+  const calls = [];
+  const r = await runToTest(w, { deps: { splitTask: fakeSplit(w, calls) } });
+  return { w, r, calls };
+}
+
+test('AC10.1: a build.task launch that ends at the context ceiling has no second launch with the same input', async (t) => {
+  const { w, r } = await splitRun(t);
+  assert.strictEqual(r.end, 'tested');
+  const ceiling = w.launches[2];
+  assert.strictEqual(ceiling.name, 'task-7-2-3');
+  assert.strictEqual(w.launches.filter((l) => l.input === ceiling.input).length, 1);
+  const ended = w.events().filter((e) => e.kind === 'finished' && e.station === 'build' && e.step === 'task' && e.outcome === 'ceiling');
+  assert.strictEqual(ended.length, 1);
+  assert.deepStrictEqual([ended[0].reason, ended[0].task.n, typeof ended[0].worker], ['context', 2, 'object'], 'the end is recorded, its worker counted');
+});
+
+test('AC10.2: splitTask is called once for that task', async (t) => {
+  const { calls } = await splitRun(t);
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+});
+
+// giveBack wrapped: each call's options kept, the act itself run.
+function watchGiveBack(t) {
+  const giveBackMod = require(path.join(LIB, 'engine', 'give-back'));
+  const real = giveBackMod.giveBack;
+  const seen = [];
+  t.mock.method(giveBackMod, 'giveBack', (s, cp, opts) => { seen.push({ ...opts, held: cp.held || null }); return real(s, cp, opts); });
+  return seen;
+}
+
+test('AC10.3: give-back-large from splitTask calls giveBack with where build, need large and the Build sentence, and writes no hold', async (t) => {
+  const seen = watchGiveBack(t);
+  const w = await mediumAtCheck(t, { wider: true });
+  w.queue.push(edit('v1'), ceilingAt('context'));
+  const calls = [];
+  const r = await runToTest(w, { deps: { splitTask: noSplitLeft(calls) } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
+  assert.deepStrictEqual(calls, [{ n: 2 }]);
+  assert.strictEqual(w.launches.length, 2);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  const given = w.events().filter((e) => e.kind === 'given-back');
+  assert.deepStrictEqual(given.map((e) => [e.where, e.need]), [['build', 'large']]);
+  assert.strictEqual(seen.length, 1);
+  const { where, need, words, built, route, held } = seen[0];
+  assert.deepStrictEqual({ where, need, words, built, route, held }, { where: 'build', need: 'large', words: 'a build visit ended at the ceiling and the planner has no split left', built: 'task 1 ("the step 1")', route: 'medium', held: null });
+  assert.ok(!w.comments.some((c) => /engine-question/.test(String(c.body))), 'no question is asked');
+  validAll(w);
+});
+
+test('AC11.1: a task visit that sizes over may starts no launch and calls splitTask', async (t) => {
+  const taskMod = require(path.join(LIB, 'engine', 'task'));
+  t.mock.method(taskMod, 'sizeTaskVisit', () => ({ fits: false }));
+  const seen = watchGiveBack(t);
+  const w = await mediumAtCheck(t, { wider: true });
+  w.queue.push(...edits(5));
+  const calls = [];
+  const r = await runToTest(w, { deps: { splitTask: noSplitLeft(calls) } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
+  assert.strictEqual(w.launches.length, 0);
+  assert.deepStrictEqual(calls, [{ n: 1 }]);
+  assert.deepStrictEqual(seen.map((o) => [o.where, o.need, o.built]), [['build', 'large', null]], 'nothing is built');
+});
+
+test('AC7.1: task 2 of 5 at the ceiling, split into two with task 1 built', async (t) => {
+  const { w, r } = await splitRun(t);
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.length, 6);
+  // task 1 is not built again: its two visits are the ones before the split
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-1-2', 'task-7-2-3', 'task-7-2-4', 'task-7-3-5', 'task-7-4-6', 'task-7-5-7', 'task-7-6-8']);
+  const started = w.events().filter((e) => e.kind === 'started' && e.station === 'build' && e.step === 'task');
+  assert.deepStrictEqual(started.map((e) => [e.task.n, e.task.of]), [[1, 5], [1, 5], [2, 5], [2, 6], [3, 6], [4, 6], [5, 6], [6, 6]]);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.tasks.built, [1, 2, 3, 4, 5, 6]);
+  assert.strictEqual(cp.tasks.itemTrips, 1, 'the trip before the split is kept, the split is not a trip');
+  assert.deepStrictEqual(cp.tasks.trips, { 1: 1 });
+  assert.strictEqual(cp.tasks.split, undefined);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1);
+  validAll(w);
+});
+
+test('AC7.2: the first input\'s text up to the start of the plan\'s JSON is byte-identical to the inputs before the split', async (t) => {
+  const { w } = await splitRun(t);
+  const before = w.launches.slice(0, 3).map((l) => sharedPrefix(l.input));
+  const after = sharedPrefix(w.launches[3].input);
+  assert.ok(after.length > '## The plan\n'.length);
+  for (const b of before) assert.strictEqual(after, b);
+  // the plan's JSON that follows is the split plan's
+  assert.ok(w.launches[3].input.slice(after.length).startsWith(fs.readFileSync(planFile(w), 'utf8')));
+});
+
+test('AC8.1: a task that ran out of turns, was tried again, then failed its test spends one trip, not two', async (t) => {
+  const w = await mediumAtCheck(t, { plan: aPlan(1) });
+  w.queue.push(ceilingAt('turns'), edit('v2'), edit('v3'));
+  w.testQueue.push(failed(specFail('tests/a.test.js', 'one thing')));
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('a turns ceiling is not split') } });
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(w.launches.length, 3);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 1);
+  const cp = w.cp();
+  assert.deepStrictEqual(cp.tasks.trips, { 1: 1 });
+  assert.strictEqual(cp.tasks.itemTrips, 1);
+});
+
+test('AC12.1: a partial card after its turns ran out — one more try of the same task, then held at Build naming the task', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), ceilingAt('turns'), edit('p', cardText('partial')));
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('a turns ceiling is not split') } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  assert.strictEqual(taskLaunches(w, 2).length, 2);
+  const held = w.events().find((e) => e.kind === 'held');
+  assert.deepStrictEqual([held.station, held.step, held.reason], ['build', 'task', 'ceiling']);
+  const body = String(heldComment(w).body);
+  assert.ok(body.includes('task 2 of 5, from the plan: "the step 2"'), body);
+  validAll(w);
 });

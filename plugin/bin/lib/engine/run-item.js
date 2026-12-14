@@ -891,6 +891,14 @@ function sharedOf(s, admitted, step) {
 }
 
 async function taskPhase(s, cp) {
+  // a split's plan check has passed: the tasks after the split task are renumbered to the plan it wrote, in one write that
+  // clears `split` (before the split has begun, `last` is still build · task and the split is asked again)
+  const pending = checkpoint.tasksOf(cp).split;
+  if (pending && cp.last.station === PLAN_CHECK.station && cp.last.step === PLAN_CHECK.step) {
+    const newOf = writtenPlan(s).tasks.length;
+    put(s, { tasks: checkpoint.renumberAfterSplit(checkpoint.tasksOf(cp), { n: pending.n, of: pending.of, newOf }) });
+    cp = checkpoint.readCheckpoint(s.itemDir);
+  }
   const again = await processChanged(s, cp, TASK);
   if (again !== undefined) return again;
   const step = taskMod.taskStep(s.proc);
@@ -973,12 +981,19 @@ async function taskPhase(s, cp) {
 }
 
 // A task visit that does not fit, or whose worker ended at the context ceiling, is never sent again on the same input: the
-// planner splits the task (a later part). Until that part, the item is held at Build with today's ceiling hold, naming the task.
+// planner splits the task (plan-check.js splitTask), `tasks.split` kept so the next task visit renumbers to the split plan. With
+// no split left, the item is given back as large at Build, naming the tasks built; no hold. A split is not a trip.
 async function splitPath(s, cp, n) {
   const plan = writtenPlan(s);
-  return hold(s, {
-    reason: 'ceiling', where: TASK, checked: "the task visit's size before it starts, and how its worker ended",
-    found: [`build · task ${n} does not fit one visit, or its visit ended at the context ceiling; it is not sent again`, taskLine({ n, of: plan.tasks.length, title: plan.tasks[n - 1].title })],
+  const tasks = checkpoint.tasksOf(cp);
+  put(s, { tasks: { ...tasks, split: { n, of: plan.tasks.length } } });
+  const verdict = (s.deps.splitTask || planCheck.splitTask)(s, checkpoint.readCheckpoint(s.itemDir), n);
+  if (verdict === null) return null;
+  if (verdict.kind !== 'give-back-large') throw new Error(`splitTask: ${verdict.kind} is not a verdict the task split knows`);
+  const builtTasks = [...tasks.built].sort((a, b) => a - b).map((m) => `task ${m} ("${plan.tasks[m - 1].title}")`);
+  return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), {
+    where: 'build', need: 'large', words: planCheck.largeWords(verdict.cause, s.proc, 'build'), spent: giveBack.spentOf(s),
+    built: builtTasks.length === 0 ? null : builtTasks.join('; '), route: 'medium',
   });
 }
 
