@@ -325,7 +325,7 @@
   },
   "skill:engine-output-path-scrubbing": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1797207479953
+    "lastAuditedMs": 1797247139430
   },
   "skill:engine-replay-harness": {
     "lastAuditedSha": null,
@@ -333,7 +333,7 @@
   },
   "skill:engine-github-call-naming": {
     "lastAuditedSha": null,
-    "lastAuditedMs": 1797207474909
+    "lastAuditedMs": 1797247140751
   },
   "skill:.claude:regex-scan-linearity": {
     "lastAuditedSha": null,
