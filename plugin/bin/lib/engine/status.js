@@ -32,6 +32,7 @@ const { waitsOn, listParts, mergedState } = require('./order');
 const { guardedGlobs } = require('./facts');
 const { matchesAny } = require('./paths');
 const baseState = require('./base-state');
+const pullWait = require('./pull-wait');
 const { readClosedOrders } = require('./order-close');
 const { forTerminal } = require('./holds');
 const { engineLabelState } = require('./admin-labels');
@@ -148,8 +149,11 @@ function doorRows({ github: client, dir, repos, now, machine, proc, id = lock.re
       for (const issue of listed.issues.filter((i) => i.labels.includes(LABELS.READY))) {
         const got = door.gatherDoor({ github, slug: repo, number: issue.number, permissions, host: machine, machine: id, now, process: proc, release });
         const v = door.verdict(got.facts, release);
-        if (v.verdict === 'session') items.push({ number: issue.number, reason: v.reason, givenBack: got.facts.givenBack ? got.facts.givenBack.body : undefined });
-        else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
+        if (v.verdict === 'session') {
+          const givenBackAt = v.reason === 'given-back' && got.facts.givenBack ? got.facts.givenBack.at : null;
+          const since = pullWait.sinceOf({ events: got.events, grantedAt: got.grant.at, givenBackAt });
+          items.push({ number: issue.number, reason: v.reason, givenBack: got.facts.givenBack ? got.facts.givenBack.body : undefined, since });
+        } else if (v.verdict === 'waits' && v.reason === 'part-not-merged') waits.push({ number: issue.number, on: got.waits });
       }
       return { repo, items, waits, more: listed.more };
     } catch (err) {
@@ -550,9 +554,23 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
   const section = (title, list) => ['', title, ...(list.length ? list : [NONE])];
   const lines = [header, ...(ident ? ident.github : []), ...floor, ...section(SECTIONS.working, working), ...(waitRows.length ? section(SECTIONS.waits, waitRows) : []), ...(closedRows.length ? section(SECTIONS.closed, closedRows) : []), ...section(SECTIONS.tokens, tokens), ...section(SECTIONS.you, you), ...section(SECTIONS.claimed, claimedLines)];
   for (const b of doorBlocks) {
-    lines.push('', `not with the engine · ${b.repo}`, ...(b.error !== undefined ? [`  (could not be read: ${b.error})`] : [...doorCountLines(b.items), ...givenBackLines(b.items), ...(b.more ? [MORE_LINE] : [])]));
     const y = yoursBlocks.find((x) => x.repo === b.repo);
-    lines.push('', YOURS_TITLE, ...(y.error !== undefined ? [`  (could not be read: ${y.error})`] : [...(y.rows.length ? y.rows : [`${EDIT_LEAD}none`]), ...(y.more ? [MORE_LINE] : [])]));
+    const yoursLines = ['', YOURS_TITLE, ...(y.error !== undefined ? [`  (could not be read: ${y.error})`] : [...(y.rows.length ? y.rows : [`${EDIT_LEAD}none`]), ...(y.more ? [MORE_LINE] : [])])];
+    if (b.error !== undefined) {
+      lines.push('', `not with the engine · ${b.repo}`, `  (could not be read: ${b.error})`, '', `${pullWait.HEADING} · ${b.repo}`, `  (could not be read: ${b.error})`, ...yoursLines);
+      continue;
+    }
+    let last = null; // with no item waiting, no claim is read
+    if (b.items.length > 0) {
+      try { last = pullWait.lastSessionClaim(github, b.repo, { now }); } catch (err) {
+        if (!err || !READ_FAULTS.has(err.name)) throw err;
+        last = { error: collapse(err.message, 200) };
+        code = 1;
+      }
+    }
+    lines.push('', `not with the engine · ${b.repo}`, ...doorCountLines(b.items), ...givenBackLines(b.items), pullWait.summaryLine({ items: b.items, last, now }), ...(b.more ? [MORE_LINE] : []));
+    lines.push('', ...pullWait.blockLines({ repo: b.repo, items: b.items, last, engineRelease: version(), now }), ...(b.more ? [MORE_LINE] : []));
+    lines.push(...yoursLines);
   }
   return { lines, code };
 }
