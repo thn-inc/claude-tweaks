@@ -137,22 +137,29 @@ test('planInput: a missing text adds a missing part under its heading; none adds
   assert.throws(() => plan.planInput({ ...base, missing: 'm'.repeat(2001) }), { message: 'missing is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
 });
 
-test('splitInput: parts are brief, done-when, plan, task, then key files; sizes add up to the text', () => {
+test("splitInput: parts are brief, done-when, plan, task, then the task's files as a list of paths and sizes, never their text", () => {
   const thePlan = aPlan(3);
   const r = plan.splitInput({ proc, brief: 'BRIEF {turns}', plan: thePlan, n: 2, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }] });
-  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'done-when', 'plan', 'task', 'key-file', 'key-file']);
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'done-when', 'plan', 'task', 'task-files']);
   assert.ok(r.text.startsWith('BRIEF 30\n\n## Done-when lines\n1. one'), r.text);
-  assert.ok(r.text.includes(`\n\n## The plan\n${JSON.stringify(thePlan)}\n\n## The task to split\nTask 2\n\n## Key files\n#### a.js\nAAA`), r.text);
-  assert.deepStrictEqual(r.parts[4], { kind: 'key-file', name: 'a.js', chars: '\n\n## Key files\n#### a.js\nAAA'.length });
+  const listing = "\n\n## The task's files\n- a.js: 3 characters\n- gone.js: not in the working copy";
+  assert.ok(r.text.endsWith(`\n\n## The plan\n${JSON.stringify(thePlan)}\n\n## The task to split\nTask 2${listing}`), r.text);
+  assert.ok(!r.text.includes('AAA'), "a file's text is never sent");
+  assert.deepStrictEqual(r.parts[4], { kind: 'task-files', chars: listing.length });
   assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
   assert.strictEqual(r.sha256, require('node:crypto').createHash('sha256').update(r.text).digest('hex'));
   const huge = { v: 1, tasks: [{ ...aTask(1), title: 't'.repeat(17000) }] };
   assert.throws(() => plan.splitInput({ proc, brief: 'B', plan: huge, n: 1, doneWhen: [], files: [] }), { code: plan.PLAN_MATERIAL_OVER });
-  // key files are not refused here: the visit's size decides
-  assert.doesNotThrow(() => plan.splitInput({ proc, brief: 'B', plan: thePlan, n: 1, doneWhen: [], files: [{ path: 'big.js', text: 'x'.repeat(95000) }] }));
+  // a large file is one line of the list: the visit stays small
+  const big = plan.splitInput({ proc, brief: 'B', plan: thePlan, n: 1, doneWhen: [], files: [{ path: 'big.js', text: 'x'.repeat(95000) }] });
+  assert.ok(big.text.endsWith("## The task's files\n- big.js: 95000 characters"), big.text);
+  // a list over plan.split's task-files material is refused as the plan is
+  const limit = plan.splitStep(proc).material['task-files'];
+  const many = Array.from({ length: Math.ceil(limit / 20) + 1 }, (_, i) => ({ path: `src/file-${String(i).padStart(4, '0')}.js`, text: 'x' }));
+  assert.throws(() => plan.splitInput({ proc, brief: 'B', plan: thePlan, n: 1, doneWhen: [], files: many }), { code: plan.PLAN_MATERIAL_OVER });
 });
 
-test("splitVisit: a visit over plan.split's share does not fit", (t) => {
+test("splitVisit: the task's files are listed with their sizes, so a large file fits; a visit over plan.split's share does not fit", (t) => {
   const dir = tmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(path.join(dir, 'a.js'), 'x'.repeat(10));
@@ -163,8 +170,11 @@ test("splitVisit: a visit over plan.split's share does not fit", (t) => {
   assert.deepStrictEqual(Object.keys(small.size), ['tokens', 'may', 'parts']);
   const bigPlan = { v: 1, tasks: [{ ...aTask(1), files: ['big.js'] }] };
   const big = plan.splitVisit({ proc, plan: bigPlan, n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: dir });
-  assert.strictEqual(big.fits, false);
-  assert.ok(big.size.parts.some((p) => p.name === 'big.js'));
+  assert.strictEqual(big.fits, true, 'a 200000-character file is one line of the list');
+  assert.ok(big.input.text.endsWith('- big.js: 200000 characters'), big.input.text);
+  const longLines = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'w'.repeat(200000) }], workDir: dir });
+  assert.strictEqual(longLines.fits, false);
+  assert.ok(longLines.size.tokens > longLines.size.may);
   assert.throws(() => plan.splitVisit({ proc, plan: aPlan(2), n: 5, doneWhen: [], workDir: dir }), /no task 5/);
 });
 

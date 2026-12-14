@@ -131,13 +131,16 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 }
 
 // The split visit's text and parts (#7022): the plan brief, the done-when lines, the whole plan and the one task to split, then
-// that task's key files. `files` is keyFileTexts' output for task `n`'s files. Only the plan is refused over its limit
-// (PLAN_MATERIAL_OVER); the key files are not, as in planInput: a task that does not fit a build visit because of its files
-// would always throw here, and splitVisit's size says whether the visit fits.
+// that task's files as a list, one line each: its repository-relative path and its size in characters, never its text (the
+// planner reads what it needs with Read; a task too large for a build visit is so mostly because of its files, and sending
+// their text would make the split as large). `files` is keyFileTexts' output for task `n`'s files; a file the working copy does
+// not hold is listed as not in it. The plan and the list are refused over plan.split's material limits (PLAN_MATERIAL_OVER).
 function splitInput({ proc, brief, plan, n, doneWhen, files }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
-  const verdict = checkLimits({ plan: planText }, step.material);
+  const sizeOf = (chars) => `${chars} ${chars === 1 ? 'character' : 'characters'}`;
+  const list = files.map((f) => `- ${f.path}: ${f.text === null ? 'not in the working copy' : sizeOf(f.text.length)}`).join('\n');
+  const verdict = checkLimits({ plan: planText, 'task-files': list }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
   return asVisit([
@@ -145,7 +148,7 @@ function splitInput({ proc, brief, plan, n, doneWhen, files }) {
     { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` },
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
-    ...keyFilePieces(files),
+    ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),
   ]);
 }
 
@@ -159,7 +162,7 @@ function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing 
   return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
 }
 
-// The split visit as both callers build it (#7022): the plan brief, task `n`'s key files read from `workDir`, splitInput's text and
+// The split visit as both callers build it (#7022): the plan brief, task `n`'s files read from `workDir` (for their sizes), splitInput's text and
 // its size, `size` shaped as sizePlanVisit's. Throws what splitInput throws, and for a task the plan does not hold. -> { input, fits, size }
 function splitVisit({ proc, plan, n, doneWhen, workDir }) {
   const task = plan.tasks.find((t) => t.n === n);

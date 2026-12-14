@@ -404,7 +404,8 @@ const RUNS = [
   { name: 'replan with no try left', replies: [{ reply: 'not json' }, reply(gapPlan())] },
   { name: 'path', wider: true, replies: [reply(withTask2({ files: ['.github/workflows/ci.yml'] }))] },
   { name: 'need', wider: true, replies: [reply(withTask2({ needs: [{ word: 'network', words: 'to add the package yaml', doneWhen: [] }] }))] },
-  { name: 'split', big: true, replies: [reply(withTask2({ files: ['src/big.js'] }))] },
+  // task 2's file is too large for a build visit (100000 tokens); the split visit lists it, fits, and its two tasks pass
+  { name: 'split', big: true, replies: [reply(withTask2({ files: ['src/big.js'] })), reply({ v: 1, tasks: [aTask(2, { title: 'task 2a' }), aTask(3, { title: 'task 2b', doneWhen: [2] })] })] },
 ];
 async function runOf(t, run) {
   const w = await mediumAt(t, { wider: run.wider === true });
@@ -682,17 +683,37 @@ test('a split visit at the ceiling gives back as large at once', async (t) => {
 });
 
 test('a split visit too large to start gives back as large with no launch', async (t) => {
-  const w = await mediumAt(t, { wider: true });
-  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000)); // task 2 fits no build visit, nor the split visit
+  const w = await mediumAt(t, { wider: true, patch: { last: { station: 'plan', step: 'split', try: 0 }, ends: [], splitting: 2, planState: 'written', planEnds: [] } });
+  planMod.writePlan(w.itemDir, aPlan());
+  // the split visit lists the task's files, never their text: a done-when line long enough is what makes it too large
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: BODY.replace('- four', `- ${'w'.repeat(200000)}`) } });
   const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
-  w.queue.push(reply(withTask2({ files: ['src/big.js'] })));
   const r = await go(w);
   assert.strictEqual(r.end, 'given-back');
   assert.strictEqual(act.mock.callCount(), 1);
   const [, , args] = act.mock.calls[0].arguments;
   assert.deepStrictEqual([args.where, args.need, args.words, args.built], ['plan', 'large', 'the split visit is too large to start', null]);
-  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan']);
+  assert.strictEqual(w.launches.length, 0);
   assert.deepStrictEqual(splitEvents(w), []);
+});
+
+test("AC6 at real sizes: a task whose file makes its build visit too large is split, the split visit listing the file, never its text", async (t) => {
+  const w = await mediumAt(t);
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(200000)); // over 66,000 tokens: no build visit may be sent it
+  const thePlan = withTask2({ files: ['src/big.js'] });
+  const admitted = checkpointMod.readAdmit(w.itemDir);
+  const sizeOf = planCheckMod.sizeOfTaskFor({ proc, issue: admitted.issue.body, card: admitted.projectCard, workDir: w.workDir });
+  const size = sizeOf(thePlan.tasks[1], thePlan);
+  assert.ok(!size.fits && size.tokens > size.may, JSON.stringify(size));
+  w.queue.push(reply(thePlan), twoOf2());
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split']);
+  assert.ok(w.launches[1].input.endsWith("## The task's files\n- src/big.js: 200000 characters"), w.launches[1].input.slice(-200));
+  assert.ok(!w.launches[1].input.includes('x'.repeat(100)), "the file's text is not sent");
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
+  assert.strictEqual(w.cp().splits, 1);
+  assert.strictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.length, 5);
 });
 
 test('a kill during the split worker repeats plan · split', async (t) => {
