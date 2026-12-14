@@ -17,7 +17,7 @@
 //    other than a `github` need no done-when line depends on; the size of every task; else passed.
 const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
 const { sizeVisit } = require('./visit-size');
-const { keyFileTexts, planStep } = require('./plan');
+const { keyFileTexts, planStep, planSha } = require('./plan');
 const { conventionsFor } = require('./paths');
 const { canonicalPath } = require('../issues/blast-radius');
 const { REASON_WORDS } = require('./door');
@@ -139,10 +139,12 @@ const atPlanWrite = (cp) => cp.last.station === STEPS.PLAN_WRITE.station && cp.l
 
 // The split of task `n` begins (plan · split, try 0): one move, with `event` when the caller has one (the plan check's
 // finished event), else the checkpoint alone. The plan visit's ends are kept on `planEnds` while the split runs (from `ends`
-// when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them.
+// when the item comes straight from plan · write, else the ones already kept), so a replan after it counts them. `splitFrom`
+// is the sha256 of the plan being split: a restart that finds plan.json changed knows the split passed and only its closing
+// move was lost (run-item.js recoverRestart), and never splits the changed plan again.
 function startSplit(s, cp, n, { event } = {}) {
   const patch = {
-    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
+    last: { ...STEPS.PLAN_SPLIT, try: 0 }, ends: [], splitting: n, splitFrom: planSha(s.itemDir), planEnds: atPlanWrite(cp) ? cp.ends : cp.planEnds,
     restarts: without(cp.restarts, [`${STEPS.PLAN_SPLIT.station}.${STEPS.PLAN_SPLIT.step}`, 'silences']),
   };
   return event ? mv(s, patch, event) : put(s, patch);

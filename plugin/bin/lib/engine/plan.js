@@ -238,6 +238,16 @@ function scrubPlan(plan, scrub) {
 
 const writePlan = (itemDir, plan) => writeObject(itemDir, 'plan.json', plan);
 
+// The sha256 of plan.json's bytes, or null when the item has none: what a split began on (the checkpoint's splitFrom).
+function planSha(itemDir) {
+  let bytes;
+  try { bytes = fs.readFileSync(path.join(itemDir, 'plan.json')); } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
 // -> the plan, or null when the item has none; a file that is there and is not a valid plan is a CheckpointError. The plan's
 // length is not measured again: the limit bounds the planner's reply (parsePlan), and the kept copy is scrubbed, which can
 // lengthen a title or a need's words (CANNOT_SHOW, a redaction), so a reply just under the limit stays readable.
@@ -285,4 +295,4 @@ function planEnd(r) {
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
 const splitEnd = planEnd;
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, scrubPlan, writePlan, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, scrubPlan, writePlan, planSha, readPlan };

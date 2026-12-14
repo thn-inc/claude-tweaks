@@ -185,7 +185,7 @@ function planAgain(s, { reason, where, tryNo, material, patch }) {
     put(s, { engine: null });
     throw new SetupFault(`the plan visit could not be prepared again: ${messageOf(err)}`, where);
   }
-  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, splitting: undefined, planEnds: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
+  mv(s, { ends: [], restarts: {}, last: { ...PLAN_WRITE, try: 0 }, planState: undefined, planInput: undefined, planSize: undefined, splitting: undefined, splitFrom: undefined, planEnds: undefined, worker: null, engine: null, ...patch }, { kind: 'sent-back', ...where, try: tryNo, to: PLAN_WRITE.station, reason });
   s.say(`${stepColumn(where)}${reason} → the plan visit starts again`);
   return null;
 }
@@ -677,7 +677,7 @@ function judgePlan(s, cp, r, ends) {
 }
 
 // The split's end (plan.js splitEnd): `ends` are the split's own ends. A passed split writes the changed plan to plan.json,
-// scrubbed, before the closing move, and uses one of the item's splits, even when the reply left the task as it was; the plan
+// scrubbed, before the closing move (a kill between the two is finished by recoverRestart, which reads the changed plan by splitFrom), and uses one of the item's splits, even when the reply left the task as it was; the plan
 // check reads the plan again next. A ceiling gives the item back at Plan as large, at once.
 function judgeSplit(s, cp, r, ends) {
   const end = planMod.splitEnd(r);
@@ -686,7 +686,7 @@ function judgeSplit(s, cp, r, ends) {
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
-    return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
+    return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
   }
   const { entry } = end;
   const keep = without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']);
@@ -1227,6 +1227,7 @@ async function recoverRestart(s, cp) {
   const held = await accountFor(s, cp, where, { all: true });
   if (held) return held;
   const block = cp.worker && typeof cp.worker.tally === 'string' ? tallyBlock(s, cp.worker.tally, { outcome: 'interrupted', reason: 'engine-restart' }) : null;
+  if (where === PLAN_SPLIT && typeof cp.splitFrom === 'string' && planMod.planSha(s.itemDir) !== cp.splitFrom) return finishSplit(s, cp, block);
   const count = ((cp.restarts || {})[key] || 0) + 1;
   // the event carries the account the dead worker ran under: the step's picked one, kept on its worker record
   mv(s, { worker: null, engine: null, restarts: { ...cp.restarts, [key]: count } }, { kind: 'interrupted', ...where, try: isTest ? 1 : (cp.worker.try || cp.ends.length + 1), reason: 'engine-restart', ...(block ? { worker: block } : {}), ...(cp.worker && cp.worker.account ? { account: cp.worker.account } : {}) });
@@ -1235,6 +1236,26 @@ async function recoverRestart(s, cp) {
     return { ...faulted(s, 'restarts', `${s.where}: a second restart in ${stepWord(where)}; the engine pauses itself, the item stays at its checkpoint, and the first run after \`engine resume\` tries the step again`, { stop: true }), item: s.where, step: stepWord(where), outputs: s.outDir };
   }
   s.say(`${stepColumn(where)}the engine was stopped here; the step starts again, no try and no trip counted`);
+  return null;
+}
+
+// A kill between judgeSplit's plan write and its closing move (#7022): plan.json is no longer the plan the split began on
+// (splitFrom), so the split passed and only its move was lost. That move is made now, as the split's own closing move would
+// have been (one split used, splitting and splitFrom cleared, its restart count dropped, the worker's tokens on its finished
+// event), and the split is never run again on the plan it already changed. A worker whose tally cannot be read closes with an
+// interrupted event and no block, as recoverRestart's own does.
+function finishSplit(s, cp, block) {
+  const tryNo = cp.worker.try || cp.ends.length + 1;
+  const tasks = writtenPlan(s).tasks.length;
+  const account = cp.worker.account ? { account: cp.worker.account } : {};
+  const event = block
+    ? { kind: 'finished', ...PLAN_SPLIT, try: tryNo, outcome: 'passed', tasks, worker: block, ...account }
+    : { kind: 'interrupted', ...PLAN_SPLIT, try: tryNo, reason: 'engine-restart', ...account };
+  mv(s, {
+    worker: null, engine: null, splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined,
+    last: { ...PLAN_SPLIT, try: tryNo }, restarts: without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']),
+  }, event);
+  s.say(`${stepColumn(PLAN_SPLIT)}the split passed before the engine was stopped; its move is finished, the split is not run again`);
   return null;
 }
 

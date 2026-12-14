@@ -736,6 +736,35 @@ test('a kill during the split worker repeats plan · split', async (t) => {
   assert.strictEqual(cp.restarts['plan.split'], undefined);
 });
 
+test('a kill between the split\'s plan write and its closing move does not split again: the move is finished, its tokens counted once', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), twoOf2());
+  // the kill: the first clock read after the changed plan (task 2a) is on disk, which is the closing move's
+  const changed = () => { try { return fs.readFileSync(planFile(w), 'utf8').includes('task 2a'); } catch { return false; } };
+  const now = () => { if (changed()) throw new Error('killed here'); return new Date(w.now); };
+  const r1 = await go(w, { ctx: { now } });
+  assert.strictEqual(r1.end, 'faulted');
+  const killed = w.cp();
+  assert.strictEqual(killed.worker.step, 'plan.split', 'the split worker was still open');
+  assert.strictEqual(killed.splitting, 2);
+  assert.match(killed.splitFrom, /^[0-9a-f]{64}$/);
+  secondEngine(w);
+  unknownStep(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split'], 'no second split');
+  assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=passed']);
+  assert.strictEqual(splitEvents(w)[1].tasks, 5);
+  assert.ok(splitEvents(w)[1].worker, 'the split worker\'s tokens ride on its finished event');
+  assert.deepStrictEqual(checkEvents(w).map((e) => e.outcome), ['split', 'passed']);
+  const cp = w.cp();
+  assert.strictEqual(cp.splits, 1);
+  assert.strictEqual(cp.splitting, undefined);
+  assert.strictEqual(cp.splitFrom, undefined);
+  assert.strictEqual(cp.restarts['plan.split'], undefined);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks.map((x) => x.title), ['task 1', 'task 2a', 'task 2b', 'task 3', 'task 4']);
+  validatesAll(w);
+});
+
 test('a plan over plan.split\'s plan material gives back as large with no launch', async (t) => {
   const w = await mediumAt(t, { wider: true, patch: { last: { station: 'plan', step: 'split', try: 0 }, ends: [], splitting: 2, planState: 'written', planEnds: [] } });
   const plan = aPlan();
