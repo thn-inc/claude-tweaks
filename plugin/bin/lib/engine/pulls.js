@@ -257,26 +257,35 @@ function mergedAs(github, slug, sha) {
   return hit ? hit.number : null;
 }
 
-const CLOSING_PULLS_QUERY = 'query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issue(number:$number){ closedByPullRequestsReferences(first:50, includeClosedPrs:false){ nodes{ number headRefName headRefOid headRepository{ nameWithOwner } } } } } }';
+const CLOSING_PULLS_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ issue(number:$number){ closedByPullRequestsReferences(first:50, after:$after, includeClosedPrs:false){ pageInfo{ hasNextPage endCursor } nodes{ number headRefName headRefOid headRepository{ nameWithOwner } } } } } }';
 
-// The open pull requests that close issue `issue`, in GitHub's order: [{ number, headRefName, headSha, headRepo }] (headRepo null
-// when the head repository is gone). A refusal, a GraphQL error or an answer without the issue throws.
+// The open pull requests that close issue `issue`, in GitHub's order, every page: [{ number, headRefName, headSha, headRepo }]
+// (headRepo null when the head repository is gone). A refusal, a GraphQL error or an answer without the issue throws.
 function closingPulls(github, slug, issue) {
   const what = `pull requests that close issue ${issue} of ${slug}`;
   checkSlug(slug);
   const [owner, name] = slug.split('/');
-  const r = github.api(['graphql', '-f', `query=${CLOSING_PULLS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${num(issue)}`], 'find the pull requests that close an issue');
-  if (failed(r)) throw refused(what, r);
-  const page = json(what, r.stdout);
-  if (page === null || typeof page !== 'object' || Array.isArray(page)) throw new GithubError(what, 'GitHub answered with something that is not an object');
-  const errors = Array.isArray(page.errors) ? page.errors : [];
-  if (errors.length) throw new GithubError(what, oneLine(errors.map((e) => (e && e.message) || 'an error').join('; ')));
-  const list = page.data && page.data.repository && page.data.repository.issue && page.data.repository.issue.closedByPullRequestsReferences;
-  if (!list || !Array.isArray(list.nodes)) throw new GithubError(what, 'GitHub answered without the issue or its closing pull requests');
-  return list.nodes.map((n) => {
-    if (!n || !Number.isInteger(n.number) || typeof n.headRefName !== 'string' || typeof n.headRefOid !== 'string') throw new GithubError(what, 'GitHub answered with a pull request that lacks its number, branch or head commit');
-    return { number: n.number, headRefName: n.headRefName, headSha: n.headRefOid, headRepo: n.headRepository && typeof n.headRepository.nameWithOwner === 'string' ? n.headRepository.nameWithOwner : null };
-  });
+  const found = [];
+  let cursor = null;
+  for (;;) {
+    const r = github.api(['graphql', '-f', `query=${CLOSING_PULLS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${num(issue)}`, ...(cursor === null ? [] : ['-f', `after=${cursor}`])], 'find the pull requests that close an issue');
+    if (failed(r)) throw refused(what, r);
+    const page = json(what, r.stdout);
+    if (page === null || typeof page !== 'object' || Array.isArray(page)) throw new GithubError(what, 'GitHub answered with something that is not an object');
+    const errors = Array.isArray(page.errors) ? page.errors : [];
+    if (errors.length) throw new GithubError(what, oneLine(errors.map((e) => (e && e.message) || 'an error').join('; ')));
+    const list = page.data && page.data.repository && page.data.repository.issue && page.data.repository.issue.closedByPullRequestsReferences;
+    if (!list || !Array.isArray(list.nodes)) throw new GithubError(what, 'GitHub answered without the issue or its closing pull requests');
+    for (const n of list.nodes) {
+      if (!n || !Number.isInteger(n.number) || typeof n.headRefName !== 'string' || typeof n.headRefOid !== 'string') throw new GithubError(what, 'GitHub answered with a pull request that lacks its number, branch or head commit');
+      found.push({ number: n.number, headRefName: n.headRefName, headSha: n.headRefOid, headRepo: n.headRepository && typeof n.headRepository.nameWithOwner === 'string' ? n.headRepository.nameWithOwner : null });
+    }
+    const info = list.pageInfo;
+    if (!info || info.hasNextPage !== true) return found;
+    // a page that says there is more with no new cursor would be read again for ever
+    if (typeof info.endCursor !== 'string' || info.endCursor === '' || info.endCursor === cursor) throw new GithubError(what, 'GitHub said there are more closing pull requests without a cursor to read them');
+    cursor = info.endCursor;
+  }
 }
 
 // The pull request that closed issue `n`: the one whose merge commit is the commit on the issue's last `closed` event that

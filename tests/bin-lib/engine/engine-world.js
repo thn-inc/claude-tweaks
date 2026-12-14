@@ -443,14 +443,16 @@ function world(t, opts = {}) {
           const state = (w.foreign || {})[ref] || (w.realReads && w.issues.has(Number(fields.number)) ? w.issues.get(Number(fields.number)).state : undefined);
           return state ? ok(JSON.stringify({ data: { repository: { issue: { state } } } })) : bad(`gh: Could not resolve to an Issue with the number of ${fields.number}.`);
         }
+        // the open pull requests that close an issue (#7002's closingPulls): `w.closingPulls[number]` (absent: none), 50 to a page, `after` a page's offset
+        if (/closedByPullRequestsReferences\(first:50, after:\$after, includeClosedPrs:false/.test(query)) {
+          const rows = (w.closingPulls || {})[Number(fields.number)] || [];
+          const at = fields.after === undefined ? 0 : Number(fields.after);
+          const nodes = rows.slice(at, at + 50).map((p) => ({ number: p.number, headRefName: p.headRefName, headRefOid: p.headSha, headRepository: p.headRepo === null ? null : { nameWithOwner: p.headRepo } }));
+          return ok(JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: rows.length > at + 50, endCursor: String(at + 50) }, nodes } } } } }));
+        }
         // order.js's reads (#7026): whether a blocking part is merged (an issue's `closingPulls`, absent: none; its `stateReason`, absent
         // on a closed issue: COMPLETED; the default branch is trunk) and an order's parts (the issues whose `parent` is the number).
         // A number with no issue here is GraphQL's NOT_FOUND as gh gives it (exit 1, the answer on stdout); `mergedReadsDown` fails every merged-state read.
-        // the open pull requests that close an issue (#7002's closingPulls): `w.closingPulls[number]`, absent: none
-        if (/closedByPullRequestsReferences\(first:50, includeClosedPrs:false/.test(query)) {
-          const rows = (w.closingPulls || {})[Number(fields.number)] || [];
-          return ok(JSON.stringify({ data: { repository: { issue: { closedByPullRequestsReferences: { nodes: rows.map((p) => ({ number: p.number, headRefName: p.headRefName, headRefOid: p.headSha, headRepository: p.headRepo === null ? null : { nameWithOwner: p.headRepo } })) } } } } }));
-        }
         if (/closedByPullRequestsReferences/.test(query) || /subIssues\(first:100/.test(query)) {
           if (w.mergedReadsDown && /closedByPullRequestsReferences/.test(query)) return bad('gh: Server Error (HTTP 502)');
           const i = w.issues.get(Number(fields.number));

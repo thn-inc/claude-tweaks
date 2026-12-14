@@ -781,3 +781,22 @@ test('an issue node of null throws GithubError', () => {
   const gh = fake(good({ data: { repository: { issue: null } } }));
   assert.throws(() => pulls.closingPulls(gh, SLUG, 7), (e) => e instanceof GithubError);
 });
+
+test('closingPulls pages through every closing pull request, one named call per page', () => {
+  const node = (n) => ({ number: n, headRefName: `b${n}`, headRefOid: `s${n}`, headRepository: null });
+  const calls = [];
+  const gh = { api(args, call) {
+    calls.push({ args, call });
+    const after = args.find((x) => x.startsWith('after='));
+    const page = after === undefined
+      ? { pageInfo: { hasNextPage: true, endCursor: 'C1' }, nodes: [node(1), node(2)] }
+      : { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [node(3)] };
+    return good({ data: { repository: { issue: { closedByPullRequestsReferences: page } } } });
+  } };
+  assert.deepStrictEqual(pulls.closingPulls(gh, SLUG, 7).map((p) => p.number), [1, 2, 3]);
+  assert.strictEqual(calls.length, 2);
+  assert.ok(calls.every((c) => c.call === 'find the pull requests that close an issue'));
+  assert.ok(calls[1].args.includes('after=C1'));
+  const stuck = { api: () => good({ data: { repository: { issue: { closedByPullRequestsReferences: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } } }) };
+  assert.throws(() => pulls.closingPulls(stuck, SLUG, 7), (e) => e instanceof GithubError);
+});
