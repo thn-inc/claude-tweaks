@@ -14,13 +14,14 @@ const COUNT_DAYS = 28;
 const DAY_MS = 86400000;
 
 // A settings file's text -> its flat key/value object. null text (no file) is {}; a line that is not blank, not a comment,
-// not indented and not `key: value` makes the file unreadable and answers null (parseFlatLines itself skips such lines).
+// not indented, not a YAML document marker (`---`, `...`), not a block-list item (`- x`) and not `key: value` makes the
+// file unreadable and answers null (parseFlatLines itself skips such lines).
 function flatOrNull(text) {
   if (text === null || text === undefined) return {};
   for (const rawLine of String(text).split('\n')) {
     if (/^\s/.test(rawLine)) continue;
     const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
+    if (!line || line.startsWith('#') || line === '---' || line === '...' || /^- /.test(line)) continue;
     if (!/^[a-zA-Z0-9_.-]+:/.test(line)) return null;
   }
   return parseFlatLines(String(text));

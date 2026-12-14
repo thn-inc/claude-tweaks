@@ -35,7 +35,7 @@ test('(b) the count lines: open adds exactly two; 30 merged or 28 days leave the
   const claimsAt = (nowMs) => ({ last: { claimedAt: new Date(nowMs - 3 * H).toISOString() }, current: 41, older: 3, lastOlder: { claimedAt: new Date(nowMs - 5 * 24 * H).toISOString(), issue: 5288 } });
   const at = (nowMs, count) => lines(sp.beforeText(fixture({ nowMs, claims: claimsAt(nowMs), count })));
   assert.deepStrictEqual(at(edge, { markedAt: mark, merged: 22 }), at(edge, null));
-  assert.deepStrictEqual(at(edge - 1, { markedAt: mark, merged: 22 }).slice(-3, -1).length, 2);
+  assert.deepStrictEqual(at(edge - 1, { markedAt: mark, merged: 22 }).slice(-3, -1), COUNT_LINES);
   assert.strictEqual(at(edge - 1, { markedAt: mark, merged: 22 }).length, at(edge - 1, null).length + 2);
 });
 
@@ -48,11 +48,15 @@ test('(c) no older claim: 0 claims, no tail, no warning lines', () => {
 });
 
 test('(d) unread items: the line follows the door block; a wait row shows when waits > 0', () => {
-  const out = lines(sp.beforeText(fixture({ door: { ...fixture().door, total: 51, unread: 2, waits: 2 } })));
-  const i = out.findIndex((l) => l.startsWith('  wait or are claimed'));
-  assert.strictEqual(out[i], '  wait or are claimed    2');
+  const door = { total: 51, engine: 39, guarded: 26, session: [['scored-file', 2], ['no-write-path', 1]], noKeyFiles: 7, waits: 0, unread: 2 };
+  const out = lines(sp.beforeText(fixture({ door })));
+  const i = out.findIndex((l) => l.startsWith('  name no key files'));
   assert.strictEqual(out[i + 1], '2 of these items could not be read and are not counted above.');
   assert.ok(out[i + 2].startsWith('The session lane last claimed'));
+  const waiting = lines(sp.beforeText(fixture({ door: { ...door, waits: 2, unread: 0 } })));
+  const w = waiting.findIndex((l) => l.startsWith('  wait or are claimed'));
+  assert.strictEqual(waiting[w], '  wait or are claimed    2');
+  assert.ok(waiting[w + 1].startsWith('The session lane last claimed'));
 });
 
 test('(e) the stamp line: under its bar, absent, one run', () => {
@@ -95,6 +99,10 @@ test('(h) flatOrNull and lineOn', () => {
   assert.deepStrictEqual(sp.flatOrNull(null), {});
   assert.strictEqual(sp.flatOrNull('engine-takes-wider: on')['engine-takes-wider'], 'on');
   assert.strictEqual(sp.flatOrNull('not yaml at all'), null);
+  assert.strictEqual(sp.flatOrNull('garbage line'), null);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('---\nengine-takes-wider: on')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('list:\n- a\nengine-takes-wider: on')), true);
+  assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-wider: on\n...')), true);
   const fine = sp.flatOrNull('# a comment\n\nengine-takes-small: on\n  indented: x\nengine-takes-wider: on # why\n');
   assert.strictEqual(sp.lineOn(fine), true);
   assert.strictEqual(sp.lineOn(sp.flatOrNull('engine-takes-wider: On')), false);
