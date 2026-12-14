@@ -454,6 +454,14 @@ test('a medium read of a process with no limits.medium.plan throws a named error
   assert.doesNotThrow(() => review.reviewInput({ proc: noMedium, brief: 'B', card: 'c', material: {} }));
 });
 
+test('a medium read checks its plan against limits.medium.plan even when the step names a plan limit of its own', () => {
+  const limit = RV_PROC.limits.medium.plan;
+  const proc = { ...RV_PROC, stations: { ...RV_PROC.stations, review: RV_PROC.stations.review.map((s) => (s.step === 'read' ? { ...s, material: { ...s.material, plan: limit * 10 } } : s)) } };
+  const ask = (n) => () => review.reviewInput({ proc, brief: 'B', card: 'c', material: { plan: 'x'.repeat(n) }, route: 'medium' });
+  assert.doesNotThrow(ask(limit));
+  assert.throws(ask(limit + 1), new RegExp(`plan is ${limit + 1} characters; the limit is ${limit}`));
+});
+
 test('Proof(auth): the reviewer is launched read-only: Read, Grep, Glob; Edit and Write denied; no Bash rule; no test command', async () => {
   const w = rvWorld();
   await review.runReview({ ctx: w.ctx({ launchWorker: w.launcher([]) }), try: 1, material: { diff: 'D' } });
