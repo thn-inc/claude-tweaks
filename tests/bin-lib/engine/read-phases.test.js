@@ -13,7 +13,8 @@ test('AC12.1: READ_PHASES is exactly the phases that start no worker', () => {
 });
 
 test('AC12.2: every phaseOf value outside READ_PHASES is a known worker phase', () => {
-  const WORKER = ['workspace', 'plan', 'implement', 'checks', 'test', 'review', 'unknown'];
+  // plan-check starts no worker, but no question can be pending there: it stays out of READ_PHASES (#7022)
+  const WORKER = ['workspace', 'plan', 'plan-check', 'task', 'split', 'implement', 'checks', 'test', 'review', 'unknown'];
   const seen = new Set();
   for (const step of Object.values(STEPS)) {
     for (const ends of [[], [{}], [{}, {}]]) {
