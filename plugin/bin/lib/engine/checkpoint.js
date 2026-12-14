@@ -46,9 +46,12 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isPositive = (v) => Number.isInteger(v) && v >= 1;
 const isStr = (v) => typeof v === 'string';
+// A review note's range keys come together: all four present (and typed) or all four absent.
+const REVIEW_NOTE_RANGE_KEYS = ['from', 'to', 'files', 'card'];
+const isReviewNoteRange = (n) => REVIEW_NOTE_RANGE_KEYS.every((k) => n[k] === undefined)
+  || (isStr(n.from) && isStr(n.to) && isStr(n.card) && Array.isArray(n.files) && n.files.every(isStr));
 const isReviewNote = (n) => isObject(n) && isStr(n.id) && isPositive(n.n) && (n.last === undefined || (isPositive(n.last) && n.last >= n.n)) && (n.start === undefined || isStr(n.start))
-  && (n.reads === undefined || isCount(n.reads)) && ['from', 'to', 'files', 'card'].filter((k) => n[k] !== undefined).length % 4 === 0
-  && (n.from === undefined || (isStr(n.from) && isStr(n.to) && isStr(n.card) && Array.isArray(n.files) && n.files.every(isStr)));
+  && (n.reads === undefined || isCount(n.reads)) && isReviewNoteRange(n);
 const orNull = (check) => (v) => v === null || check(v);
 const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
