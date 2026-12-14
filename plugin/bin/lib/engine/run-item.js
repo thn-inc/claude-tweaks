@@ -10,6 +10,7 @@
 //   last plan·write, planState set            -> the plan check (a later part's): a written plan.json is read first, and
 //                                                today the step is not one this engine knows
 //   last build·implement, try = ends.length   -> another try (or the hold the ends add up to); try 0 is a visit's start
+//   last build·implement, a card whose Needs line gives back (wider) -> the give-back act (give-back.js), before the try is judged
 //   last build·implement, try > ends.length   -> the last try passed: the checks after Build, then commit and push. A pass is
 //                                                judged from the tree and the stream alone and recorded first; what the checks
 //                                                read from GitHub, and a kill or a failed read among them, costs no worker
@@ -601,7 +602,13 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   try {
     block = r.block ? workerBlock(r.block) : tallyBlock(s, `workers/${name}.tally.jsonl`, { outcome: 'died', reason: 'launch-error' });
     if (!block && ended) throw new Error('its tokens could not be read');
-    end = review ? judgeReview(s, cp, r, ends) : plan ? judgePlan(s, cp, r, ends) : judge(s, cp, r);
+    // a Build card's Needs line (#7018), asked on every Build try that ended with a block, before the try is judged (never a
+    // planner's try: its reply is a plan, not a card)
+    const admitted = !review && !plan && ended && block ? checkpoint.readAdmit(s.itemDir) || {} : null;
+    const gives = admitted ? judgeTry.givesBackAtBuild(r, { wider: admitted.wider === true }) : null;
+    // the item's route rides on the ending: a small item's comment closes on the price of another build, not of a plan too
+    if (gives) end = { givesBack: { ...gives, route: typeof admitted.route === 'string' ? admitted.route : null } };
+    else end = review ? judgeReview(s, cp, r, ends) : plan ? judgePlan(s, cp, r, ends) : judge(s, cp, r);
   } catch (err) { end = { fault: `the checks after ${review ? 'review' : plan ? 'plan' : 'build'} could not be made: ${messageOf(err)}` }; }
   const closing = (kind, extra) => ({ kind, ...base, ...(block ? { worker: block } : {}), ...(account ? { account } : {}), ...extra });
   const over = { worker: null, engine: null };
@@ -609,6 +616,13 @@ async function afterWorker(s, cp, r, { tryNo, startedAt, name, where = IMPLEMENT
   if (ended && block) closer = closing('finished', { outcome: r.outcome, ms, ...(r.reason ? { reason: r.reason } : {}), ...(end.readings ? { readings: end.readings } : {}), ...(end.closing || {}) });
   else if (r.outcome && !ended) closer = closing('interrupted', { reason: r.reason });
   else closer = closing('interrupted', { reason: await stopped(s.signal) ? stopReason(s.signal) : 'launch-error' });
+  if (end.givesBack) {
+    // the worker is over and its tokens are counted by its finished event; `last`, `ends` and `restarts` stay, so a stop before the act repeats the try
+    const { need, words, built, route } = end.givesBack;
+    mv(s, over, closer);
+    s.say(`${word}${r.outcome} · card ${r.card.status} · Needs: ${need} · try ${tryNo} of ${allTries}`);
+    return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where: 'build', need, words, built, route, spent: giveBack.spentOf(s) });
+  }
   if (end.fault !== undefined) {
     // the worker is over and its tokens are counted by this event; the step is repeated by the next run, no try used
     mv(s, over, closer);

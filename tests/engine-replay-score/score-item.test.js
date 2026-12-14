@@ -92,7 +92,8 @@ function fakeLauncher({ build = {}, review = {}, edit = true, card = 'done', rep
     if (isBuild && act) act(opts, builds);
     if (isBuild && at(edit, builds)) fs.appendFileSync(path.join(opts.workingCopy, 'src', 'a.js'), 'two\n');
     const status = isBuild ? at(card, builds) : null;
-    if (status) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), cardText(status, status === 'gap' ? 'should a.js keep line one?' : 'none'));
+    // a status word, or a whole card text (a string with a line break)
+    if (status) fs.writeFileSync(path.join(opts.workingCopy, 'HANDOFF-CARD.txt'), status.includes('\n') ? status : cardText(status, status === 'gap' ? 'should a.js keep line one?' : 'none'));
     fs.writeFileSync(outputFile, isBuild && noResult ? '' : `${JSON.stringify({ type: 'result', result })}\n`);
     return {
       outcome: 'ended', reason: null, detail: null, block: { tokens: { ...TOKENS } }, outputFile,
@@ -991,9 +992,10 @@ const engineWorld = require('../bin-lib/engine/engine-world');
 
 function recordJudging() {
   const seen = [];
-  const orig = { launchEnd: judgeTry.launchEnd, buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd, continueEnd: judgeTry.continueEnd };
+  const orig = { launchEnd: judgeTry.launchEnd, givesBackAtBuild: judgeTry.givesBackAtBuild, buildEnd: judgeTry.buildEnd, reviewEnd: judgeTry.reviewEnd, continueEnd: judgeTry.continueEnd };
   const said = (v) => (v.passed ? 'passed' : `${v.entry.outcome}/${v.entry.card}`);
   judgeTry.launchEnd = (...args) => { const v = orig.launchEnd(...args); seen.push(`launch ${JSON.stringify(v)}`); return v; };
+  judgeTry.givesBackAtBuild = (...args) => { const v = orig.givesBackAtBuild(...args); seen.push(`gives-back ${v ? v.need : null}`); return v; };
   judgeTry.buildEnd = (...args) => { const v = orig.buildEnd(...args); seen.push(`build ${said(v)}`); return v; };
   judgeTry.reviewEnd = (...args) => { const v = orig.reviewEnd(...args); seen.push(`review ${said(v)}`); return v; };
   judgeTry.continueEnd = (...args) => { const v = orig.continueEnd(...args); seen.push(`continue ${v}`); return v; };
@@ -1021,7 +1023,7 @@ const PARITY = [
     engine: { queue: [{ edit: true, card: 'partial' }, { edit: true, card: 'done' }], reviewQueue: [{ reply: 'not json' }, {}] },
     harness: { card: (n) => (n === 1 ? 'partial' : 'done'), reply: (n) => (n === 1 ? 'not json' : reviewReply()), review: () => ({}) },
     want: [
-      'launch null', 'build ended/partial', 'continue true', 'launch null', 'build passed',
+      'gives-back null', 'launch null', 'build ended/partial', 'continue true', 'gives-back null', 'launch null', 'build passed',
       'launch null', 'review ended/invalid', 'continue false', 'launch null', 'review passed',
     ],
   },
@@ -1030,7 +1032,7 @@ const PARITY = [
     engine: { queue: [{ edit: true, outcome: 'died', reason: 'exit' }, { edit: true, card: 'done' }], reviewQueue: [{ outcome: 'ceiling', reason: 'turns' }, {}] },
     harness: { build: (n) => (n === 1 ? { outcome: 'died', reason: 'exit' } : {}), card: (n) => (n === 1 ? null : 'done'), review: (n) => (n === 1 ? { outcome: 'ceiling', reason: 'turns' } : {}) },
     want: [
-      'launch null', 'build died/null', 'continue false', 'launch null', 'build passed',
+      'launch null', 'build died/null', 'continue false', 'gives-back null', 'launch null', 'build passed',
       'launch null', 'review ceiling/none', 'continue true', 'launch null', 'review passed',
     ],
   },
@@ -1056,6 +1058,46 @@ for (const c of PARITY) {
     assert.deepStrictEqual(harness.seen, engine.seen, 'the harness judged each try as the engine did');
   });
 }
+
+// A Build card with a Needs line between Open: and STATUS:, as the engine's own suites make one.
+const needsCard = (status, needs) => cardText(status).replace(`STATUS: ${status}`, `Needs: ${needs}\nSTATUS: ${status}`);
+
+test('parity: a Needs card under wider is a give-back to the engine and to the harness alike (#7018)', async (t) => {
+  const { go, edit } = require('../bin-lib/engine/run-item-harness');
+  const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
+  const NEED = 'network to add yaml';
+  for (const on of [true, false]) {
+    const engine = recordJudging();
+    let ended;
+    try {
+      const w = engineWorld.world(t);
+      w.queue.push(edit('p', needsCard('partial', NEED)));
+      const deps = on ? { onTaken: () => checkpoint.writeAdmit(w.itemDir, { ...checkpoint.readAdmit(w.itemDir), wider: true }) } : {};
+      if (!on) w.queue.push(edit('p', engineWorld.cardText('done')));
+      ended = (await go(w, { deps })).end;
+    } finally { engine.restore(); }
+    const harness = recordJudging();
+    let r;
+    try {
+      ({ r } = await score({ wider: on, launcher: endsLauncher({ card: (n) => (n === 1 ? needsCard('partial', NEED) : 'done'), build: () => ({}), review: () => ({}) }) }));
+    } finally { harness.restore(); }
+    assert.strictEqual(r.notRun, undefined, r.notRun);
+    if (on) {
+      assert.strictEqual(ended, 'given-back');
+      assert.deepStrictEqual(engine.seen, ['gives-back network']);
+      // a give-back, not a hold: no Test and no Review of the tree, as the engine commits nothing after it
+      assert.strictEqual(r.line.held, undefined);
+      assert.strictEqual(r.line.givenBack, 'network');
+      assert.deepStrictEqual([r.line.pass, r.line.failed], [false, 'given back']);
+      assert.deepStrictEqual([r.line.filesChanged, r.line.findings, r.line.testsLastTime], [[], null, false]);
+      assert.strictEqual(r.line.mergedTests, 'not laid over: the item was given back at Build');
+    } else {
+      assert.strictEqual(engine.seen[0], 'gives-back null');
+      assert.strictEqual(r.line.givenBack, undefined);
+    }
+    assert.deepStrictEqual(harness.seen, engine.seen, 'the harness asked as the engine did');
+  }
+});
 
 test('parity: an auth death is a launch fault to the engine and the harness alike', async (t) => {
   const AUTH = 'Failed to authenticate: x';

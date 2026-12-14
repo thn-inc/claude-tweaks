@@ -505,6 +505,30 @@ function byRepo(a, b) {
   if (a.repo < b.repo) return -1;
   return a.repo > b.repo ? 1 : 0;
 }
+// The door block's counts (#7018): the given-back events of `events`, by need and by where. Standalone: the caller passes
+// the events it wants counted (figures passes the period's). `remove` and `rename` print as one column.
+// The columns are shapes.GIVEN_BACK_NEEDS' needs, one per column, in the spec's print order; a need with no place in that
+// order gets a column of its own after the rest, so it is counted, and the test that pins DOOR_NEEDS fails.
+const DOOR_ORDER = ['network', 'tool', 'sandbox', 'large', 'remove or rename', 'protected', 'github'];
+const doorColumn = (need) => (need === 'remove' || need === 'rename' ? 'remove or rename' : need);
+const doorRank = (column) => { const i = DOOR_ORDER.indexOf(column); return i < 0 ? DOOR_ORDER.length : i; };
+const doorColumns = (needs) => Object.freeze([...new Set(needs.map(doorColumn))].sort((a, b) => doorRank(a) - doorRank(b)));
+const DOOR_NEEDS = doorColumns(shapes.GIVEN_BACK_NEEDS);
+function givenBackCounts(events) {
+  const byNeed = Object.fromEntries(DOOR_NEEDS.map((k) => [k, 0]));
+  let plan = 0;
+  let build = 0;
+  let points = 0;
+  for (const e of events) {
+    if (e.kind !== 'given-back') continue;
+    const need = doorColumn(e.need);
+    if (Object.hasOwn(byNeed, need)) byNeed[need] += 1;
+    if (e.where === 'plan') plan += 1;
+    else if (e.where === 'build') build += 1;
+    if (typeof e.points === 'number') points += e.points;
+  }
+  return { byNeed, plan, build, points };
+}
 // -> [{ repo, drafts, asWritten, edited, notUsed, waiting, merged, heldAgain, stopped, open }] sorted by repo, only the
 // repositories with a draft (#6956). Counts every event of the file, not the report's period; the facts are read from the
 // events (the land event and a hand-merge decided event both carry `draftOutcome`), never only from isLand.
@@ -573,7 +597,9 @@ function figures({ facts, weighed, weights, baseline: base, process: proc, verdi
   // plus every repository with a count mark in force, in the period or not (#6953)
   const marked = measureLib.markedReposOf(facts.events);
   const stands = standsFigures({ facts, weighed, now, repos: [...new Set([...repos, ...marked])], withCount: true });
-  return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), ...laneFigures(input) };
+  // the door block counts the period's given-back events and prints under "the door · same period": with no period there is
+  // nothing to count against, so it is null and render prints no door lines
+  return { header: headerFigures(input), measure, guards, branches: branchFigures(input), stands, deputy: deputyFigures({ facts, w: input.w, now }), door: input.period ? givenBackCounts(facts.events.filter((e) => input.inWindow(ms(e)))) : null, ...laneFigures(input) };
 }
 
 // ---- the render ----
@@ -761,6 +787,15 @@ function render({ figures: fig, readResult, unweighted = [], lanes, credential =
   }
 
   deputyLines({ deputy: fig.deputy, out, value, safe, tokens: tokensOnly });
+
+  if (fig.door) {
+    const d = fig.door;
+    const door = (label, text) => `  ${label.padEnd(38)}${text}`;
+    out.push('the door · same period');
+    out.push(door('given back, by need', Object.entries(d.byNeed).map(([k, n]) => `${k} ${n}`).join(' · ')));
+    out.push(door(`  at Plan ${d.plan} · at Build ${d.build}`, `spent ${d.points.toFixed(2)} on them`));
+    out.push('');
+  }
 
   out.push(row('small items merged in the period, by lane', `engine ${fig.engineLoopMerged} · v6 session lane ${lanes.v6 === null ? `not read${lanes.reason ? ` (${files.collapse(lanes.reason, 80)})` : ''}` : lanes.v6}`));
   out.push(row('named by the maintainer, not counted above', `${named.count} items, median ${value(named.median)}`));
@@ -1003,4 +1038,4 @@ function countedEventsOf(dir, { now } = {}) {
   return bodies;
 }
 
-module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };
+module.exports = { standInAnswers, readEvents, itemFacts, isLand, blockTokens, weigh, readJson, readInputs, figures, orderChanges, render, laneCount, credentialMeasure, runReport, timeSplit, standsFigures, measuredEventsOf, draftTally, givenBackCounts, doorColumn, doorColumns, DOOR_NEEDS, countedEventsOf, USAGE, DAY_MS, PERIOD_ITEMS, PERIOD_DAYS };

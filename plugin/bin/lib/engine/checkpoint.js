@@ -75,7 +75,8 @@ const isWhere = (v) => isObject(v) && isStr(v.station) && isStr(v.step);
 
 // What give-back.js writes onto a `given-back` ending, beside the fields every ending has.
 const isGivenBackEnding = (v) => GIVEN_BACK_WHERE.includes(v.where) && GIVEN_BACK_NEEDS.includes(v.need) && orNull(isStr)(v.words) && orNull(isStr)(v.built)
-  && typeof v.points === 'number' && Number.isFinite(v.points) && v.points >= 0 && (v.closed === undefined || v.closed === true);
+  && typeof v.points === 'number' && Number.isFinite(v.points) && v.points >= 0 && (v.closed === undefined || v.closed === true)
+  && (v.route === undefined || isStr(v.route));
 
 // key -> [check, description]; a key is checked only when present.
 const ADDITIVE = Object.freeze({
@@ -95,7 +96,7 @@ const ADDITIVE = Object.freeze({
   ending: [orNull((v) => isObject(v) && isStr(v.reason) && typeof v.commented === 'boolean' && (v.claimRunId === undefined || isStr(v.claimRunId))
     && (v.eventDue === undefined || v.eventDue === true) && (v.superseded === undefined || v.superseded === true)
     && (v.reason !== 'given-back' || isGivenBackEnding(v))),
-  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present, and for a given-back ending where (plan or build), a need from the given-back needs, words and built (a string or null), points (a number of 0 or more) and closed (true) when present'],
+  'null or {reason, commented, claimRunId?, eventDue?, superseded?} with eventDue and superseded true when present, and for a given-back ending where (plan or build), a need from the given-back needs, words and built (a string or null), points (a number of 0 or more), and closed (true) and route (a string) when present'],
   branchRemoved: [(v) => v === true, 'true'],
   ciOnMain: [orNull(isStr), 'a string or null'],
   question: [orNull((v) => isObject(v) && (v.id === null || (Number.isInteger(v.id) && v.id >= 1)) && HELD_REASONS.includes(v.kind) && Array.isArray(v.offers) && v.offers.every((o) => ANSWERS.includes(o))
