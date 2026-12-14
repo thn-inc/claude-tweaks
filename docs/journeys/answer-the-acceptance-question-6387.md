@@ -18,6 +18,8 @@ files:
   - tests/bin-lib/engine/accept-keep-streams.test.js
   - tests/bin-lib/engine/accept-window.test.js
   - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/report.js
+  - tests/bin-lib/engine/accept-medium.test.js
 ---
 
 # Answer the Acceptance Question on a Merged Item
@@ -35,6 +37,7 @@ files:
 - **Should feel:** like a closing summary you can judge in a minute — the pull request, the merge commit and the diff are one click away, and nothing needs to be done today.
 - **Should understand:**
   - The change is already on main; this question decides whether it stays.
+  - On the medium route the route line reads `Medium route · {S} stations, {T} tasks, {trips}, {restarts} · {W} workers` (a `finding` trip reads `a finding`), followed by `  · {P} points` (`  · points not known` when the engine's weights cannot be read), then `The plan: 1 {title} · 2 {title} · …`, wrapped at 110 characters with each `·` kept beside the task number after it. A title redaction leaves nothing of reads `a text that cannot be shown`; with no readable plan the plan line is left out and the rest of the comment is unchanged. A small item's comment has none of these lines.
   - `Needs reading: no` appears only when review left no note, the reviewer's verdict is "nothing sensitive", no guarded file or screen path was touched (or you answered its merge yourself), the item was not changed after its merge, and no deputy answered a hold of it. Any fact the engine cannot read (a merge made by hand, a checkpoint from before this release, an unreadable history) marks it `Needs reading: yes` with that reason, and then there is no usual answer. The same facts reach the hub as the `question` block on the `held` event, so the board shows the same mark and answers.
   - When the stand-in "Clean accepts" is on and the question needs no reading, the engine accepts for you instead of asking (journey `let-the-stand-in-accept-a-clean-item-6813`). Otherwise `It came to you because …` names why no stand-in answered: it needs reading, the stand-in is off, the settings could not be read, you handed over a rule number this engine does not run, or the day's limit is used up.
   - Nothing is accepted by silence: the item waits as `accept:pending` for as long as it takes, and `engine status` lists it under waiting for you with its age.
@@ -44,6 +47,8 @@ files:
   - A question on an issue whose merge did not happen.
   - A second acceptance question for the same merge.
   - A model's reading presented as a check.
+  - A plan line, a task count or a points line on a small item's comment, or a wrapped plan line ending on a `·`.
+  - A task title in the plan line shown unredacted, or with a live `@mention`.
   - `Needs reading: no` on an item merged by hand, or with a note left open.
   - An older `/answer` carried out ahead of a newer one that waited in the same read.
   - An answer whose re-run after a restart was refused, with `Accepted` or `Carried out` still its last reply.
@@ -135,3 +140,4 @@ files:
 - Updated at wrap-up of #6898 (run `2026-12-09T175429-spec-6898`): step 4 says a take-out's end keeps the item's handoff card beside its Build streams in `kept-streams/`, keeps no `work.patch`, and keeps the item's folder when that keep fails.
 - Updated at wrap-up of #6954 (run `2026-12-11T080715-spec-6954`): step 1 lists the worker's open note and status lines after what changed; see `answer-a-held-question-from-the-workers-account-6954.md`.
 - Updated at wrap-up of #6955 (run `2026-12-11T081512-spec-6955`): step 4 says a take-out's end posts the worker's card on the issue as the engine's one card comment, edited in place on a later end.
+- Updated during the build of #7025 (run `2026-12-14T124116-spec-7025`): step 1 says the medium route's comment names its tasks and points and prints the plan it was built from; `files:` names `report.js` and `accept-medium.test.js`.
