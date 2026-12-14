@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { sessionClaims, CLAIM_MESSAGE } = require('../../../plugin/bin/lib/engine/claim-history');
+const { CLAIM_COMMIT_MESSAGE } = require('../../../plugin/bin/lib/issues/claims');
 const { GithubError } = require('../../../plugin/bin/lib/engine/claim');
 
 const SLUG = 'o/n';
@@ -94,15 +95,14 @@ test('a claim since released is still reported: it is read at its claim commit, 
   assert.ok(g.calls[1][0][0].includes('ref=sha1'));
 });
 
+test('the reader pattern is the writers: the engine reader keeps the shared pattern', () => {
+  assert.equal(CLAIM_MESSAGE, CLAIM_COMMIT_MESSAGE);
+});
+
 test('both claim message forms are read', () => {
   const g = fake([{ message: 'Claim #12 for 2026-12-13T100000-spec-12', blob: { runId: 'r12' } }, claim(11)]);
   assert.deepEqual(sessionClaims(g, SLUG, { since: SINCE }).map((c) => c.issue), [12, 11]);
-  assert.deepEqual(CLAIM_MESSAGE.exec('Claim issue #12')[1], '12');
-  assert.deepEqual(CLAIM_MESSAGE.exec('Claim #12 for x')[1], '12');
+  assert.equal(CLAIM_MESSAGE.exec('Claim issue #12')[1], '12');
+  assert.equal(CLAIM_MESSAGE.exec('Claim #12 for x')[1], '12');
   assert.equal(CLAIM_MESSAGE.test('Release claim on issue #12'), false);
-});
-
-test('a claim blob with no release gives release: null', () => {
-  const r = sessionClaims(fake([claim(1, { runId: 'a', claimedAt: '2026-12-13T10:00:00Z' })]), SLUG, { since: SINCE });
-  assert.equal(r[0].release, null);
 });

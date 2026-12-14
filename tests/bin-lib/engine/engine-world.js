@@ -99,7 +99,7 @@ function world(t, opts = {}) {
   sh(seed, 'push', 'origin', 'trunk');
 
   const w = {
-    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), labels: [], comments: [], commentEdits: [], launches: [], testRuns: [], baseRuns: [],
+    root, dir, home, bare, seed, sh, now: START, lines: [], calls: [], blobs: new Map(), claimCommits: [], labels: [], comments: [], commentEdits: [], launches: [], testRuns: [], baseRuns: [],
     created: [], issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: PROJECT_CARD, sha7: '3fa9c02' }], [SKILL_DOC, { text: 'SKILL TEXT RULES\n', sha7: 'aaaaaaa' }]]),
     reads: [], queue: [], testQueue: [], baseQueue: [], reviewQueue: [], reviewLaunches: [], alivePids: new Set(), processes: [], kills: [], pid: 4242, bootId: 'boot-A', launchCount: 0, cloneCount: 0,
     commentIds: 1000, commentsDown: false, commentReadsDown: false, mergedReadsDown: false, commentNoId: false, userDown: false, pulls: new Map(), pullPatches: [], pullsDown: false, filesAt: new Map(), commitParents: new Map(),
@@ -197,15 +197,28 @@ function world(t, opts = {}) {
       let m = /^repos\/([^/]+\/[^/]+)$/.exec(p);
       if (m && w.privateFails === true && a.includes('.private')) return bad('gh: Server Error (HTTP 502)');
       if (m) return ok(a.includes('.private') ? `${w.private === true}\n` : 'trunk\n');
-      m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?.*)?$/.exec(p);
+      // the claims branch's history (claim-history.js): one {sha, message, date} per line, newest first, from `since`; claimCommitsDown makes the list a 502, claimCommitsMissing a 404
+      m = /^repos\/[^/]+\/[^/]+\/commits\?sha=claims-registry(?:&since=([^&]*))?/.exec(p);
+      if (m && method === 'GET') {
+        if (w.claimCommitsDown) return bad('gh: Server Error (HTTP 502)');
+        if (w.claimCommitsMissing) return bad('gh: Not Found (HTTP 404)'); // a repository whose claims-registry branch was never made
+        const since = m[1] ? Date.parse(decodeURIComponent(m[1])) : -Infinity;
+        return ok(w.claimCommits.filter((c) => Date.parse(c.date) >= since).reverse().map((c) => JSON.stringify({ sha: c.sha, message: c.message, date: c.date })).join('\n'));
+      }
+      m = /^repos\/[^/]+\/[^/]+\/contents\/(claims\/issue-\d+\.json)(?:\?(.*))?$/.exec(p);
       if (m) {
-        const blob = w.blobs.get(m[1]);
+        let blob = w.blobs.get(m[1]);
+        const ref = method === 'GET' && m[2] ? /(?:^|&)ref=([^&]*)/.exec(m[2]) : null;
+        if (ref && decodeURIComponent(ref[1]) !== 'claims-registry') blob = w.claimCommits.find((c) => c.sha === decodeURIComponent(ref[1]) && c.path === m[1]);
+        if (ref && blob && blob.blobSha) blob = { content: blob.content, sha: blob.blobSha };
         if (method === 'GET') return blob ? ok(JSON.stringify({ content: blob.content, sha: blob.sha })) : bad('gh: Not Found (HTTP 404)');
         const content = Buffer.from(fields.content, 'base64').toString('utf8');
         if (!('sha' in fields) && blob) return bad('HTTP 422 Validation failed: Target issue has already been taken');
         if ('sha' in fields && (!blob || fields.sha !== blob.sha)) return bad('HTTP 409 does not match');
         if (w.claimsBranch === 'created' && !remoteSha('claims-registry')) sh(bare, 'update-ref', 'refs/heads/claims-registry', remoteSha('trunk'));
-        w.blobs.set(m[1], { content, sha: sha() });
+        const writtenSha = sha(); // the one counter advance a claim write always made; the commit's own sha is derived from it
+        w.blobs.set(m[1], { content, sha: writtenSha });
+        w.claimCommits.push({ sha: `commit-${writtenSha}`, blobSha: writtenSha, message: fields.message, date: new Date(w.now).toISOString(), path: m[1], content });
         w.claimWrites = (w.claimWrites || 0) + 1;
         return ok('{}');
       }

@@ -23,7 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const claimStore = require('../issues/claim-store');
 const {
-  classifyClaimBlob, claimPayload, releasePayload, CLAIMS_BRANCH,
+  classifyClaimBlob, claimPayload, releasePayload, claimCommitMessage, CLAIMS_BRANCH,
 } = require('../issues/claims');
 const { pluginRelease } = require('../plugin-version');
 const { ensureLabelPayload } = require('../issues/labels');
@@ -762,7 +762,7 @@ function run(argv, deps) {
     // findings I1/C1 — see claim-store.js's writeClaimBlob).
     const writeOpts = {
       content: payload.fileContent,
-      message: `Claim issue #${issue}`,
+      message: claimCommitMessage(issue),
       sha: read.sha,
       createOnly: classified.state === 'absent',
       expectedContent: content,

@@ -173,7 +173,8 @@ node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
 <!-- /when -->
 <!-- when: transport=mcp -->
      - **MCP:** `create_or_update_file` with `path` = `claimPath`, `content` = `fileContent`,
-       `branch` = `CLAIMS_BRANCH`, omitting `sha`; a file-already-exists rejection is the same
+       `branch` = `CLAIMS_BRANCH`, `message` = `"Claim issue #${ISSUE}"` (the claims history reader finds a claim by this
+       message — never a reworded one), omitting `sha`; a file-already-exists rejection is the same
        race.
 <!-- /when -->
      A rejection on either transport is **contested** — same handling as `'live'` below, not a
@@ -247,7 +248,7 @@ node -e "const c=require('${CLAUDE_PLUGIN_ROOT}/bin/lib/issues/claims.js');
   corrupt/unreadable (nothing written — distinct from `4`, since a corrupt blob can never
   self-resolve the way a live holder's claim eventually expires; do not retry-and-wait on `5` the
   way `4` permits) / `1` failed / `2` malformed or `gh` absent. The MCP path stays the manual
-  read-classify-write above.
+  read-classify-write above, its `create_or_update_file` carrying `message` = `"Release claim on issue #${ISSUE}"`, the message the CLI writes.
 
   **`--sweep` (#2090)** narrows the ownership check above for a caller that is, by construction,
   never the holder — `/tidy`'s hygiene pass, whose `--run` basename is the tidy run, not the

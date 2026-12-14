@@ -7,12 +7,11 @@
 // A GitHub failure on either read throws GithubError (pulls.must); the caller says what it could not read. The one exception is a
 // 404 on the list: a repository whose claims-registry branch was never made has had no claim, so it answers [].
 const { ENGINE_RUN_ID, GithubError, checkSlug } = require('./claim');
-const { CLAIMS_BRANCH, claimFilePath, claimRelease } = require('../issues/claims');
+const { CLAIMS_BRANCH, CLAIM_COMMIT_MESSAGE, claimFilePath, claimRelease } = require('../issues/claims');
 const pulls = require('./pulls');
 
-// The commit message a claim write carries: "Claim issue #N" or "Claim #N for <runId>"; "Release claim on issue #N" and the like do not match.
-// Defined here until #7028 moves it to issues/claims.js as CLAIM_COMMIT_MESSAGE.
-const CLAIM_MESSAGE = /^Claim (?:issue )?#(\d+)\b/;
+// The commit message a claim write carries, from the one home the writers build it in (issues/claims.js); "Release claim on issue #N" and the like do not match.
+const CLAIM_MESSAGE = CLAIM_COMMIT_MESSAGE;
 
 // A claim blob's JSON -> an object, or null when it does not parse or is not an object.
 function parseBlob(text) {

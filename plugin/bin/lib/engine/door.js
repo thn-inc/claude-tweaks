@@ -427,7 +427,7 @@ function readSetting(github, slug) {
   return { ...settingOf(flat, false), flat, policyRead: read }; // `flat`: what was parsed, for a caller that hands it on as gatherDoor's `policy`
 }
 
-// The newest comment of the engine's own whose last non-empty line is this issue's given-back marker -> { id, body } | null.
+// The newest comment of the engine's own whose last non-empty line is this issue's given-back marker -> { id, body, at } | null (`at`: its createdAt).
 // A failed read throws GithubError.
 function readGivenBackComment(github, slug, number) {
   const { comments, engineMatcher, markerNeed, lastLine } = lib();
@@ -436,7 +436,7 @@ function readGivenBackComment(github, slug, number) {
   let found = null;
   for (const c of comments(github, slug, number)) {
     if (!isMine(c.login) || markerNeed(lastLine(c.body), repoName, number) === null) continue;
-    if (found === null || c.id > found.id) found = { id: c.id, body: c.body };
+    if (found === null || c.id > found.id) found = { id: c.id, body: c.body, at: c.createdAt };
   }
   return found;
 }
@@ -458,9 +458,10 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   const inLine = issue.state === 'OPEN' && issue.labels.includes(LABELS.READY);
   let grant = { on: false, notCounted: [] };
   let aside = { on: false, notCounted: [], unreadable: null };
+  let events = null; // the issue's label events when it is in line (handed on for engine status), else not read
   let editLeft = false;
   if (inLine) {
-    const events = issueEvents(github, slug, number); // one read serves the grant, the set-aside label and edit-left
+    events = issueEvents(github, slug, number); // one read serves the grant, the set-aside label and edit-left
     grant = buildGrant({ github, slug, number, permissions, events }); // GithubError when a labeler's permission cannot be read
     aside = issueLabelState({ github, slug, number, label: LABELS.SET_ASIDE, permissions, events });
     if (aside.unreadable !== null) throw unreadableError(slug, number, aside.unreadable, `${LABELS.SET_ASIDE} label`);
@@ -483,7 +484,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
     setting: setting.setting, settingUnread: setting.settingUnread,
     givenBack: null,
   };
-  const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits };
+  const out = { facts, issue, grant, aside, card: null, cardSha7: null, conventions: [], policyRead, waits, events };
   let rel = release;
   if (rel === undefined) rel = proc === undefined ? null : { process: proc };
   if (!everything && beforeComments(facts, rel) !== null) return out; // marks before the given-back comment decided: the comments are not read
