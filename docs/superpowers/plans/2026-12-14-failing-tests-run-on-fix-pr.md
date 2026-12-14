@@ -81,15 +81,16 @@ Live probe (run once, read-only, by the plan author):
 ### Task 2: fixRuns in bases.json, and runBaseAt's head and command
 
 **Role:** integration
+**Review risk:** high
 **Files:**
 - Modify: `plugin/bin/lib/engine/base-state.js`
 - Test: `tests/bin-lib/engine/base-state.test.js`
 
 **Interfaces:**
-- Produces: `fixRunsOf(dir, repo, issue, { say }) -> row[]` (`[]` when none); `recordFixRun(dir, repo, row, { say }) -> boolean` — replaces the row with the same `pr` and `head` under `entry.fixRuns[String(row.issue)]`, else appends; `dropFixRun(dir, repo, { issue, pr, head }, { say }) -> boolean`. A row is `{ issue, pr, head, outcome: 'running'|'passed'|'failed'|'setup', notRun: string[], at: iso, failing: string[], n: int, k: int|null, install: boolean, detail: string|null, commented: boolean }`.
-- Produces: `runBaseAt(ctx, { repo, commit, card, baseRef?, command? })` — `baseRef` defaults to `ctx.github.defaultBranch(repo)`; `command` is a string, or a function `(workDir) => string|null` called once the copy is at `commit` and before `runTest`; `null` returns `{ outcome: 'unrunnable', failure: null, tests: [], detail: 'no test command to run', endedAt }`. Default `command` is `baseTest.baselineCommand(card)`. Return shape unchanged.
+- Produces: `fixRunsOf(dir, repo, issue = null, { say }) -> row[]` (`[]` when none; `issue` null lists every issue's rows, so rows recorded before `failing` cleared are still found); `recordFixRun(dir, repo, row, { say }) -> boolean` — replaces the row with the same `pr` and `head` under `entry.fixRuns[String(row.issue)]`, else appends; `dropFixRun(dir, repo, { issue, pr, head }, { say }) -> boolean`. A row is `{ issue, pr, head, outcome: 'running'|'passed'|'failed'|'setup', notRun: string[], at: iso, failing: string[], n: int, k: int|null, install: boolean, detail: string|null, commented: boolean }`.
+- Produces: `runBaseAt(ctx, { repo, commit, card, baseRef?, command? })` — `baseRef` defaults to `ctx.github.defaultBranch(repo)`; `command` is a string, or a function `(workDir) => string|null` called once the copy is at `commit` and before `runTest`; `null` returns `{ outcome: 'unrunnable', failure: null, tests: [], detail: 'no test command to run', endedAt }`, and a throw from it returns `unrunnable` with `files.faultText(err)` as the detail (the copy is already at `commit`; nothing runs). Default `command` is `baseTest.baselineCommand(card)`. Return shape unchanged.
 
-- [ ] **Step 1: Write the failing tests**: `AC9.1: recordFixRun keeps one row per pr and head, and clearFailing leaves fixRuns` (record a running row, record its outcome, `clearFailing`, read back one row with the outcome); `recordFixRun on a blocked bases.json writes nothing and answers false`; `dropFixRun removes only the named row`; `runBaseAt passes baseRef to baseCopyAt and runs the command a function returns for the work folder` (fake `exec`/`runTestCommand` as the existing runBaseAt tests do; assert the command run and the `baseRef` fetched); `runBaseAt with a command function returning null runs nothing and answers unrunnable`.
+- [ ] **Step 1: Write the failing tests**: `AC9.1: recordFixRun keeps one row per pr and head, and clearFailing leaves fixRuns` (record a running row, record its outcome, `clearFailing`, read back one row with the outcome); `recordFixRun on a blocked bases.json writes nothing and answers false`; `dropFixRun removes only the named row`; `runBaseAt passes baseRef to baseCopyAt and runs the command a function returns for the work folder` (fake `exec`/`runTestCommand` as the existing runBaseAt tests do; assert the command run and the `baseRef` fetched); `runBaseAt with a command function returning null runs nothing and answers unrunnable`; `runBaseAt with a command function that throws answers unrunnable with the error's text`; `fixRunsOf with no issue lists the rows of every issue, also after clearFailing`.
 - [ ] **Step 2: Run the tests to verify they fail**
 
   Run: `node --test tests/bin-lib/engine/base-state.test.js`
@@ -101,6 +102,7 @@ Live probe (run once, read-only, by the plan author):
 ### Task 3: Choosing the files and writing the comment
 
 **Role:** integration
+**Review risk:** high
 **Files:**
 - Create: `plugin/bin/lib/engine/fix-run.js` (pure part)
 - Modify: `plugin/bin/lib/engine/base-issue.js` (export `nameOf` if not exported; no behaviour change)
@@ -143,13 +145,13 @@ Live probe (run once, read-only, by the plan author):
 - Produces: `cycle(ctx, { repo, say }) -> Promise<'idle'|'ran'|'interrupted'>`; `ctx` is retryBases' `ctxOf(signal)` plus `readCard: () => card | throws`. Prints through `say`; GitHub errors (`GithubError`, `NoCredentialError`) are caught per pull request and said once, never thrown.
 
 Order inside `cycle` (this order is the spec's write order):
-1. Read `failing` and every row of `fixRuns` for the repository. Nothing failing with an integer `issue` and no row with `commented: false` and `outcome !== 'running'` → `'idle'`, with no GitHub call.
+1. Read `failing` and every row of `fixRuns` for the repository (`fixRunsOf(dir, repo)` with no issue). Nothing failing with an integer `issue` and no row with `commented: false` and `outcome !== 'running'` → `'idle'`, with no GitHub call.
 2. Finish: each row with an outcome other than `running` and `commented: false`: read the pull request's comments; a comment holding its marker → mark it commented; none → post `commentOf(row)`, then mark. A failed read or post leaves it for the next cycle.
 3. No failing issue → return. Else `closingPulls(own, repo, failing.issue)`.
 4. Each pull request in order: `headRepo` null, or not equal to `repo` case-insensitively → say once per pr and head `{repo}: pull request #{pr} comes from a fork; the engine leaves it alone`, next. A row for this pr and head with an outcome other than `running` → next. Rows for this pr with `running` at another head → `dropFixRun`.
 5. Read the card (once per cycle, lazily). A throw or refusal → say once, return.
-6. Read the copy's earlier state (`headAt`/`headTree` of `baseDirOf(dir, repo)/work` when its `.git` exists; any error → none). `recordFixRun` the `running` row (`n = failingCount(failing.tests)`, `install = failing.failure === 'install'`). Then `runBaseAt(ctx, { repo, commit: headSha, card, baseRef: headRefName, command: (workDir) => commandFor(...) })`, in `try/finally`: the `finally` puts the copy back (`detachAt` the earlier commit, `restoreTree` the earlier tree) when there was one; a failed put-back is said, never thrown over the run's own error.
-7. `interrupted` → leave the row `running`, return `'interrupted'`. Else map: `passed` → `passed`; `failed` → `failed` (install failure: `detail` = its last install line); `unrunnable` → `setup` (`detail` = the raw detail; a `command: null` run's detail is `none of the issue's test files can be run here`). Set `k = countAgain`, `failing = r.tests`, `notRun`, `at`. `recordFixRun`, then `postComment`, then `recordFixRun` with `commented: true` on `ok`.
+6. Read the copy's earlier state (`headAt`/`headTree` of `baseDirOf(dir, repo)/work` when its `.git` exists; any error → none). `recordFixRun` the `running` row (`n = failingCount(failing.tests)`, `install = failing.failure === 'install'`). Then `runBaseAt(ctx, { repo, commit: headSha, card, baseRef: headRefName, command: (workDir) => { chosen = commandFor(card, failing, workDir); return chosen.command; } })` — the closure keeps `chosen` (its `notRun` and `whole`) for the row, and an `excludedFiles` throw inside it reaches `runBaseAt`'s catch as a setup fault — in `try/finally`: the `finally` puts the copy back (`detachAt` the earlier commit, `restoreTree` the earlier tree) when there was one; a failed put-back is said, never thrown over the run's own error.
+7. `interrupted` → leave the row `running`, return `'interrupted'`. Else map: `passed` → `passed`; `failed` → `failed` (install failure: `detail` = its last install line); `unrunnable` → `setup` (`detail` = the raw detail, except when the closure returned `command: null`: then `none of the issue's test files can be run here`, replacing runBaseAt's `no test command to run`). An install failure at the head while `failing.failure` is `tests` (`r.failure === 'install'`, `row.install` false) → `setup`, `detail` = the install's last line: the tests were never run there. Set `k = countAgain`, `failing = r.tests`, `notRun`, `at`. `recordFixRun`, then `postComment`, then `recordFixRun` with `commented: true` on `ok`.
 
 Failure-path table:
 
@@ -172,7 +174,7 @@ Proof(auth): `fix-run.test.js` asserts that a pull request whose head repository
   - `AC7.1: the fake launcher is never called, and the working copy is at its earlier commit and tree after a pass, a failure, a setup fault and a thrown error` (four cases; read `rev-parse HEAD`, `HEAD^{tree}` and an untracked file's absence).
   - `AC9.1: fixRuns holds one row per run with its outcome, kept after the base passes`.
   - `AC12.1: a crash after the post and before commented gives no second comment after the restart` (make the `commented` write throw once; second cycle finds the marker and posts nothing).
-  - `a post that failed is posted on the next cycle`; `an interrupted run leaves the row running and is run again`; `a running row of an older head is dropped`; `a head that moved before the fetch posts the could-not-run form`; the Proof(auth) assertions above.
+  - `a post that failed is posted on the next cycle`; `an interrupted run leaves the row running and is run again`; `a running row of an older head is dropped`; `an install that fails at the head of a tests-failing issue posts the could-not-run form with the install's last line`; `a head that moved before the fetch posts the could-not-run form`; the Proof(auth) assertions above.
 - [ ] **Step 2: Run the tests to verify they fail**
 
   Run: `node --test tests/bin-lib/engine/fix-run.test.js`
@@ -184,6 +186,7 @@ Proof(auth): `fix-run.test.js` asserts that a pull request whose head repository
 ### Task 5: The loop calls it, and the issue says so
 
 **Role:** integration
+**Review risk:** high
 **Files:**
 - Modify: `plugin/bin/lib/engine/loop.js` (`retryBases`)
 - Modify: `plugin/bin/lib/engine/base-issue.js` (`doneWhenOf`)
