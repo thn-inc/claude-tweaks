@@ -42,7 +42,8 @@ const { itemOf, phaseOf } = checkpoint;
 const USAGE_STATUS = 'usage: engine status [--not-taken | --order N | --order owner/name#N]';
 const USAGE_ORDER = 'usage: engine status [--order N | --order owner/name#N]';
 const FETCH_LIMIT = resolveValue('backlog-fetch-limit', undefined); // the loop's own cap (loop.js FETCH_LIMIT); no further cap
-const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', plan: 'plan · write', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
+const NEXT_STEP = Object.freeze({ workspace: 'schedule · workspace', plan: 'plan · write', implement: 'build · implement', checks: 'build · commit', test: 'test · affected', 'whole-test': 'test · affected', task: 'build · task', 'task-checks': 'build · task', 'task-test': 'build · task', review: 'review · read', route: 'review · read', open: 'merge · open', ci: 'merge · ci', facts: 'merge · facts', land: 'merge · land', 'clean-up': 'merge · clean-up' });
+const TASK_PHASES = new Set(['task', 'task-checks', 'task-test']);
 const NONE = '  (none)';
 const NOT_RECORDED = " (no running engine has recorded how it picks accounts; judged by this terminal's PATH)";
 const SECTIONS = Object.freeze({
@@ -55,6 +56,21 @@ const SECTIONS = Object.freeze({
 });
 
 const { hhmm } = files;
+
+// A medium item at one of its task phases: `build · task n of m` (n: the task in hand, else the next one not built; m: the tasks in
+// plan.json, read as plain JSON). A plan that is missing or unreadable leaves `build · task`; the read writes nothing.
+function taskStep(dir, it, cp) {
+  let count = 0;
+  try {
+    const plan = JSON.parse(files.readText(path.join(checkpoint.itemDir(dir, it.repo.slice(it.repo.indexOf('/') + 1), it.number), 'plan.json')));
+    count = Array.isArray(plan.tasks) ? plan.tasks.length : 0;
+  } catch { return NEXT_STEP.task; }
+  if (count < 1) return NEXT_STEP.task;
+  const t = checkpoint.tasksOf(cp);
+  let n = t.current;
+  if (!Number.isInteger(n)) { n = 1; while (t.built.includes(n)) n += 1; }
+  return n > count ? NEXT_STEP.task : `${NEXT_STEP.task} ${n} of ${count}`;
+}
 const points = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 const row = (...cells) => `  ${cells.join('   ')}`;
 const label = (it) => `${it.repo} #${it.number}`;
@@ -527,7 +543,7 @@ function statusLines({ dir, github, now, env = {}, bootId = null, alive, machine
       working.push(row(name, 'test · affected', 'running', ...orderCell(it)));
     } else {
       const phase = phaseOf(cp);
-      working.push(row(name, NEXT_STEP[phase] || phase, 'at its checkpoint', ...orderCell(it)));
+      working.push(row(name, cp.route === 'medium' && TASK_PHASES.has(phase) ? taskStep(dir, it, cp) : NEXT_STEP[phase] || phase, 'at its checkpoint', ...orderCell(it)));
     }
   }
   for (const p of pendingAccepts({ dir, now, checkpoints: cps, events: log })) you.push(row(label(itemOf(p.item)), `waiting at Accept, since ${hhmm(p.since)}${p.ageMs === null ? '' : ` (${ageText(p.ageMs)})`}`));

@@ -349,6 +349,24 @@ test('a turn on the medium route before Build names Plan: at the workspace, duri
   assert.deepStrictEqual(stops.map((s) => s.text.replace('acme/widgets#1: answer carried out; waits for ', '').split(' ')[0]), ['Plan', 'Plan', 'Plan']);
 });
 
+test('a turn on the medium route names Build for task and task-checks and Test for task-test and whole-test (#7023)', async (t) => {
+  const w = setup(t);
+  w.seed(1);
+  w.waits = () => true;
+  w.current = 'acme/widgets#99';
+  const stops = [];
+  w.runs = async (item, over) => {
+    for (const at of [{ last: { ...STEPS.TASK, try: 0 } }, { last: { ...STEPS.TASK, try: 1 } }, { last: { ...STEPS.COMMIT, try: 0 } }, { last: { ...STEPS.AFFECTED, try: 0 } }]) {
+      stops.push(await over.beforeStep({}, { ...BASE, item: item.key, route: 'medium', ...at }));
+    }
+    return stops[0];
+  };
+  const read = w.read();
+  read.tick();
+  await read.settle();
+  assert.deepStrictEqual(stops.map((s) => s.text.replace('acme/widgets#1: answer carried out; waits for ', '').split(' ')[0]), ['Build', 'Build', 'Test', 'Test']);
+});
+
 test('AC12.3: a phase the station table does not know yet stops the turn behind and names Review', async (t) => {
   const w = setup(t);
   w.seed(1);

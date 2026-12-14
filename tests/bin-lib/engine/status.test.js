@@ -403,6 +403,32 @@ test('a checkpoint with the engine set and no worker is running the affected tes
   assert.deepStrictEqual(parts(ask(w)).sections.slice(0, 2), ['working', '  acme/widgets #7   build · implement   at its checkpoint']);
 });
 
+test('a medium item at Build shows build · task n of m; an unreadable plan shows build · task; a small item and whole-test are as before (#7023)', async (t) => {
+  const w = world(t);
+  await killMidBuild(w, 7);
+  w.alivePids.add(w.pid);
+  const cp = w.cp();
+  const planFile = path.join(w.itemDir, 'plan.json');
+  const task = (n) => ({ n, title: `Task ${n}`, files: [], doneWhen: [], tests: [], after: [], needs: [] });
+  fs.writeFileSync(planFile, JSON.stringify({ v: 1, tasks: [1, 2, 3, 4, 5].map(task) }));
+  const medium = (last, tasks) => ({ ...cp, worker: null, engine: null, route: 'medium', last, ...(tasks ? { tasks } : {}) });
+  const line = () => parts(ask(w)).sections.slice(0, 2)[1];
+  const at = (last, tasks) => { checkpoint.writeCheckpoint(w.itemDir, medium(last, tasks), now(w)); return line(); };
+  const T = { current: 2, built: [1], trips: {}, itemTrips: 0, from: null };
+  assert.strictEqual(at({ ...shapes.STEPS.TASK, try: 0 }, T), '  acme/widgets #7   build · task 2 of 5   at its checkpoint');
+  assert.strictEqual(at({ ...shapes.STEPS.TASK, try: 1 }, T), '  acme/widgets #7   build · task 2 of 5   at its checkpoint', 'task-checks');
+  assert.strictEqual(at({ ...shapes.STEPS.COMMIT, try: 0 }, T), '  acme/widgets #7   build · task 2 of 5   at its checkpoint', 'task-test');
+  assert.strictEqual(at({ ...shapes.STEPS.TASK, try: 0 }, { ...T, current: null, built: [1, 2] }), '  acme/widgets #7   build · task 3 of 5   at its checkpoint', 'no current: the next unbuilt');
+  assert.strictEqual(at({ ...shapes.STEPS.TASK, try: 0 }), '  acme/widgets #7   build · task 1 of 5   at its checkpoint', 'no tasks key');
+  assert.strictEqual(at({ ...shapes.STEPS.AFFECTED, try: 0 }, T), '  acme/widgets #7   test · affected   at its checkpoint', 'whole-test');
+  fs.writeFileSync(planFile, '{ not json');
+  assert.strictEqual(at({ ...shapes.STEPS.TASK, try: 0 }, T), '  acme/widgets #7   build · task   at its checkpoint');
+  fs.rmSync(planFile);
+  assert.strictEqual(line(), '  acme/widgets #7   build · task   at its checkpoint', 'no plan');
+  checkpoint.writeCheckpoint(w.itemDir, { ...cp, worker: null, engine: null, last: { ...shapes.STEPS.IMPLEMENT, try: 0 } }, now(w));
+  assert.strictEqual(line(), '  acme/widgets #7   build · implement   at its checkpoint', 'small route unchanged');
+});
+
 const WINDOWED = { verdict: 'accept', afterAccept: { until: '2026-12-14T10:00:00.000Z', offers: ['change', 'take-out'] }, reviewed: false, held: null };
 
 test('AC12.1: an item with verdict accept and a future afterAccept prints no row under working or waiting on you', async (t) => {
