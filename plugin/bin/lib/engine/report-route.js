@@ -432,7 +432,11 @@ const DAY = 24 * 3600e3;
 const NEED_LINE = 'The builder says, not checked: ';
 const issues = require('./issues');
 const files = require('./files');
-const { REASON_WORDS } = require('./door');
+const { REASON_WORDS, REASONS } = require('./door');
+const { isOlderRelease: olderThan } = require('../issues/claims');
+const { sessionClaims: readClaims } = require('./claim-history');
+// the refusal reasons that leave an item for the session lane (door.js: every reason but the three that make it wait)
+const SESSION_REASONS = new Set(REASONS.filter((r) => !['edit-left', 'blocked', 'part-not-merged'].includes(r)));
 // [[text, n]], largest first, ties by text
 const tally = (texts) => {
   const by = new Map();
@@ -443,7 +447,7 @@ const latestRefusal = (f) => f.events.filter((e) => e.kind === 'refused').reduce
 
 // The door block's figures for the route window (#7029); `lane` is readLane's result or { notRead }, `editLeftOpen` readEditLeftOpen's, `small`/`medium`
 // the baselines. The given-back items are costed at each size's baseline median, never at a figure from the session lane's run. Text is kept as read: the render collapses it.
-function doorFigures({ facts, window, lane, small, medium, editLeftOpen, now }) {
+function doorFigures({ facts, window, lane, small, medium, editLeftOpen, claims, engineRelease, now }) {
   if (!window || window.state !== 'on') return null;
   const { givenBackCounts } = require('./report'); // required late: report.js is the one that will require this file
   const from = Date.parse(window.start);
@@ -461,9 +465,22 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, now }) 
   const byKey = new Map(items.map((f) => [f.key, f]));
   const laneEntries = laneRead ? [...(lane.bySize.small || []), ...(lane.bySize.medium || [])] : [];
   const refused = laneEntries.map((x) => [x, byKey.has(x.key) ? latestRefusal(byKey.get(x.key)) : null]).filter(([, r]) => r !== null);
-  // the wait ends at the item's merge by the session lane, the nearest reading of its session claim the lane entries carry
-  const waits = refused.map(([x, r]) => Date.parse(x.closedAt) - Date.parse(r.at)).filter((ms) => ms > DAY);
-  const newest = laneEntries.filter((x) => typeof x.closedAt === 'string').sort((a, b) => Date.parse(b.closedAt) - Date.parse(a.closedAt))[0];
+  const claimsRead = Array.isArray(claims);
+  const waited = () => {
+    const mine = (key) => claims.filter((c) => c.key === key).map((c) => Date.parse(c.claimedAt)).sort((a, b) => a - b);
+    const waits = [];
+    for (const f of items) {
+      const refusals = f.events.filter((e) => e.kind === 'refused' && SESSION_REASONS.has(e.reason) && inWindow(e)).map((e) => Date.parse(e.at)).sort((a, b) => a - b);
+      if (refusals.length === 0) continue;
+      const claim = mine(f.key).find((t) => t >= refusals[0]);
+      const since = claim === undefined ? refusals[refusals.length - 1] : refusals.filter((t) => t <= claim).pop();
+      waits.push((claim === undefined ? Date.parse(now) : claim) - since);
+    }
+    const over = waits.filter((ms) => ms > DAY);
+    const newest = claims.filter((c) => Date.parse(c.claimedAt) >= from && Date.parse(c.claimedAt) <= end).sort((a, b) => Date.parse(b.claimedAt) - Date.parse(a.claimedAt))[0];
+    const older = newest === undefined ? null : !isReleaseVersion(newest.release) || !isReleaseVersion(engineRelease) ? true : olderThan(newest.release, engineRelease);
+    return { count: over.length, longestMs: over.length ? Math.max(...over) : 0, lastClaimOlder: older };
+  };
   const needWords = events.filter((e) => e.kind === 'held' && typeof e.text === 'string')
     .map((e) => e.text.split('\n').map((l) => l.trim()).find((l) => l.startsWith(NEED_LINE)))
     .filter((l) => l !== undefined).map((l) => files.collapse(l.slice(NEED_LINE.length), 200));
@@ -475,8 +492,22 @@ function doorFigures({ facts, window, lane, small, medium, editLeftOpen, now }) 
     editsLeft: events.filter((e) => e.kind === 'decided' && e.decision === 'accept' && typeof e.editsLeft === 'number').reduce((n, e) => n + e.editsLeft, 0),
     editIssuesOpen: editLeftOpen,
     sentBackNotes: tally(events.filter((e) => e.kind === 'sent-back' && typeof e.note === 'string' && e.note !== '').map((e) => files.collapse(e.note, 200))),
-    waitedOverDay: laneRead ? { count: waits.length, longestMs: waits.length ? Math.max(...waits) : 0, lastClaimOlder: newest ? newest.olderRelease === true : null } : { notRead: lane && lane.notRead },
+    waitedOverDay: claimsRead ? waited() : { notRead: claims && claims.notRead },
   };
+}
+
+// -> [{ key: `${slug}#${issue}`, claimedAt, release }] (the session claims since `since`, one read per repository), or { notRead } when a read fails.
+function readSessionClaims({ githubFor, repos, since }) {
+  const out = [];
+  for (const repo of repos) {
+    try {
+      for (const c of readClaims(githubFor(repo), repo, { since })) if (typeof c.claimedAt === 'string') out.push({ key: `${repo}#${c.issue}`, claimedAt: c.claimedAt, release: c.release });
+    } catch (err) {
+      if (isReadFault(err)) return notReadOf(err);
+      throw err;
+    }
+  }
+  return out;
 }
 
 // repos: slugs -> the number of open issues labelled `edit-left` (one paged call per repository), or { notRead } when a read fails.
@@ -493,4 +524,4 @@ function readEditLeftOpen({ githubFor, repos }) {
   return n;
 }
 
-module.exports = { doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };
+module.exports = { readSessionClaims, doorFigures, readEditLeftOpen, scoringFigures, allInFigures, readyAtOf, readOtherActs, readLane, routeOf, isPart, routeFigures, settingHolds, fileHistory, firstCommitHolding, windowOf, readWindow, POLICY_PATH };

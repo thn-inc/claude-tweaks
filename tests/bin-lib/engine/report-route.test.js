@@ -575,7 +575,7 @@ test('other acts: a failed read marks only its own act, a notRead readyAt or sta
 // ---- doorFigures (Task 6) ----
 const dk = (list) => ({ items: new Map(list.map((f) => [f.key, f])), events: list.flatMap((f) => f.events) });
 const entryOf = (f, o = {}) => ({ key: f.key, number: f.number, closedAt: '2027-01-15T00:00:00Z', order: null, olderRelease: false, givenBack: false, ...o });
-const door = (list, o = {}) => rr.doorFigures({ facts: dk(list), window: WIN, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, small: { median: 1.918 }, medium: { median: 5.2 }, editLeftOpen: 0, now: NOW, ...o });
+const door = (list, o = {}) => rr.doorFigures({ claims: [], engineRelease: '6.197.0', facts: dk(list), window: WIN, lane: { bySize: { small: [], medium: [] }, givenBack: [] }, small: { median: 1.918 }, medium: { median: 5.2 }, editLeftOpen: 0, now: NOW, ...o });
 const gb = (need, where = 'build') => ({ kind: 'given-back', need, where, points: 1, at: '2027-01-13T10:00:00Z' });
 
 test('door: given back by need and where, costed at the baseline medians', () => {
@@ -626,18 +626,42 @@ test('door: the session lane by the engine\'s latest refusal reason, largest fir
 });
 
 test('door: waited for a session pull over a day', () => {
-  const refused = (at) => item({ route: 'small', merged: false, at, extra: [{ kind: 'refused', reason: 'large', at }] });
+  const refused = (at, reason = 'large') => item({ route: 'small', merged: false, at, extra: [{ kind: 'refused', reason, at }] });
   const slow = refused('2027-01-14T00:00:00Z');
   const quick = refused('2027-01-15T00:00:00Z');
-  const lane = { bySize: { small: [entryOf(slow, { closedAt: '2027-01-15T07:00:00Z', olderRelease: true }), entryOf(quick, { closedAt: '2027-01-15T02:00:00Z' })], medium: [] }, givenBack: [] };
-  const d = door([slow, quick], { lane }).waitedOverDay;
-  assert.deepStrictEqual(d, { count: 1, longestMs: 31 * 3600e3, lastClaimOlder: true });
+  const open = refused('2027-01-18T00:00:00Z'); // never claimed: waits to now (2027-01-20), 48 h
+  const waits = refused('2027-01-14T00:00:00Z', 'blocked'); // the engine's own wait, not the session lane's
+  const claims = [
+    { key: slow.key, claimedAt: '2027-01-15T07:00:00Z', release: '6.100.0' },
+    { key: quick.key, claimedAt: '2027-01-15T02:00:00Z', release: '6.197.0' },
+  ];
+  const d = door([slow, quick, open, waits], { claims, engineRelease: '6.197.0' }).waitedOverDay;
+  assert.deepStrictEqual(d, { count: 2, longestMs: 48 * 3600e3, lastClaimOlder: true });
 });
 
-test('door: an unread lane gives no lane rows', () => {
-  const d = door([], { lane: { notRead: 'HTTP 403' } });
-  assert.deepStrictEqual(d.laneByReason, { notRead: 'HTTP 403' });
+test('door: a claim within 2 h and a refusal with no claim waiting to now', () => {
+  const a = item({ route: 'small', merged: false, at: '2027-01-15T00:00:00Z', extra: [{ kind: 'refused', reason: 'large', at: '2027-01-15T00:00:00Z' }] });
+  const c = [{ key: a.key, claimedAt: '2027-01-15T02:00:00Z', release: '6.197.0' }];
+  assert.deepStrictEqual(door([a], { claims: c, engineRelease: '6.197.0' }).waitedOverDay, { count: 0, longestMs: 0, lastClaimOlder: false });
+  assert.strictEqual(door([a], { claims: [], engineRelease: '6.197.0' }).waitedOverDay.count, 1);
+  assert.strictEqual(door([a], { claims: [], engineRelease: '6.197.0' }).waitedOverDay.lastClaimOlder, null);
+});
+
+test('door: claims not read give not read for the wait row only', () => {
+  const d = door([], { claims: { notRead: 'HTTP 403' } });
   assert.deepStrictEqual(d.waitedOverDay, { notRead: 'HTTP 403' });
+  assert.deepStrictEqual(d.laneByReason, []);
+});
+
+test('door: an unread lane gives no lane-by-reason rows', () => {
+  assert.deepStrictEqual(door([], { lane: { notRead: 'HTTP 403' }, claims: [] }).laneByReason, { notRead: 'HTTP 403' });
+});
+
+test('readSessionClaims: key, claimedAt and release per claim; a failed read is notRead; no claimedAt is skipped', () => {
+  const none = { api: () => ({ stdout: null, failure: 'x', status: 403, error: 'HTTP 403' }) };
+  assert.deepStrictEqual(rr.readSessionClaims({ githubFor: () => none, repos: ['a/b'], since: day(1) }), { notRead: 'HTTP 403' });
+  const gone = { api: () => ({ stdout: null, failure: 'x', status: 404, error: 'HTTP 404' }) };
+  assert.deepStrictEqual(rr.readSessionClaims({ githubFor: () => gone, repos: ['a/b'], since: day(1) }), []);
 });
 
 function issuesGithub({ byRepo, fail }) {
