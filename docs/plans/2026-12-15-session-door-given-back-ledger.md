@@ -4,3 +4,6 @@
 |---|-------|------|--------|------------|
 | 1 | build | no test pins appOf's !Array.isArray guard (defensive; GitHub always sends an object; commentWriteAccess refuses an array anyway) — Ruling: the guard stands untested | observation | — |
 | 2 | build/skill | engine-github-call-naming's "Asking whether an actor is the engine" gains a wrinkle: a client that cannot know the engine's login declares `knowsEngine: false` (door-github.js), and the door's given-back read then trusts write access (admin-labels.js commentWriteAccess) instead of engineMatcher — worth a line in that skill | observation | — |
+| 3 | review | Review lens 3g: commentWriteAccess Bot branch and readGivenBackComment lacked the rationale comments (App rule, lane tie-break) | fixed | Fixed in 9d89204bfb |
+| 4 | review | Review lens 3a: commenter-permission GithubError built inline instead of reusing unreadableError | fixed | Fixed in 8680c20e76 (unreadableError takes a who argument) |
+| 5 | review | Review lens 3b: an unreadable User permission on a newer given-back marker hides an older believed marker | deferred | Defer-reason: needs-human-decision — changes the maintainer-decided fail-closed rule; staged/review-followup-1.md |
