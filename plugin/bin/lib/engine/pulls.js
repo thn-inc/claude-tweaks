@@ -421,7 +421,7 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
 }
 
 // The GitHub App a comment was posted through (performed_via_github_app) -> { slug, permissions } | null.
-const appOf = (a) => (a && typeof a === 'object' && typeof a.slug === 'string' && a.slug !== '' && a.permissions && typeof a.permissions === 'object'
+const appOf = (a) => (a && typeof a === 'object' && typeof a.slug === 'string' && a.slug !== '' && a.permissions && typeof a.permissions === 'object' && !Array.isArray(a.permissions)
   ? { slug: a.slug, permissions: a.permissions }
   : null);
 

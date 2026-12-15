@@ -332,15 +332,12 @@ test('#7019 engineLabelState: rows in any order are read oldest first; another l
 });
 
 test('#7116 commentWriteAccess: a Mannequin is not believed; a User with an empty login is not believed and asks nothing; one [bot] is stripped', () => {
-  const asked = perms({ boss: 'admin' });
   const github = { api: () => { throw new Error('no api call expected'); } };
-  const permissions = new Map();
-  for (const login of ['boss']) permissions.set(login, 'admin');
+  const permissions = new Map([['boss', 'admin']]);
   const believes = adminLabels.commentWriteAccess({ github, slug: SLUG, number: 7, permissions });
   assert.equal(believes({ type: 'Mannequin', login: 'boss', app: null }), false);
   assert.equal(believes({ type: 'User', login: '', app: null }), false);
   assert.equal(believes({ type: 'User', login: 'boss', app: null }), true); // served from the permissions map
   assert.equal(believes({ type: 'Bot', login: 'hub[bot][bot]', app: { slug: 'hub[bot]', permissions: { contents: 'write' } } }), true);
   assert.equal(believes({ type: 'Bot', login: 'hub', app: { slug: 'hub', permissions: { contents: 'write' } } }), true);
-  assert.deepEqual(asked.asked, []);
 });

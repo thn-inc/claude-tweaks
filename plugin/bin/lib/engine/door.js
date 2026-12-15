@@ -436,7 +436,8 @@ function readSetting(github, slug) {
 // A failed read, or a permission that cannot be read, throws GithubError.
 function readGivenBackComment(github, slug, number, permissions = new Map()) {
   const { comments, engineMatcher, commentWriteAccess, markerNeed, lastLine } = lib();
-  const trusted = github.knowsEngine === false ? commentWriteAccess({ github, slug, number, permissions }) : ((isMine) => (c) => isMine(c.login))(engineMatcher(github, slug));
+  const isMine = engineMatcher(github, slug);
+  const trusted = github.knowsEngine === false ? commentWriteAccess({ github, slug, number, permissions }) : (c) => isMine(c.login);
   const repoName = slug.split('/')[1];
   const marked = comments(github, slug, number).filter((c) => markerNeed(lastLine(c.body), repoName, number) !== null).sort((a, b) => b.id - a.id);
   for (const c of marked) if (trusted(c)) return { id: c.id, body: c.body, at: c.createdAt };
