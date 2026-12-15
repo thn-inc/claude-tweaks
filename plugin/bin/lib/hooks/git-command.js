@@ -3673,6 +3673,9 @@ function redirectRawTargets(t, quoting) {
   };
   // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
   let later = [];
+  // f33: the token index re-scanned after cutAt cut its word at a bare `>`. Its prefix was already
+  // consumed as the earlier redirect's word (a `$VAR` in it is fine), so the `>` is an operator.
+  let resumed = -1;
   for (let i = compoundBodyEnd(t, quoting); i < t.length; i += 1) {
     out.push(...later);
     later = [];
@@ -3699,6 +3702,10 @@ function redirectRawTargets(t, quoting) {
       let opEnd = leadingRedirectOpEnd(raw, kinds, nest);
       const leading = opEnd !== null;
       if (!leading) opEnd = gluedRedirectOpEnd(raw, kinds, nest);
+      if (opEnd === null && resumed === i && !isNested(nest)) {
+        const rc = bareGtAfterStart(raw, kinds);
+        if (rc > 0) opEnd = rc + ((raw[rc + 1] === '>' || raw[rc + 1] === '|') && kinds[rc + 1] === 'b' ? 2 : 1);
+      }
       if (opEnd !== null) {
         // substituteVars rewrites at most one `$` reference per token, so exactly one
         // side of the operator changed: read the target from whichever side survived.
@@ -3795,7 +3802,7 @@ function redirectRawTargets(t, quoting) {
           // `x>ok>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned.
           const nCut = cutAt(i);
           const nAmbig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], nCut) : null;
-          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk ? nk.slice(0, nCut) : null; i -= 1; }
+          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk ? nk.slice(0, nCut) : null; i -= 1; resumed = i + 1; }
           let nw = wordBeforeCloser(nTok, nk);
           if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
           const nParen = nk ? nk[0] === 'b' : false;
@@ -3834,7 +3841,7 @@ function redirectRawTargets(t, quoting) {
         // `x>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned (#4211).
         const wCut = wTok === undefined ? -1 : cutAt(i);
         ambig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], wCut) : null;
-        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds ? targetKinds.slice(0, wCut) : null; i -= 1; }
+        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds ? targetKinds.slice(0, wCut) : null; i -= 1; resumed = i + 1; }
         word = wTok === undefined ? undefined : wordBeforeCloser(wTok, targetKinds);
       } else if (targetKinds) targetKinds = targetKinds.slice(1);
       const stdout = plainFd === '' || Number(plainFd) === 1; // Number(null) is 0: not stdout
