@@ -27,7 +27,7 @@ files:
 - **Should feel:** a sorted answer, not a pile. Each count has a plain-words label and the line says how to list the items.
 - **Should understand:**
   - With the line on, the labels now include `a screen path`, `a path no worker may write`, `a scored file`, `large`, `too long` and `set aside`, for example: `a screen path 14 · a path no worker may write 5 · large 3 · too long 1 · set aside 1`.
-  - `large` covers a `size:high` label and an item whose plan visit, or one key file alone, is too large for a visit; the status line does not split them, the refusal text says which fired.
+  - `large` covers a `size:high` label and an item whose plan visit, or build task visit, is too large for a visit even with its key files listed by path and size (#7195); the status line does not split them, the refusal text says which fired.
   - A `size:medium` item is counted as `not small` until the medium route has a score that met its bar in the engine's own release; after that it is the engine's.
   - An item that names no key files is the engine's, sized by its body alone.
 - **Red flags:**
