@@ -79,8 +79,8 @@ function engineLabelState(events, label, isEngine) {
   return { on: false, at: null };
 }
 
-// `what` names the label's role in the text: the grant by default.
-const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`) => new GithubError(`the ${what} of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
+// `what` names the label's role in the text: the grant by default. `who` names the account's role: the labeler by default.
+const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`, who = 'labeler') => new GithubError(`the ${what} of ${slug}#${number}`, `the ${who}'s permission could not be read (${oneLine(String(login))})`);
 
 // The state of one label on one issue (labelState), read from its events. `permissions` (a Map of login -> permission) caches
 // reads across issues; a null is cached too, so a login is asked once. A labeler whose permission cannot be read sets `unreadable`;
@@ -120,7 +120,7 @@ function commentWriteAccess({ github, slug, number, permissions = new Map() }) {
     }
     if (comment.type !== 'User' || typeof comment.login !== 'string' || comment.login === '') return false;
     const p = permissionOf(comment.login);
-    if (p === null || p === undefined) throw new GithubError(`the given-back comment of ${slug}#${number}`, `the commenter's permission could not be read (${oneLine(String(comment.login))})`);
+    if (p === null || p === undefined) throw unreadableError(slug, number, comment.login, 'given-back comment', 'commenter');
     return p === 'admin' || p === 'maintain' || p === 'write';
   };
 }
