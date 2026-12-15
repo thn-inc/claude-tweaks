@@ -3,3 +3,4 @@
 | # | Phase | Item | Status | Resolution |
 |---|-------|------|--------|------------|
 | 1 | build | no test pins appOf's !Array.isArray guard (defensive; GitHub always sends an object; commentWriteAccess refuses an array anyway) — Ruling: the guard stands untested | observation | — |
+| 2 | build/skill | engine-github-call-naming's "Asking whether an actor is the engine" gains a wrinkle: a client that cannot know the engine's login declares `knowsEngine: false` (door-github.js), and the door's given-back read then trusts write access (admin-labels.js commentWriteAccess) instead of engineMatcher — worth a line in that skill | observation | — |
