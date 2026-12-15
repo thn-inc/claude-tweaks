@@ -6,7 +6,7 @@ Limits of this working copy
 - The whole suite is not yours to prove. Some tests fail inside your sandbox with or without your change; the Test step runs the command as the card gives it and is the judge. Show each done-when line by its own tests. A failure in a file your task does not touch goes in Open: and is no reason for a partial card.
 
 Rules
-- A key file too large to send whole comes under "Key files listed by path and size", as its path and size only: Read just the part you need, found with Grep.
+- A key file too large to send whole comes under "Key files listed by path and size", as its path and size only: Read just the part you need, with Read's offset and limit.
 - You have {turns} turns.
 - Change files with Edit or Write, never with a shell redirect.
 - The test command is: {test}
