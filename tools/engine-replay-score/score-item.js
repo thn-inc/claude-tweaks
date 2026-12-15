@@ -26,7 +26,7 @@ const workspace = require('../../plugin/bin/lib/engine/workspace');
 const checkpoint = require('../../plugin/bin/lib/engine/checkpoint');
 const paths = require('../../plugin/bin/lib/engine/paths');
 const admit = require('../../plugin/bin/lib/engine/admit');
-const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const { parseProjectCard, routeWorkerSteps, workerSteps, TOKEN_KINDS, BRIEFS_DIR, REVIEW_READS_MAX } = require('../../plugin/bin/lib/engine/shapes');
 const worker = require('../../plugin/bin/lib/engine/worker');
 const tries = require('../../plugin/bin/lib/engine/tries');
 const planMod = require('../../plugin/bin/lib/engine/plan');
@@ -36,6 +36,8 @@ const { blocksOf } = require('../../plugin/bin/lib/engine/failing-output');
 const { pathReason } = require('../../plugin/bin/lib/engine/door');
 const { loadRelease } = require('../../plugin/bin/lib/engine/release');
 const judgeTry = require('../../plugin/bin/lib/engine/judge-try');
+const reviewRead = require('../../plugin/bin/lib/engine/review-read');
+const { noteTask, noteOf, noteTaskNumbers, withNote, noteFinding, notesHold, passedPatch, fixMaterial, fixRouting } = require('../../plugin/bin/lib/engine/review-notes');
 const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
@@ -327,9 +329,11 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
 // givenBack? }, with `taskTrips` (the item's trips back to a task), `planBlocks` (a split's check's replans, the plan station's,
 // under the write model), `splitBlocks` (the splits' own tokens, under the split model), `final` (its local commit and tree)
 // once a Test ran on the tree it leaves, and `testsFirstTime` and `testsLastTime` once any Test ran; the blocks and ceilings
-// are that run's alone. trip(reason, more) is run-item's tripBack on the medium route after Review (a finding, #7023): the
-// current task, else the last, goes back through taskTrip from the tree Review read; -> the hold's words, or null and the next
-// run() builds that task again.
+// are that run's alone. notes(doc) is run-item's noteTrips on the medium route after Review's change read (#7024): each open
+// note becomes a task through review-notes.js's noteTask, appended to plan.json, one trip of the item each, all or nothing
+// against limits.medium.tripsPerItem (review-notes.js's notesHold); -> the hold's words, or null and the next run() builds the note tasks (a note's task is
+// handed its note as `finding`, and records its fix, from the commit its first task began at to the one its Test passed at, as
+// taskPassed does). fix() is run-item's reviewFix: { notes: [{ id, n, last?, start?, from?, to?, files?, card? }] } or null.
 function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCard, issue, conventions, material: first, trips: tripsSoFar, signal, deps, scratch, root, planStation }) {
   const taskStep = taskMod.taskStep(proc);
   const { tripsPerTask, tripsPerItem } = proc.limits.medium;
@@ -368,6 +372,9 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   let planEnds = planStation.ends;
   let testsFirstTime = null;
   let testsLastTime = false;
+  let fix = null; // run-item's reviewFix: the review notes made tasks
+  let noteDoc = null; // findings.json as the notes were made from it
+  const patchNote = (id, patch) => { fix = withNote(fix, id, patch); };
   const out = (v) => ({ blocks, planBlocks, splitBlocks, ceilings, trips: tripsSoFar, taskTrips: tasks.itemTrips, material: handed, ...v, ...(testsFirstTime === null ? {} : { testsFirstTime, testsLastTime }) });
   const runTest = async (tree) => {
     const tested = await step('Test', () => testStep.runTest({
@@ -414,6 +421,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     const check = await planCheckTries({
       ctx: planStation.ctx, splitCtx: planStation.splitCtx, itemDir, workDir, issue, keyFiles: planStation.keyFiles, conventions, proc, projectCard,
       signal, scrub: planStation.scrub, planned: { planState: 'written', ends: planEnds }, splits, buildSplit: tasks.built.length > 0 ? { n, of } : null,
+      reviewFix: fix, split: { n, of },
     });
     planBlocks.push({ tokens: check.tokens });
     if (check.splitTokens) splitBlocks.push({ tokens: check.splitTokens });
@@ -424,6 +432,8 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     await step('Build', readPlan);
     const { built: done, trips, itemTrips } = checkpoint.renumberAfterSplit(tasks, { n, of, newOf: plan.tasks.length });
     tasks = { built: done, trips, itemTrips };
+    // a note's task that was split: the notes follow (checkpoint.renumberNotesAfterSplit, in the same write)
+    if (fix) fix = checkpoint.renumberNotesAfterSplit(fix, { n, of, newOf: plan.tasks.length });
     // the task that becomes current starts from the last committed tree (startTree), never a continued try's edits
     current = null;
     return null;
@@ -458,7 +468,11 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         current = next.n;
         from = last;
         kept = [];
-        handed = first;
+        // taskPhase's note material (#7024): a review note's task is handed its note as `finding` (noteFinding), and the note records the
+        // commit its first task begins at (`start`)
+        const note = noteOf(fix, next.n);
+        handed = note ? { ...first, finding: noteFinding(noteDoc, note.id) } : first;
+        if (note && note.start === undefined) patchNote(note.id, { start: from });
         start = startTree === null ? null : { tree: startTree, card: null };
       }
       const n = current;
@@ -526,6 +540,13 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       startTree = chk.tree;
       const { tested, passed } = await runTest(chk.tree);
       if (passed) {
+        // run-item's taskPassed: a task of a review note records on its note what review-notes.js's passedPatch gives (the last task
+        // its fix, from `start` to the tested commit, with its files and card; an earlier split part its own files)
+        const note = noteOf(fix, n);
+        if (note) {
+          const changedHere = workspace.changedFiles({ github, workDir, base: from, tree: chk.tree });
+          patchNote(note.id, passedPatch(note, n, { changed: changedHere, commit, readCard: () => checkpoint.readCard(itemDir) }));
+        }
         tasks = { ...tasks, built: [...tasks.built, n] };
         current = null;
         continue;
@@ -538,16 +559,38 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       if (heldAt) return out({ built, tree: whole, final, held: heldAt });
     }
   };
-  const trip = (reason, more) => taskTrip(current === null ? plan.tasks.length : current, reason, startTree, more);
-  return { run, trip };
+  const notes = async (doc) => {
+    const open = findings.openFindings(doc);
+    // the engine's third-trip-back hold, cause finding (noteTrips): its found line, which the item's held words carry
+    const over = notesHold(open.length, tasks.itemTrips, tripsPerItem);
+    if (over) return over.found;
+    const made = open.map((f, i) => ({ id: f.id, n: plan.tasks.length + 1 + i }));
+    const list = [...plan.tasks];
+    // noteTrips' door: a note's files pass door.js's pathReason, with the card and the release the plan check reads
+    const door = { pathReason, card: projectCard, release: loadRelease({ process: proc }) };
+    for (const [i, f] of open.entries()) {
+      const task = noteTask(f, { ...plan, tasks: list }, { workDir, built: tasks.built, scrub: planStation.scrub, ...door });
+      if (task.n !== made[i].n) stop(`review note ${f.id} would be task ${task.n}, not ${made[i].n}`);
+      list.push(task);
+    }
+    await step('Build', () => { planMod.writePlan(itemDir, planMod.scrubPlan({ ...plan, tasks: list }, planStation.scrub)); readPlan(); });
+    fix = { notes: made };
+    noteDoc = doc;
+    tasks = { ...tasks, itemTrips: tasks.itemTrips + open.length, trips: { ...tasks.trips, ...Object.fromEntries(made.map((x) => [x.n, 0])) } };
+    current = null;
+    return null;
+  };
+  return { run, notes, fix: () => fix };
 }
 
 // The Review step as the engine runs it (run-item's reviewPhase; each try judged by judge-try.js, as judgeReview judges
 // it): up to the step's `tries`, an invalid
 // reply, a dead worker or a silence uses a try and the next starts fresh, a ceiling's next try is handed the earlier
 // try's account, and a fault or a stop is never tried again. Each try is handed `given` (the diff, and the open findings
-// when there are any) and the open findings' `openIds`. -> { reply, name, blocks }: every try's worker block.
-async function reviewTries({ reviewCtx, material: given, openIds, workDir, signal, stepTries, overLimit }) {
+// when there are any) and the open findings' `openIds`. On the medium route `given` is a function of the try's earlier account
+// (review-read.js's sizeRead, sized as mediumRead sizes each try): -> { none } when no file fits, with no worker started.
+// -> { reply, name, blocks }: every try's worker block.
+async function reviewTries({ reviewCtx, material: given, openIds, workDir, signal, stepTries, overLimit, route = 'small' }) {
   const ends = [];
   const blocks = [];
   let why = null;
@@ -555,11 +598,20 @@ async function reviewTries({ reviewCtx, material: given, openIds, workDir, signa
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
     if (verdict.kind === 'fault') stop('the Review worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') stop(`the Review worker gave no usable reply in ${ends.length} tries (${why})`);
-    const material = { ...given };
     const earlier = ends[ends.length - 1];
-    if (verdict.continued && earlier.account) material['earlier-try'] = earlier.account;
-    const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, openIds, signal }));
-    if (read.refused) stop(overLimit);
+    const account = verdict.continued && earlier.account ? earlier.account : undefined;
+    let material;
+    if (typeof given === 'function') {
+      const sized = await step('Review', () => given(account));
+      if (sized.none) return { none: sized, blocks };
+      ({ material } = sized);
+    } else {
+      material = { ...given };
+      if (account !== undefined) material['earlier-try'] = account;
+    }
+    const read = await step('Review', () => review.runReview({ ctx: reviewCtx, try: ends.length + 1, material, openIds, signal, route }));
+    // the medium route's only refusal is a plan over limits.medium.plan, not a diff (its diff is cut, never refused)
+    if (read.refused) stop(route === 'medium' ? 'the plan is over the review material limit (limits.medium.plan)' : overLimit);
     const early = judgeTry.launchEnd(read);
     if (early && early.fault !== undefined) stop(`the Review worker gave no usable reply (${early.fault})`);
     if (early) stop(`the Review worker gave no usable reply (${read.outcome})`);
@@ -686,11 +738,13 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
 // item with its need. A replan's tokens are the returned `tokens`, which the caller adds to the plan's (the write model's); the
 // splits' are `splitTokens`, kept apart, as a split visit runs on the split model.
 // `splits` is the item's splits so far (a task's split at Build checks the plan again, taskBuilds), as the engine's cp.splits.
+// `reviewFix` (taskBuilds' review notes) and `split` ({ n, of }, the split at Build that asks this check) give the note tasks the
+// check does not count against limits.medium.tasks, as planCheckPhase's noteTasks.
 // `buildSplit` ({ n, of }: a split at Build of task n of a plan of `of` tasks, while a task is built): a replan, or a split of a
 // task that split did not make, gives the item back as large at Build, as planCheckPhase does (no renumbering is right then).
 // -> { verdict: 'passed' | 'given-back' | 'held', need?, words?, reason?, planState?, splits, ends, tokens, splitTokens (null: no split ran) }:
 // `ends` the plan visit's ends, a replan's included
-async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles, conventions, proc, projectCard, signal, scrub, planned, splits: splitsSoFar = 0, buildSplit = null }) {
+async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles, conventions, proc, projectCard, signal, scrub, planned, splits: splitsSoFar = 0, buildSplit = null, reviewFix = null, split = null }) {
   const doneWhen = planMod.doneWhenLines(issue);
   const release = loadRelease({ process: proc });
   const sizeOfTask = planCheck.sizeOfTaskFor({ proc, issue, card: projectCard, workDir });
@@ -704,7 +758,9 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
   const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-split-left', proc, 'build') });
   for (;;) {
     const plan = planState === 'written' ? planMod.readPlan(itemDir, { doneWhenCount: doneWhen.length }) : null;
-    const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release });
+    // the review notes' tasks are not the planner's (planCheckPhase's noteTasks): numbered as the split of task `split.n` renumbers them
+    const noteTasks = plan ? noteTaskNumbers(reviewFix, split, plan.tasks.length) : [];
+    const v = planCheck.checkPlan({ proc, plan, doneWhen, card: projectCard, planState, pathReason, sizeOfTask, release, noteTasks });
     switch (v.kind) {
       case 'passed': return finish({ verdict: 'passed', planState });
       case 'split': {
@@ -816,6 +872,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const planPairs = () => [...(planned ? [[planBlocks(), models.write.model]] : []), ...(splitTokens ? [[splitBlocks(), models.split.model]] : [])];
   if (route === 'medium') {
     if (!models.write) stop('the models hold no write tier for the medium route');
+    // reviewPhase reads the change again while reviewReads.change < limits.medium.reviewReads, and routePhase sends the open findings
+    // after a note wave through tripBack('finding'); neither is mirrored, so a figure above 1 is not scored half
+    if (proc.limits.medium.reviewReads > REVIEW_READS_MAX) stop('limits.medium.reviewReads above 1 is not mirrored');
     if (!models.task) stop('the models hold no task tier for the medium route');
     planned = await planTries({
       ctx: { ...ctx, model: models.write.model, effort: models.write.effort }, itemDir, workDir, issue: material.issue,
@@ -862,6 +921,12 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // tree it leaves goes to Review untested again when a Test ran on it (`final`). A finding after Review goes back to a task, as
   // run-item's tripBack sends it through taskTrip (the current task, else the last), on the task and item trip counts, and the
   // next run of the same taskBuilds builds it; the line's `trips` adds the task trips to the roundTrips counter, unused there.
+  // Review's own read on the medium route follows reviewPhase's medium branch (#7024): the change is sized in tokens and cut at
+  // whole files (review-read.js's sizeRead, as mediumRead sizes it), never held for its size, and with no room for the first file no
+  // worker is started. An open note after it does not go back to the last task as the small route's finding does: as routePhase's
+  // noteTrips, each becomes a task of its own (taskBuilds' notes), one trip each, built as any task, and then each note's own fix is
+  // read once (fixRead: the diff from the commit its task began at to the one its Test passed at, limited to the task's files,
+  // that note alone as the finding, in note order); what is still open after its read is listed (fixRouted).
   const reviewStep = review.readStep(proc);
   const overLimit = 'the diff is over the review material limit';
   const findingsOver = (size) => `the open findings are ${size} characters; the limit a worker can be handed is ${reviewStep.material.finding}`;
@@ -873,6 +938,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let trips = 0;
   let taskTrips = 0;
   let tasker = null; // the medium route's task builds (taskBuilds), kept across Review's trips back
+  let wave = false; // the medium route's review notes are tasks, built; their fixes are read next
+  let changeReads = 0; // the change reads made: reviewReads.change, which noteTrips and the no-room end set to 1
+  const { reviewReads } = proc.limits.medium;
   let ceilings = 0;
   let doc = null;
   let testsFirstTime = null;
@@ -881,6 +949,46 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let givenBack; // the need of a Build give-back: the item goes no further, as the engine's give-back act ends it
   let changed = [];
   let final = null; // the last local commit and its tree, where the merged change's tests are laid over
+  // the card Review is handed: the last Build's card, null for the slot of "#{n} {title}"
+  const reviewCtx0 = (built) => ({ ...ctx, model: models.read.model, effort: models.read.effort, card: built && built.card && built.card.text ? built.card.text : null });
+  // reviewPhase's mediumRead as a function of a try's earlier account: the change of `base`..`commit` (limited to `paths`), sized beside the
+  // card's slot, plan.json's text and the finding; the sizing is review-read.js's, shared with the engine
+  const mediumGiven = ({ base: from, commit: to, paths = null, card, finding }) => {
+    const change = reviewRead.changePieces({ github, workDir }, { base: from, commit: to, paths });
+    const plan = fs.readFileSync(path.join(itemDir, 'plan.json'), 'utf8');
+    const slot = card === null ? `#${number} ${item.title}` : card;
+    return (earlierTry) => reviewRead.sizeRead({ proc, plan, slot, change, finding, earlierTry });
+  };
+  // run-item's fixRead and fixRouted over the notes in order: each note's fix is read limits.medium.fixReads times, on its own,
+  // sent its note while it is open (review-notes.js's fixMaterial); a fix read with no room is no worker; after a read the notes
+  // still open (but those whose fix is still to be read) are listed (review-notes.js's fixRouting).
+  // -> findings.json as it stands after the last read
+  const fixReads = async ({ doc: doc0, commit: last, tasker: t, reviewCtx: rc, reviewBlocks: blocksOut }) => {
+    const { fixReads: perNote } = proc.limits.medium;
+    const whole = reviewRead.changePieces({ github, workDir }, { base, commit: last }).pieces.map((p) => p.text).join('');
+    const reads = {};
+    let now = doc0;
+    for (const note of t.fix().notes) {
+      for (let k = 0; k < perNote; k += 1) {
+        if (note.to === undefined) stop(`review note ${note.id}'s fix has no tested commit`);
+        const card = note.card === '' ? null : note.card;
+        const { finding, openIds } = fixMaterial(now, note.id);
+        const got = await reviewTries({
+          reviewCtx: { ...rc, card }, openIds, workDir, signal, stepTries: reviewStep.tries, overLimit, route,
+          material: mediumGiven({ base: note.from, commit: note.to, paths: note.files, card, finding }),
+        });
+        if (!got.none) {
+          blocksOut.push(...got.blocks);
+          const prev = now;
+          now = await step('Review', () => findings.mergePass(prev, got.reply.reply, { hunks: findings.hunksOf(whole), worker: got.name, workDir }));
+        }
+        const { listed } = fixRouting(now, t.fix().notes, note.id, { fixReads: perNote, readsOf: (x) => reads[x.id] || 0 });
+        reads[note.id] = (reads[note.id] || 0) + 1;
+        for (const f of listed) f.state = 'listed';
+      }
+    }
+    return now;
+  };
   for (;;) {
     let visit;
     if (route === 'medium') {
@@ -952,10 +1060,24 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       else if (tripBack('tests-failed', f.more)) continue;
     }
 
+    // the medium route's note tasks are built: the fix of each note is read, once and on its own (reviewPhase's fixRead and
+    // routePhase's fixRouted), unless the item was held building them
+    // (reviewPhase reads the change while reviewReads.change < limits.medium.reviewReads; with every read spent and no note a task,
+    // the item is not reviewed, which the engine calls a damaged checkpoint)
+    if (route === 'medium' && changeReads >= reviewReads) {
+      if (!wave) stop('every review read of the change is spent, yet the item is not reviewed');
+      if (!held) {
+        doc = await fixReads({ doc, commit, tasker, reviewCtx: reviewCtx0(built), reviewBlocks });
+      }
+      break;
+    }
+
     // Review of the diff, handed the open findings. The size check before it mirrors reviewPhase's own check before the
     // launch; doc changes only in mergePass, after which routePhase's check below asks the same, so it is a guard only.
     if (findings.openSize(doc) > reviewStep.material.finding) { held = held || findingsOver(findings.openSize(doc)); break; }
     const diff = await step('Review', () => {
+      // the change's text, as routePhase places hunks from it on the medium route (file by file when git cannot hand it back whole)
+      if (route === 'medium') return reviewRead.changePieces({ github, workDir }, { base, commit }).pieces.map((p) => p.text).join('');
       let text;
       try { text = workspace.diffText({ github, workDir, base, commit }); } catch (err) {
         if (!(err instanceof workspace.WorkspaceError)) throw err;
@@ -966,21 +1088,27 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       return text;
     });
     const open = findings.openFindings(doc);
-    const given = open.length ? { diff, finding: findings.findingMaterial(doc) } : { diff };
-    const reviewCtx = { ...ctx, model: models.read.model, effort: models.read.effort, card: built && built.card && built.card.text ? built.card.text : null };
+    const reviewCtx = reviewCtx0(built);
     // (built is null only for a medium item held at a task split before any try of the split task launched: no card to hand)
-    const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit });
+    const given = route === 'medium'
+      ? mediumGiven({ base, commit, card: reviewCtx.card, finding: open.length ? findings.findingMaterial(doc) : undefined })
+      : (open.length ? { diff, finding: findings.findingMaterial(doc) } : { diff });
+    const read = await reviewTries({ reviewCtx, material: given, openIds: open.map((f) => f.id), workDir, signal, stepTries: reviewStep.tries, overLimit, route });
     reviewBlocks.push(...read.blocks);
+    // reviewPhase's no-room end: no worker, no reply merged, the change read spent (the engine writes findings.json with nothing
+    // open for Merge's facts, its open findings listed; here doc is still null, the change being read once, before any note)
+    changeReads = 1;
+    if (read.none) break;
     const prev = doc;
     doc = await step('Review', () => findings.mergePass(prev, read.reply.reply, { hunks: findings.hunksOf(diff), worker: read.name, workDir }));
     if (findings.openFindings(doc).length > 0 && !held) {
       const size = findings.openSize(doc);
       if (size > reviewStep.material.finding) { held = findingsOver(size); break; }
-      const more = { finding: findings.findingMaterial(doc) };
-      if (tasker) {
-        held = tasker.trip('finding', more);
-        if (!held) continue;
-      } else if (tripBack('finding', more)) continue;
+      if (route === 'medium') {
+        // routePhase's noteTrips: each open note a task, or the hold (all or nothing against the item's trips)
+        held = await tasker.notes(doc);
+        if (!held) { wave = true; changeReads = 1; continue; }
+      } else if (tripBack('finding', { finding: findings.findingMaterial(doc) })) continue;
     }
     break;
   }

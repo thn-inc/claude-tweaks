@@ -11,6 +11,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const ws = require(path.join(LIB, 'engine', 'workspace'));
 const { createGithub } = require(path.join(LIB, 'engine', 'claim'));
 const { run } = require(path.join(LIB, 'engine-exec', 'exec'));
+const { splitDiff } = require(path.join(LIB, 'engine', 'review-size'));
 
 const TOKEN = 'tok_WORKSPACE_SECRET_0123456789';
 const HOST = 'github.test';
@@ -187,6 +188,55 @@ test('changedFiles lists what the tree changes against base (edited, added, dele
   assert.deepStrictEqual(ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree }), expected);
   assert.throws(() => ws.changedFiles({ ...w.ctx(r.workDir), base: '--output=x', tree }), { code: 'bad-argument' });
   assert.throws(() => ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree: '--output=x' }), { code: 'bad-argument' });
+});
+
+test('fileDiff is one file\'s piece of diffText, and changedFiles lists a commit\'s files (#7024)', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.txt'), 'edited a\n');
+  fs.writeFileSync(path.join(r.workDir, 'b.txt'), 'edited b\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Edit both', tree });
+  const whole = ws.diffText({ ...w.ctx(r.workDir), base: r.base, commit: res.commit });
+  const pieces = splitDiff(whole);
+  assert.deepStrictEqual(pieces.map((p) => p.path), ['a.txt', 'b.txt']);
+  assert.deepStrictEqual(ws.changedFiles({ ...w.ctx(r.workDir), base: r.base, tree: res.commit }), ['a.txt', 'b.txt']);
+  for (const p of pieces) {
+    assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: p.path }), p.text);
+  }
+  assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: 'untouched.txt' }), '');
+});
+
+test('fileDiff reads its path literally: [a].js beside a.js is its own piece only (#7024)', (t) => {
+  const w = world(t);
+  const r = w.make();
+  fs.writeFileSync(path.join(r.workDir, 'a.js'), 'plain\n');
+  fs.writeFileSync(path.join(r.workDir, '[a].js'), 'bracket\n');
+  // `*` is not allowed in a win32 file name, so the star case runs where the file system can hold it
+  const star = process.platform === 'win32' ? [] : ['star*.js'];
+  for (const name of star) fs.writeFileSync(path.join(r.workDir, name), 'star\n');
+  const tree = ws.stageTree(w.ctx(r.workDir));
+  const res = ws.commitAndPush({ ...w.ctx(r.workDir), branch: r.branch, message: 'Add', tree });
+  const pieces = splitDiff(ws.diffText({ ...w.ctx(r.workDir), base: r.base, commit: res.commit }));
+  for (const name of ['[a].js', 'a.js', ...star]) {
+    const own = pieces.filter((p) => p.path === name);
+    assert.strictEqual(own.length, 1, name);
+    assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: name }), own[0].text, name);
+  }
+  assert.strictEqual(ws.fileDiff({ ...w.ctx(r.workDir), base: r.base, commit: res.commit, path: '*.js' }), '', 'a pattern names no file');
+});
+
+test('fileDiff: ENOBUFS is too-large, another failure git-failed, and an empty or dash-leading path is refused (#7024)', (t) => {
+  const w = world(t);
+  const r = w.make();
+  const args = { ...w.ctx(r.workDir), base: r.base, commit: r.base, path: 'a.txt' };
+  const failing = (res) => ({ ...args, exec: () => ({ code: null, signal: null, stdout: '', stderr: '', error: res }) });
+  assert.throws(() => ws.fileDiff(failing('ENOBUFS')), { name: 'WorkspaceError', code: 'too-large' });
+  assert.throws(() => ws.fileDiff(failing('ENOENT')), { name: 'WorkspaceError', code: 'git-failed' });
+  const mark = w.calls.length;
+  for (const bad of ['', '-x', '--output=x', undefined, 7]) assert.throws(() => ws.fileDiff({ ...args, path: bad }), { name: 'WorkspaceError', code: 'bad-argument' }, String(bad));
+  assert.throws(() => ws.fileDiff({ ...args, base: '--output=x' }), { code: 'bad-argument' });
+  assert.strictEqual(w.calls.length, mark, 'a refused argument makes no git call');
 });
 
 test('commitAndPush pushes exactly the tree, as the engine\'s identity, and records its intent first', (t) => {

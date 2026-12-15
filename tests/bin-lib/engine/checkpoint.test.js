@@ -607,6 +607,21 @@ test('#7023: renumberAfterSplit shifts later tasks, drops the split task, keeps 
   assert.deepStrictEqual(neg, { current: null, built: [1, 2], trips: { 2: 1 }, itemTrips: 0, from: null });
 });
 
+test('#7024: renumberNotesAfterSplit numbers the review notes as renumberAfterSplit numbers the tasks', () => {
+  const fix = { base: 'b', sent: 3, notes: [{ id: 'a', n: 4 }, { id: 'b', n: 6, start: 's' }, { id: 'c', n: 7, last: 8 }] };
+  // the split note keeps its n and covers the tasks the split made; a later note shifts; an earlier one stays
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 10 }), { ...fix, notes: [{ id: 'a', n: 4 }, { id: 'b', n: 6, last: 8, start: 's' }, { id: 'c', n: 9, last: 10 }] });
+  // a task that is no note's shifts the notes after it
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 2, of: 8, newOf: 9 }).notes.map((x) => [x.n, x.last]), [[5, undefined], [7, undefined], [8, 9]]);
+  // a middle task of a split note split again: the note keeps its n, its last grows
+  const three = { base: 'b', sent: 1, notes: [{ id: 'm', n: 6, last: 8, partFiles: ['x.js'] }, { id: 'z', n: 9 }] };
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(three, { n: 7, of: 9, newOf: 11 }).notes, [{ id: 'm', n: 6, last: 10, partFiles: ['x.js'] }, { id: 'z', n: 11 }]);
+  // a split note's last task split again: its last grows
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 8, of: 8, newOf: 10 }).notes.map((x) => [x.n, x.last]), [[4, undefined], [6, undefined], [7, 10]]);
+  assert.deepStrictEqual(cp.renumberNotesAfterSplit(fix, { n: 6, of: 8, newOf: 8 }), fix);
+  assert.strictEqual(cp.renumberNotesAfterSplit(undefined, { n: 1, of: 1, newOf: 2 }), undefined);
+});
+
 test('#7023: a tasks value of the wrong shape is refused with the key named', () => {
   const { i } = item();
   const good = { current: null, built: [1], trips: { 1: 1 }, itemTrips: 1, from: null };
@@ -615,6 +630,43 @@ test('#7023: a tasks value of the wrong shape is refused with the key named', ()
   bad({ ...good, itemTrips: 1.5 }); bad({ ...good, from: 5 }); bad({ ...good, split: { n: 1 } }); bad({ ...good, split: { n: 5, of: 4 } }); bad({ ...good, split: { n: 0, of: 4 } }); bad({ ...good, built: [1, 1] });
   cp.writeCheckpoint(i, cp.bump(EXAMPLE, { tasks: { ...good, current: 2, split: { n: 2, of: 4 } } }), NOW);
   assert.deepStrictEqual(cp.readCheckpoint(i).tasks.built, [1]);
+});
+
+test('#7024: the review keys round-trip in their shapes and a wrong shape is refused with the key named', () => {
+  const { i } = item();
+  const note = { id: 'f1', n: 2, last: 3, start: 'abc', from: 'a1', to: 'b2', files: ['x.js'], card: 'text', reads: 1 };
+  const fix = { base: 'abc', notes: [note, { id: 'f2', n: 1 }], sent: 2 };
+  const put = (over) => cp.writeCheckpoint(i, cp.bump(EXAMPLE, over), NOW);
+  const bad = (key, v) => assert.throws(() => put({ [key]: v }), new RegExp(key));
+  put({ reviewLeft: ['a.js'], reviewFiles: 4, reviewReads: { change: 1, fix: 0 }, reviewFix: fix });
+  const got = cp.readCheckpoint(i);
+  assert.deepStrictEqual([got.reviewLeft, got.reviewFiles, got.reviewReads, got.reviewFix], [['a.js'], 4, { change: 1, fix: 0 }, fix]);
+  put({});
+  assert.strictEqual('reviewFix' in cp.readCheckpoint(i), false);
+  bad('reviewLeft', 'x'); bad('reviewLeft', [1]);
+  bad('reviewFiles', -1); bad('reviewFiles', 1.5);
+  bad('reviewReads', { change: -1, fix: 0 }); bad('reviewReads', { change: 1 }); bad('reviewReads', 3);
+  bad('reviewFix', { ...fix, sent: 3 });
+  bad('reviewFix', { ...fix, sent: -1 });
+  bad('reviewFix', { ...fix, base: 5 });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, from: 'a' }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: [] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: [], card: null }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 3, last: 2 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 0 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, reads: -1 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, start: 5 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ n: 1 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: [1] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: 'x.js' }] });
+  put({ reviewFix: { ...fix, sent: 1, notes: [{ id: 'f', n: 1, partFiles: ['x.js'] }] } });
+  // what a fix read left unread: readFiles and readLeft come together
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2 }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readLeft: ['x.js'] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: -1, readLeft: ['x.js'] }] });
+  bad('reviewFix', { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2, readLeft: [1] }] });
+  put({ reviewFix: { ...fix, sent: 1, notes: [{ id: 'f', n: 1, readFiles: 2, readLeft: ['x.js'] }] } });
+  put({ reviewFix: { base: 'a', notes: [{ id: 'f', n: 1, from: 'a', to: 'b', files: ['x'], card: 'c' }], sent: 0 } });
 });
 
 test('AC8.2 phaseOf: plan.check leads to task', () => {

@@ -7,12 +7,15 @@ files:
   - plugin/bin/lib/engine/plan-check.js
   - plugin/bin/lib/engine/give-back.js
   - plugin/bin/lib/engine/report.js
+  - plugin/bin/lib/engine/review-size.js
+  - plugin/bin/lib/engine/review-read.js
+  - plugin/bin/lib/engine/accept.js
 ---
 
 # Follow a Medium Item Task by Task
 
 **Persona:** the maintainer who runs the engine and answers its holds. A granted item with a checked plan of five tasks is on the engine's medium route, and they want to know where it is, what to say when a task's tests will not pass, and what the engine does when a task is too big.
-**Goal:** read which task the engine is building, answer a task-level hold with the right word, recognise a split or a give-back as large for what it is, and stop an item without leaving a branch behind.
+**Goal:** read which task the engine is building, answer a task-level hold with the right word, recognise a split or a give-back as large for what it is, stop an item without leaving a branch behind, and read what Review read of the change and what it made of its notes.
 **Entry point:** `engine status`, run on the engine's machine while a medium item is at Build.
 **Success state:** the item is built task by task and goes on to Review, or the maintainer has answered its hold (`change` with a note, `stop`, or the `set-aside` label), or has read the give-back as large and chosen a session lane. In every case nothing is left half-owned: a stopped medium item has no engine branch on GitHub.
 
@@ -82,7 +85,25 @@ files:
   - `ready` kept after a plain `stop`.
   - A small item's branch removed by a `stop`.
 
+### 5. Read what Review read, and the notes it made tasks
+- **URL:** the terminal (`engine status` and the run's own lines), then the acceptance question on the issue
+- **Action:** watch the item through Review, and read the `Review:` line of the engine's acceptance comment.
+- **Should feel:** like an honest account of one reading. The maintainer knows whether a reviewer saw the whole change, and which files nobody read, before they accept.
+- **Should understand:**
+  - Review is sized in tokens, like every visit. A change that fits beside the brief, the card, the plan and the open findings is read whole in one read; a change of more than 60,000 characters is no longer held for size on the medium route.
+  - A change that does not fit is cut at whole files, in the diff's order, and the run says so: `review · read  2 of 3 files read in one read; not read: src/c.js`. No file is sent in part, and a file left out is not read by a later visit.
+  - When not even the first file fits, no reviewer starts: the run says `no room beside the brief, card, plan and findings for the first file: 0 of 3 files read; not read: …` and the item goes on to Merge.
+  - Each note the reviewer leaves becomes a task of its own, made by code from the note's text and the files it names. `engine status` then shows the plan grown by one task per note, `build · task 6 of 6`, and each note costs one trip of the item. When the item has too few trips left for all its notes, no note makes a task and the item is held at Review: `2 review notes would each need a trip back to build (finding); no note is made a task, and it takes a decision from you`, answered with `change` or `stop`.
+  - Once every note task is built and tested, each note's fix is read once, on its own. A note still open after its fix's read is left as is and named at Accept; it never becomes a task again.
+  - The acceptance comment's line reads `Review: the whole change in one read · 1 note made a task and fixed · no note left as is. No defect found outside this item.`, or `Review: 2 of 3 files read in one read; not read: src/c.js · …` after a cut, and adds `the fix of task 6 read in part: …` or `the fix of task 6 not read: …` when a fix's own read was cut. A small item's line is unchanged.
+- **Red flags:**
+  - A medium item held `diff-too-large`.
+  - A cut read with no `not read:` list in the run's line or the comment.
+  - A note made a task twice, or a note task whose first visit is not handed its note.
+  - An item that waits at Merge's facts step after a read that read nothing.
+
 ## Origin
 
 - Created during the build of #7023 (run `2026-12-14T100426-spec-7023`): the medium route builds one plan task per worker visit, with a Test after each task and one of the whole change, task-level holds, a split of a task that does not fit, a give-back as large at Build, and a stop that removes a medium item's branch.
+- Step 5 added during the build of #7024 (run `2026-12-14T124118-spec-7024`): the medium route's review read sized in tokens and cut at whole files, each review note made a task, one read for each fix, and the acceptance comment's Review line.
 - Related specs: #7022 (Plan check and the planner split, whose `splitTask` step 3 reads), #7017 (the give-back act), #7015 (the `set-aside` label).

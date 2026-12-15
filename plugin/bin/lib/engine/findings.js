@@ -315,6 +315,6 @@ function fileFinding({ github, slug, number, finding, scrub = (t) => String(t), 
 }
 
 module.exports = {
-  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, MAX_NEW_FILINGS, MAX_ISSUE_BODY, parseReply, hunksOf, insideOf, sameWhere, shownWhere,
+  markerOf, fileFinding, FINDINGS_FILE, MAX_REPLY_BYTES, MAX_NEW_FILINGS, MAX_ISSUE_BODY, parseReply, newSidePath, hunksOf, insideOf, sameWhere, shownWhere,
   isFiled, mergePass, openFindings, openSize, findingMaterial, readFindings, writeFindings, noOpenFinding, filingsDue,
 };

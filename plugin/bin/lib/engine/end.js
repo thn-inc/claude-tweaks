@@ -381,4 +381,4 @@ const endFor = (s, reason) => {
   });
 };
 
-module.exports = { WHY, SET_ASIDE_WHY, SET_ASIDE_REPLY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };
+module.exports = { WHY, SET_ASIDE_WHY, SET_ASIDE_REPLY, CARD_HEADING, cardMarker, cardComment, cardFailureLine, detailRoom, endWithoutMerge, endUnheldClaim, endFor, release, endWaits, ownRunId };

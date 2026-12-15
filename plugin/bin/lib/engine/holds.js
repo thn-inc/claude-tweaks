@@ -244,7 +244,7 @@ function taskLine({ n, of, title }) {
   return `task ${n} of ${of}, from the plan: ${words === null ? `(${NO_READING})` : `"${words}"`}`;
 }
 // The four found lines of the hold at Test. `scope` 'item' names the item's limit instead of the task's; `points` null is not known;
-// a task with no done-when line (`doneWhenLine` undefined or null) names none.
+// a task with no done-when line (`doneWhenLine` undefined or null; a review note's task has none, #7024) names none.
 function testHoldFound({ n, of, title, doneWhenLine, trips, limit, scope, failing, built, workers, points }) {
   const named = failing ? [failing.file, failing.name].map(modelWords).filter((w) => w !== null) : [];
   const ok = built.length === 0 ? 'no task is built yet'

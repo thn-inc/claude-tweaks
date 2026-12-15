@@ -46,6 +46,8 @@ const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', '
 // The keys of a route's limits block (#7014): each is pinned by validateProcess; sendShare is a share, the rest are counts.
 const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
 const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
+// The most reads of the whole change a route's limits may name (#7024); validateProcess refuses more.
+const REVIEW_READS_MAX = 1;
 
 function loadProcess(file = PROCESS_PATH) {
   const text = fs.readFileSync(file, 'utf8');
@@ -177,6 +179,10 @@ function limitErrors(limits, routes) {
     }
     for (const key of LIMIT_KEYS) {
       if (key !== 'sendShare' && key in block && !isPosInt(block[key])) errors.push(`limits.${route}.${key} must be a positive integer`);
+    }
+    // the change is read once (#7024): a later read is routed as a fix read, so a second read of the change would be read as one
+    if (isPosInt(block.reviewReads) && block.reviewReads > REVIEW_READS_MAX) {
+      errors.push(`limits.${route}.reviewReads must be ${REVIEW_READS_MAX}: the engine reads the change once and routes each later read as a fix read`);
     }
   }
   return errors;
@@ -503,6 +509,8 @@ const FIELD_TYPES = Object.freeze({
     about: ['object'],
     // the medium route's task of a visit and the plan's task count (#7020)
     task: ['object'], tasks: ['integer'],
+    // the medium route's review read (#7024): the change's files the read did not read, on its finished event
+    left: ['array'],
   }),
   checkpoint: Object.freeze({
     v: ['integer'], item: ['string'], process: ['string'], route: ['string'], card: ['string'],
@@ -939,6 +947,11 @@ function validateEvent(event, { process: proc = shippedProcessOnce() } = {}) {
       if (!ofOk) errors.push('task.of must be a positive integer');
       if (nOk && ofOk && task.n > task.of) errors.push('task.n must not exceed task.of');
     }
+  }
+  // left is the files a cut read did not read: strings, on the review read's finished event only
+  if ('left' in event) {
+    if (!(event.kind === 'finished' && event.station === 'review' && event.step === 'read')) errors.push('left is allowed only on a finished event at review.read');
+    if (Array.isArray(event.left) && !event.left.every((f) => typeof f === 'string')) errors.push('left must be a list of strings');
   }
   if ('editsLeft' in event) {
     if (!(event.kind === 'decided' && event.decision === 'accept')) errors.push('editsLeft is allowed only on a decided event with decision accept');
@@ -1515,7 +1528,7 @@ function validateProjectCard(card) {
 module.exports = {
   result, checkVersion, isIsoTime, isSlug, timeErrors,
   PROCESS_PATH, BRIEFS_DIR, BRIEF_FRAGMENTS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
-  loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, STEPS,
+  loadProcess, validateProcess, workerSteps, knownSteps, routeSteps, routeWorkerSteps, LIMIT_KEYS, REVIEW_READS_MAX, STEPS,
   tokensFor, checkFit,
   EXAMPLES_DIR, VERSIONS, EVENT_KINDS, EVENT_REQUIRED, EVENT_KIND_REQUIRED, WORKER_REQUIRED,
   BRANCH_STATES, BRANCH_CAUSES, BEHIND_STATES, branchFieldErrors, MEASURE_UNITS, MEASURE_READINGS, REFUSED_REASONS, WAITING_REASONS, WAIT_CAUSES, WAIT_AGENT, BASE_CHANGED, BASE_FAILURES, BASE_FAILED_FIELDS, PAUSE_BY, PAUSE_REASONS, HELD_REASONS, SENT_BACK_REASONS, isTripBack, isRepoRelative, NEEDS_WORDS, parseNeeds, NEED_GITHUB, NEED_SANDBOX, NEED_OTHER, GIVEN_BACK_NEEDS, GIVEN_BACK_WHERE, SETTING_NAMES,

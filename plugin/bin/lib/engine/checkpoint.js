@@ -20,6 +20,9 @@
 // planState (written, ceiling or too-large), planInput (a 64-hex string) and planSize ({tokens, may, parts}): the plan station's record (#7021), splits (a count), splitting (the task a running split replaces, 1 or more), splitFrom (the sha256 of the plan that split began on, a 64-hex string) and planEnds (the plan.write visit's ends kept while a split runs): the plan check's record (#7022),
 // tasks ({current, built, trips, itemTrips, from, kept?, split?}: the medium route's build state, one plan task a visit, #7023;
 // kept: the files the current task changed before a merge from main moved its from),
+// reviewLeft (the change's files a cut or no-room read did not read), reviewFiles (the change's file count at the change read),
+// reviewReads ({change, fix}: reads routed for the change and for its fix) and reviewFix ({base, notes, sent}: the commit Review read, #7024;
+// each note {id, n, last?, start?, from?, to?, files?, card?, reads?} with from, to, files and card together or not at all, and sent at most notes.length),
 // afterAccept (null or {until, offers}: the window an accept verdict opened), ciSeen (null or {commit, runs}: run ids a run-again at CI leaves unread),
 // deputyDrafted (null or {ask, hold, answer}: the draft the engine wrote into the question), draftSent (null or true: the draft's answer was carried out),
 // standIn (null, {by, answer: true, rule, day, count, markText?, comment?} or {by, answer: false, why, handed?, runs?, limit?}: the stand-in's decision);
@@ -43,6 +46,13 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const isPositive = (v) => Number.isInteger(v) && v >= 1;
 const isStr = (v) => typeof v === 'string';
+// A review note's range keys come together: all four present (and typed) or all four absent.
+const REVIEW_NOTE_RANGE_KEYS = ['from', 'to', 'files', 'card'];
+const isReviewNoteRange = (n) => REVIEW_NOTE_RANGE_KEYS.every((k) => n[k] === undefined)
+  || (isStr(n.from) && isStr(n.to) && isStr(n.card) && Array.isArray(n.files) && n.files.every(isStr));
+const isReviewNote = (n) => isObject(n) && isStr(n.id) && isPositive(n.n) && (n.last === undefined || (isPositive(n.last) && n.last >= n.n)) && (n.start === undefined || isStr(n.start))
+  && (n.reads === undefined || isCount(n.reads)) && (n.partFiles === undefined || (Array.isArray(n.partFiles) && n.partFiles.every(isStr))) && isReviewNoteRange(n)
+  && ((n.readFiles === undefined && n.readLeft === undefined) || (isCount(n.readFiles) && Array.isArray(n.readLeft) && n.readLeft.every(isStr)));
 const orNull = (check) => (v) => v === null || check(v);
 const ANSWERS = ['run-again', 'merge', 'change', 'stop', 'accept', 'take-out'];
 // The steps of a take-out (Accept's third answer), in the order they are done and recorded; `unready` comes before `reopened`:
@@ -114,6 +124,25 @@ const ADDITIVE = Object.freeze({
   planEnds: [(v) => Array.isArray(v) && v.every((e) => isObject(e) && isStr(e.outcome) && (e.reason === undefined || orNull(isStr)(e.reason)) && (e.card === undefined || orNull(isStr)(e.card))), 'an array of {outcome, reason, card} with string or null reason and card'],
   planInput: [(v) => isStr(v) && /^[0-9a-f]{64}$/.test(v), 'a 64-character hex string'],
   planSize: [(v) => isObject(v) && isCount(v.tokens) && isCount(v.may) && Array.isArray(v.parts) && v.parts.every((p) => isObject(p) && isStr(p.kind) && (p.name === undefined || isStr(p.name)) && isCount(p.tokens)), '{tokens, may, parts} with non-negative integer tokens and may and parts of {kind, name?, tokens}'],
+  // #7024, the medium route's Review read; each key is optional and a checkpoint without it reads as no read yet. Written: reviewFiles and reviewLeft by
+  // the change read (its started move, or its no-room write; a whole read removes reviewLeft), reviewFix and reviewReads.change by the notes made tasks
+  // (noteTrips), each note's start and its from, to, files and card by its task, and a note's reads and reviewReads.fix by its fix read's routing (a fix
+  // read's cut rides only on its finished event). reviewLeft is present only after a cut or a no-room read; reviewReads.fix counts the fix reads done, all
+  // notes together. Lifetime of all four, against every move that changes the visit or the branch (run-item.js READ_RECORDS_CLEARED removes them):
+  // - kept by taskTrip on the item's branch without resetTrips, on a task's own trips (tests-failed, convention-not-read: a note task's tests-failed trip
+  //   that tripBack hands it included), so a fix is read from the commit its task began at;
+  // - kept by a hold (item-state.js hold, whose move writes none of them) and by a run-again answer to it, which repeats the step with them;
+  // - kept by Accept's question (accept.js) and by the question askAgain asks once more (take-out.js): the item stays as merged, read as recorded;
+  // - reviewFix's note numbers renumbered by a task split's renumbering write (run-item.js taskPhase, renumberNotesAfterSplit), the tasks' own;
+  // - removed by taskTrip with resetTrips (a change answer at a hold, at Accept or in its window), by taskTrip to a fresh branch (Accept's change
+  //   re-cuts the branch at made.base, so no recorded fix range names a commit of it), and by taskTrip's trips from Merge (a medium item's ci-red,
+  //   and Merge's conflict, which re-cuts the branch: #7023 sends each to a task);
+  // - removed by tripBack's small path (a small item's trips);
+  // so a changed change is read and sized again.
+  reviewLeft: [(v) => Array.isArray(v) && v.every(isStr), 'a list of paths'],
+  reviewFiles: [isCount, 'a non-negative integer'],
+  reviewReads: [(v) => isObject(v) && isCount(v.change) && isCount(v.fix), '{change, fix} of non-negative integers'],
+  reviewFix: [(v) => isObject(v) && isStr(v.base) && isCount(v.sent) && Array.isArray(v.notes) && v.sent <= v.notes.length && v.notes.every(isReviewNote), '{base, notes, sent} with base a string, sent a non-negative integer at most notes.length, and each note {id, n, last?, start?, from?, to?, files?, card?, reads?, partFiles?, readFiles?, readLeft?} with id a string, n of 1 or more, last (when present) n or more, start, from, to and card strings, files, partFiles and readLeft lists of strings, reads and readFiles non-negative integers, from, to, files and card all present or all absent, and readFiles and readLeft both present or both absent'],
   tasks: [(v) => isObject(v) && (v.current === null || isPositive(v.current)) && Array.isArray(v.built) && v.built.every(isPositive) && new Set(v.built).size === v.built.length && isObject(v.trips) && Object.entries(v.trips).every(([k, c]) => /^[1-9][0-9]*$/.test(k) && isCount(c)) && isCount(v.itemTrips) && (v.from === null || isStr(v.from)) && (v.kept === undefined || (Array.isArray(v.kept) && v.kept.every(isStr))) && (v.split === undefined || (isObject(v.split) && isPositive(v.split.n) && isPositive(v.split.of) && v.split.n <= v.split.of)), '{current, built, trips, itemTrips, from, kept?, split?} with current null or a task number of 1 or more, built a list of task numbers, trips a map of task number to a non-negative integer, itemTrips a non-negative integer, from a commit string or null, kept (when present) a list of paths, and split {n, of} of numbers of 1 or more with n at most of, and built with no repeat'],
   asked: [isCount, 'a non-negative integer'],
   updating: [orNull(isStr), 'a string or null'],
@@ -362,6 +391,23 @@ function renumberAfterSplit(tasks, { n, of, newOf }) {
   return out;
 }
 
+// The review notes (reviewFix, #7024) after the same split, numbered as renumberAfterSplit numbers the tasks: the note whose
+// tasks hold task n keeps its n (the first task the split made) and its last becomes the last task the split made; a later
+// note's n and last shift by newOf - of; an earlier note stays. Written in the write that renumbers the tasks, which clears
+// tasks.split, so a repeat never shifts twice. A reviewFix that is absent stays absent.
+function renumberNotesAfterSplit(reviewFix, { n, of, newOf }) {
+  if (!reviewFix) return reviewFix;
+  const shift = newOf - of;
+  const notes = reviewFix.notes.map((x) => {
+    const end = x.last === undefined ? x.n : x.last;
+    if (end < n) return x;
+    if (x.n > n) return { ...x, n: x.n + shift, ...(x.last === undefined ? {} : { last: x.last + shift }) };
+    const { last: _last, ...rest } = x;
+    return end + shift === x.n ? rest : { ...rest, last: end + shift };
+  });
+  return { ...reviewFix, notes };
+}
+
 // The phases (phaseOf values) that start no worker or test command: the half-minute /answer read may run only there (#6806).
 const READ_PHASES = Object.freeze(['route', 'open', 'ci', 'facts', 'land', 'clean-up', 'accept']);
 
@@ -409,7 +455,7 @@ function assertItemFolder(item, what = 'the call') {
 }
 
 module.exports = {
-  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, tasksOf, renumberAfterSplit, READ_PHASES,
+  itemDir, checkpointErrors, readCheckpoint, writeCheckpoint, bump, move, replayPending, readAll, readItems, itemFolders, folderNameOf, itemOf, waitsForYou, draftAsked, draftOwed, atAccept, takingOut, TAKE_OUT_STEPS, EDIT_LEFT_STEPS, phaseOf, tasksOf, renumberAfterSplit, renumberNotesAfterSplit, READ_PHASES,
   readCard, writeCard, removeCard, readAdmit, writeAdmit, readMaterial, writeMaterial, carriedMaterial, assertItemFolder, ADDITIVE, named, readObject, writeObject,
   BRANCH_VISITS_ZERO, branchVisitsOf, foldBranchVisit,
 };

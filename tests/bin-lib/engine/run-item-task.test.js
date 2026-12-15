@@ -785,18 +785,19 @@ test('a changed process version at Review after every task is built runs the who
 const passWith = (findings, verdicts = {}) => ({ reply: JSON.stringify({ readings: { instruction: { yes: false, why: 'none' }, sensitive: { yes: false, why: 'none' }, asked: 'the item' }, findings, verdicts }) });
 const INSIDE_NO = { inside: true, ship: false, where: 'src/a.js', text: 'The new line drops the error.' };
 
-test('a finding at Review goes back to the last task through taskTrip, never build · implement, and the item reaches Review again', async (t) => {
+// #7024: on the medium route a Review note is made a task of its own (noteTrips), never sent back to the last task
+test('a finding at Review becomes a task of its own, never build · implement, and the item reaches Review again', async (t) => {
   const w = await mediumAtCheck(t, { plan: aPlan(2) });
   w.queue.push(...edits(3));
   w.reviewQueue.push(passWith([INSIDE_NO]), passWith([], { f1: 'fixed' }));
   const r = await go(w);
   assert.strictEqual(r.end, 'reviewed', JSON.stringify(r));
-  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-2-4'], 'task 2 goes back after Review: start 3 was the reviewer\'s, so its visit is start 4');
+  assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-3-4'], 'the reviewer was start 3, so the note\'s own task 3 is start 4');
   assert.ok(w.launches[2].input.includes('### finding') && w.launches[2].input.includes(INSIDE_NO.text), w.launches[2].input);
   const sent = w.events().filter((e) => e.kind === 'sent-back');
-  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.to, e.reason, e.task.n, e.task.of]), [['review', 'read', 'build', 'finding', 2, 2]]);
+  assert.deepStrictEqual(sent.map((e) => [e.station, e.step, e.to, e.reason, e.task.n, e.task.of]), [['review', 'read', 'build', 'finding', 3, 3]]);
   const cp = w.cp();
-  assert.deepStrictEqual([cp.tasks.built, cp.tasks.trips, cp.tasks.itemTrips, cp.roundTrips], [[1, 2], { 2: 1 }, 1, 0]);
+  assert.deepStrictEqual([cp.tasks.built, cp.tasks.trips, cp.tasks.itemTrips, cp.roundTrips], [[1, 2, 3], { 3: 0 }, 1, 0]);
   validAll(w);
 });
 

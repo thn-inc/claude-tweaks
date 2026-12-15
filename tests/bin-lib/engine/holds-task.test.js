@@ -73,6 +73,12 @@ test('AC17.1: the hold for task 3 reads as walk 1 draws it', (t) => {
   assert.strictEqual(r.question.rule, TEST_HOLD.rule);
 });
 
+test('a task with no done-when line has no done-when part', () => {
+  const found = testHoldFound({ ...FACTS, n: 6, of: 6, title: 'The retry loop never stops on a 4xx.', doneWhenLine: undefined });
+  assert.strictEqual(found[0], 'task 6 of 6, from the plan: "The retry loop never stops on a 4xx."');
+  assert.strictEqual(testHoldFound(FACTS)[0], 'task 3 of 5, from the plan: "the summary line" · done-when line 4');
+});
+
 test('AC17.2: the set-aside lines follow the answers, before the marker', (t) => {
   const lines = holds.ask(state(t).s, { asked: 0 }, desc()).text.split('\n');
   assert.deepStrictEqual(lines.slice(-4, -1), SET_ASIDE_LINES.split('\n'));
