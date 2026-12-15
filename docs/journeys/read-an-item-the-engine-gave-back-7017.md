@@ -8,6 +8,8 @@ files:
   - plugin/bin/lib/engine/report.js
   - plugin/bin/lib/engine/end.js
   - plugin/bin/lib/engine/door.js
+  - plugin/bin/lib/engine/admin-labels.js
+  - plugin/bin/lib/dispatch/door-github.js
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/pull-wait.js
   - plugin/bin/lib/engine/shapes.js
@@ -65,11 +67,14 @@ files:
   - A blocker still waits first (mark 4 before mark 6), and given-back wins over `set-aside` (mark 6 before mark 7).
   - Deleting the comment helps only before a session claims the item, and only if the need is really gone. Otherwise the planner gives the item back again, at the price of another plan. After a give-back at Build, the comment says a builder gives it back again instead: at the price of another plan and build, or, for a small item, which has no plan, of another build.
   - When the engine takes the item again, it starts from main with a new checkpoint. Nothing of the given-back visit is kept.
+  - A session's queue pull reads the same comment through its own door (#7116). The session cannot know the engine's login, so it believes a marker comment whose author has write access: a person whose repository permission is write, maintain or admin, or a GitHub App that posted as itself with contents: write, as the engine does on the hub path. With `engine-takes-small: on`, a given-back small item therefore gets no `engine-small` exclusion and the session lane takes it. A marker comment by anyone else is ignored. One whose author's permission cannot be read leaves the item unread for that pull, so it waits and the pull prints the unread Warning.
 - **Red flags:**
   - The engine taking the item while the comment stands.
   - A session lane on an older release leaving a given-back item to the engine with no lane taking it (the mixed-release case the comment's release line warns about).
+  - On a current release, the session queue's pull counting a given-back small item in `left for the engine`.
 
 ## Origin
+- Updated during the build of #7116 (run `2026-12-15T054004-spec-7116`): step 3 says how a session's queue pull believes the given-back comment (an author with write access), and adds a red flag. `files:` adds `plugin/bin/lib/engine/admin-labels.js` and `plugin/bin/lib/dispatch/door-github.js`.
 - Updated at wrap-up of #7023 (run `2026-12-14T100426-spec-7023`): step 1 names the medium route's give-back as large at Build (the built tasks named by title) and the Build-time split's give-backs at Build.
 - Updated during the build of #7022 (run `2026-12-14T082322-spec-7022`): step 1 gives the Plan give-backs the plan check makes (large causes, a refused path as need `protected`, a need with its task), and two red flags; step 2 gives the run line `given back at Plan: large`. `files:` adds `plugin/bin/lib/engine/plan-check.js`.
 - Updated during the build of #7028 (run `2026-12-13T183439-spec-7028`): step 2 says the item counts in the `waits for the session lane's next pull` block. `files:` adds `plugin/bin/lib/engine/pull-wait.js`.
