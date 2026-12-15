@@ -192,6 +192,12 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       const gives = ended && built.block ? judgeTry.givesBackAtBuild(built, { wider: ctx.wider === true }) : null;
       if (!gives) {
         const early = judgeTry.launchEnd(built);
+        // an issue over the route's material limit is a measurement of the route, not something the harness could not run: the
+        // engine would wait at setup on it for ever (run-item's implementPhase), so the item is scored as a fail, the line
+        // carrying the over-limit words as the engine's wait says them
+        if (early && early.fault !== undefined && built.refused && built.refused.includes('issue')) {
+          return { built: last, blocks, ceilings: ceilingsOf(), overLimit: built.over.map((o) => `${o.kind} is ${o.size} characters; the limit is ${o.limit}`).join('; ') };
+        }
         if (early && early.fault !== undefined) stop(built.refused ? `the ${built.refused.join(', ')} material is over its limit` : `the Build step could not start: ${early.fault}`);
         if (early) stop(`the Build worker was stopped (${early.interrupted})`);
       }
@@ -257,7 +263,7 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
     blocks.push(...visit.blocks);
     ceilings += visit.ceilings;
     const out = (v) => ({ ...v, blocks, ceilings, trips, material });
-    if (visit.held || visit.givenBack) return out(visit);
+    if (visit.held || visit.givenBack || visit.overLimit) return out(visit);
     const chk = await step('stage', () => build.afterBuild({ ctx: { github, workDir, base, projectCard, material }, workerStreams: streams }),
       (msg) => `the worker's tree could not be staged: ${msg}`);
     if (chk.incompleteStream || chk.noChange) stop("the checks after Build found the worker's stream cut short or no change");
@@ -947,6 +953,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let testsLastTime = false;
   let held;
   let givenBack; // the need of a Build give-back: the item goes no further, as the engine's give-back act ends it
+  let issueOver; // the issue over Build's material limit: no worker starts, and the item fails with these words
   let changed = [];
   let final = null; // the last local commit and its tree, where the merged change's tests are laid over
   // the card Review is handed: the last Build's card, null for the slot of "#{n} {title}"
@@ -1006,9 +1013,11 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     buildBlocks.push(...visit.blocks);
     ceilings += visit.ceilings;
     ({ trips, held, givenBack } = visit);
+    issueOver = visit.overLimit;
     handed = visit.material;
-    // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff; a give-back likewise
-    if (givenBack || visit.empty) { changed = []; break; }
+    // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff; a give-back
+    // and an issue over the material limit likewise
+    if (givenBack || issueOver || visit.empty) { changed = []; break; }
     const { built, tree } = visit;
     changed = tree.changed;
     // tripBack: a trip within the limit hands the next visit `more` and starts it from the tested tree and the last
@@ -1117,7 +1126,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const line = {
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
     tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks(), ...splitBlocks()), findings: doc, ...(held ? { held } : {}),
-    ...(givenBack ? { givenBack } : {}),
+    ...(givenBack ? { givenBack } : {}), ...(issueOver ? { overLimit: issueOver } : {}),
   };
   const judged = { ceilings, trips: trips + taskTrips, testsLastTime, ...(planned ? { planState: planned.planState } : {}) };
   // points: Build's tokens under the implement model's family (the task model's on the medium route, whose every Build visit is a
@@ -1127,6 +1136,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   // a measurement beside the pass, never part of it: the merged change's own test files, laid over the final tree
   let mergedTests;
   if (givenBack) mergedTests = 'not laid over: the item was given back at Build';
+  else if (issueOver) mergedTests = 'not laid over: the issue is over the material limit, so no Build worker started';
   else if (final === null) mergedTests = 'not laid over: Build left no change';
   else mergedTests = await layOver({ item, workDir, itemDir, github, base, commit: final.commit, tree: final.tree, proc, projectCard, signal, deps, scrub });
   const { pass, failed } = passOf({ ...line, ...judged });
@@ -1153,9 +1163,11 @@ async function scoreItem({ item, root, scratch, proc, card, models, scrub, route
   }
 }
 
-// The harness's pass rule, one closed rule over the printed line: the first failing condition of six, in this order, is
+// The harness's pass rule, one closed rule over the printed line: the first failing condition of seven, in this order, is
 // named; none failing is a pass. The second is a plan station that wrote no plan (medium route only), named after
 // `held`. A listed finding is not open, so it does not fail the item (findings.openFindings).
+// `overLimit` is the engine's words for an issue over Build's material limit: no worker started, and the line has no
+// files, no Test and no Review.
 // `givenBack` is the need when a Build worker's card gave the item back on its Needs line (under --wider); the line then
 // has no files, no Test and no Review. Trips back to Build are counted in `trips` and do not fail the item. `ceilings` counts visits that ended at the ceiling;
 // `testsLastTime` is true only when the last Test step passed (false when none ran).
@@ -1164,6 +1176,7 @@ function passOf(line) {
   // a plan station that did not write a plan (medium route only; a small line has no planState)
   if (line.planState !== undefined && line.planState !== 'written') return { pass: false, failed: `the plan station ended at ${line.planState}` };
   if (line.givenBack) return { pass: false, failed: 'given back' };
+  if (line.overLimit) return { pass: false, failed: `the issue is over the material limit (${line.overLimit})` };
   if (line.ceilings > 0) return { pass: false, failed: 'a visit ended at the ceiling' };
   if (line.testsLastTime !== true) return { pass: false, failed: 'the Test step failed' };
   if (line.findings && findings.openFindings(line.findings).length > 0) return { pass: false, failed: 'a finding left as is' };
