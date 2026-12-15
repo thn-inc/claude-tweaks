@@ -132,9 +132,16 @@ test('AC6: a ceiling ends the visit at once: one launch, no plan.json, planState
   assert.deepStrictEqual(shapes.validateEvent(finished), { ok: true, errors: [] });
 });
 
-test('AC7: a visit too large to send starts no worker and writes no event: planState too-large, planSize naming the key file', async (t) => {
+// An issue body padded past what any visit may send, so the visit stays too large with its large key file listed (#7195)
+const padIssue = (w) => {
+  const admit = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...admit, issue: { ...admit.issue, body: `${admit.issue.body}\n\n## Notes\n${'y'.repeat(300000)}` } });
+};
+
+test('AC7: a visit too large to send starts no worker and writes no event: planState too-large, planSize naming the large part', async (t) => {
   const w = await mediumAt(t, { keyFiles: ['src/a.js', 'src/big.js'] });
   fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000));
+  padIssue(w);
   const before = w.events().length;
   w.lines.length = 0;
   const r = await go(w, atCheck);
@@ -146,7 +153,9 @@ test('AC7: a visit too large to send starts no worker and writes no event: planS
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'write', try: 0 });
   assert.match(cp.planInput, /^[0-9a-f]{64}$/);
   assert.ok(cp.planSize.tokens > cp.planSize.may);
-  assert.ok(cp.planSize.parts.some((p) => p.kind === 'key-file' && p.name === 'src/big.js' && p.tokens === shapes.tokensFor('\n\n#### src/big.js\n'.length + 300000, proc.fit.charsPerToken)), JSON.stringify(cp.planSize.parts));
+  assert.ok(cp.planSize.parts.some((p) => p.kind === 'issue' && p.tokens > cp.planSize.may), JSON.stringify(cp.planSize.parts));
+  assert.ok(cp.planSize.parts.some((p) => p.kind === 'key-file-list'), 'the large key file is listed, not sent');
+  assert.ok(!cp.planSize.parts.some((p) => p.name === 'src/big.js'), JSON.stringify(cp.planSize.parts));
   assert.ok(w.lines.some((l) => l.includes('plan · write') && l.includes('too large to send')), w.lines.join(' | '));
 });
 
@@ -446,6 +455,7 @@ test('AC2.2: a plan visit at the ceiling gives back as large with one plan launc
 test('a plan visit too large to start gives the item back as large at Plan: giveBack once, no launch, no build.task visit', async (t) => {
   const w = await mediumAt(t, { wider: true, keyFiles: ['src/a.js', 'src/big.js'] });
   fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(300000));
+  padIssue(w);
   const act = t.mock.method(giveBackMod, 'giveBack', () => ({ end: 'given-back', need: 'large', text: 'fake' }));
   const r = await go(w);
   assert.strictEqual(r.end, 'given-back');

@@ -389,3 +389,45 @@ test('the shipped brief fills with turns and tasks, holds only those tokens, and
   for (const word of shapes.NEEDS_WORDS) assert.ok(new RegExp(`\\b${word}\\b`).test(brief), word);
   assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken);
 });
+
+test('AC1.1: a plan visit over plan.write with whole key files lists the largest by path and size, and fits', (t) => {
+  const keyFiles = [{ path: 'a.js', text: 'AAA' }, { path: 'big.js', text: 'x'.repeat(300000) }, { path: 'gone.js', text: null }];
+  const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles, conventions: [] });
+  assert.ok(r.text.includes('\n\n## Key files listed by path and size\n- big.js: 300000 characters'), r.text);
+  assert.ok(!r.text.includes('#### big.js'));
+  assert.ok(r.text.includes('#### a.js\nAAA') && r.text.includes('Not in the working copy: gone.js'));
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'key-file', 'key-file-list']);
+  assert.strictEqual(plan.sizePlanVisit({ proc, parts: r.parts }).fits, true);
+  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  fs.writeFileSync(path.join(work, 'big.js'), 'x'.repeat(300000));
+  const v = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['a.js', 'big.js'], conventions: [] });
+  assert.strictEqual(v.fits, true);
+  assert.ok(v.input.text.includes('- big.js: 300000 characters'));
+});
+
+test('AC1.2: a plan visit that fits with every file whole is byte-identical to before', () => {
+  const brief = 'BRIEF {turns} {tasks}';
+  const r = plan.planInput({
+    proc, brief, issue: 'BODY', doneWhen: [{ n: 1, text: 'one' }],
+    keyFiles: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }],
+    conventions: [{ read: 'docs/c.md', text: 'CONV' }],
+  });
+  const filled = plan.planInput({ proc, brief, issue: '', doneWhen: [], keyFiles: [], conventions: [] }).text.split('\n\n## The item')[0];
+  const expected = filled + '\n\n## The item\nBODY' + '\n\n## Done-when lines\n1. one' + '\n\n## Key files\n#### a.js\nAAA' +
+    '\n\nNot in the working copy: gone.js' + '\n\n## Conventions\n#### docs/c.md\nCONV';
+  assert.strictEqual(r.text, expected);
+});
+
+test('every key file listed and still over: planVisit does not fit', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'k.js'), '0123456789');
+  const issue = `## Acceptance Criteria\n\n- one\n\n${'y'.repeat(200000)}`;
+  const v = plan.planVisit({ proc, issue, workDir: work, keyFiles: ['k.js'], conventions: [] });
+  assert.strictEqual(v.fits, false);
+  assert.ok(v.input.text.includes('- k.js: 10 characters'));
+  assert.ok(!v.input.text.includes('#### k.js'));
+});

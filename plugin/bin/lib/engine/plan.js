@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
-const { sizeVisit, keyFileLines } = require('./visit-size');
+const { sizeVisit, keyFileLines, fitKeyFiles } = require('./visit-size');
 const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS, BRIEFS_DIR } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { replyText, launchReadOnly, launchResult } = require('./review');
@@ -91,14 +91,18 @@ const splitStep = (proc) => stepOf(proc, SPLIT_STEP);
 // The plan brief filled with the limits a reply is refused for, as planInput and splitInput both send it.
 const filledBrief = (proc, step, brief) => fillBrief(brief, { turns: step.turns, tasks: proc.limits[ROUTE].tasks, titleMax: PLAN_TITLE_MAX, wordsMax: PLAN_WORDS_MAX, planChars: proc.limits[ROUTE].plan }).trimEnd();
 
-// The pieces of the key-files section: a part per held file, then one nameless part for the paths the working copy does not hold.
-function keyFilePieces(keyFiles) {
+// The pieces of the key-files section: a part per held file not in `listed` (entries {path, chars}), then one nameless part for the
+// paths the working copy does not hold, then, when `listed` is not empty, one key-file-list part naming the listed files (#7195).
+function keyFilePieces(keyFiles, listed = []) {
   if (keyFiles.length === 0) return [];
-  const heldFiles = keyFiles.filter((k) => k.text !== null);
+  const listedPaths = new Set(listed.map((l) => l.path));
+  const heldFiles = keyFiles.filter((k) => k.text !== null && !listedPaths.has(k.path));
   const missing = keyFiles.filter((k) => k.text === null).map((k) => k.path);
   const files = heldFiles.map((k) => ({ kind: 'key-file', name: k.path, text: `#### ${k.path}\n${k.text}` }));
   if (missing.length > 0) files.push({ kind: 'key-file', text: `Not in the working copy: ${missing.join(', ')}` });
-  return files.map((f, i) => ({ ...f, text: `${i === 0 ? '\n\n## Key files\n' : '\n\n'}${f.text}` }));
+  const out = files.map((f, i) => ({ ...f, text: `${i === 0 ? '\n\n## Key files\n' : '\n\n'}${f.text}` }));
+  if (listed.length > 0) out.push({ kind: 'key-file-list', text: `\n\n## Key files listed by path and size\n${keyFileLines(listed)}` });
+  return out;
 }
 const asVisit = (pieces) => {
   const text = pieces.map((p) => p.text).join('');
@@ -113,7 +117,8 @@ const refuseOver = (verdict) => {
 // The planner's visit: -> { text, parts: [{ kind, chars, name? }], sha256 }. `issue` is the body, `keyFiles` is keyFileTexts'
 // output, `conventions` is admit.json's [{ read, text }], `note` the maintainer's note of a change answer at a Plan hold
 // (material.json's, a string or a list as Build's). A convention or a note over its limit refuses the visit (an error with
-// code PLAN_MATERIAL_OVER); the issue and the key files are not refused here, the visit's size says whether they fit.
+// code PLAN_MATERIAL_OVER); the issue is not refused here, the visit's size says whether it fits. A key file too large to send
+// whole goes as a list line (its path and size) under its own heading, the largest first (fitKeyFiles, #7195).
 // The parts add up to the text: each holds its own heading line and the blank line before it, and the line naming the key
 // files the working copy does not hold is a key-file part with no name.
 function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, missing }) {
@@ -121,13 +126,20 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
   const verdict = checkLimits({ convention: conventions, note, missing }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
-  const pieces = [{ kind: 'brief', text: filledBrief(proc, step, brief) }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }, ...keyFilePieces(keyFiles)];
+  const head = [{ kind: 'brief', text: filledBrief(proc, step, brief) }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }];
+  const tail = [];
   if (conventions.length > 0) {
-    pieces.push({ kind: 'convention', text: `\n\n## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}` });
+    tail.push({ kind: 'convention', text: `\n\n## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}` });
   }
-  if (!isEmpty(note)) pieces.push({ kind: 'note', text: `\n\n## The maintainer's note\n${itemsOf(note).map(renderItem).join('\n\n')}` });
-  if (!isEmpty(missing)) pieces.push({ kind: 'missing', text: `\n\n## What the last plan missed\n${itemsOf(missing).map(renderItem).join('\n\n')}` });
-  return asVisit(pieces);
+  if (!isEmpty(note)) tail.push({ kind: 'note', text: `\n\n## The maintainer's note\n${itemsOf(note).map(renderItem).join('\n\n')}` });
+  if (!isEmpty(missing)) tail.push({ kind: 'missing', text: `\n\n## What the last plan missed\n${itemsOf(missing).map(renderItem).join('\n\n')}` });
+  const sized = (ps) => ps.map((p) => ({ kind: p.kind, chars: p.text.length }));
+  const { listed } = fitKeyFiles({
+    proc, route: ROUTE, step: PLAN_STEP, parts: sized([...head, ...tail]),
+    files: keyFiles.filter((k) => k.text !== null).map((k) => ({ path: k.path, chars: k.text.length })),
+    piecesOf: (whole, listedNow) => sized(keyFilePieces(keyFiles, listedNow)),
+  });
+  return asVisit([...head, ...keyFilePieces(keyFiles, listed), ...tail]);
 }
 
 // The split visit's text and parts (#7022): the plan brief, the done-when lines, the whole plan and the one task to split, then
