@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
-const { sizeVisit } = require('./visit-size');
+const { sizeVisit, keyFileLines } = require('./visit-size');
 const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS, BRIEFS_DIR } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { replyText, launchReadOnly, launchResult } = require('./review');
@@ -138,8 +138,7 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 function splitInput({ proc, brief, plan, n, doneWhen, files }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
-  const sizeOf = (chars) => `${chars} ${chars === 1 ? 'character' : 'characters'}`;
-  const list = files.map((f) => `- ${f.path}: ${f.text === null ? 'not in the working copy' : sizeOf(f.text.length)}`).join('\n');
+  const list = keyFileLines(files.map((f) => ({ path: f.path, chars: f.text === null ? null : f.text.length })));
   const verdict = checkLimits({ plan: planText, 'task-files': list }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');

@@ -3,6 +3,7 @@
 // A visit is one worker step's brief plus the parts sent with it; the size is in tokens, each part rounded up on its own,
 // and it fits when it is no more than the share of the step's context the route's limits let a visit be sent.
 // Every later sizing (plan visit, task visit, split visit, review read, the door's "too large to plan") calls this.
+// fitKeyFiles chooses which key files a visit sends whole and which it lists by path and size (#7195); keyFileLines words that list.
 const { routeSteps, knownSteps, tokensFor } = require('./shapes');
 
 function routeLimits(proc, route) {
@@ -32,4 +33,36 @@ function sizeVisit({ proc, route, step, parts }) {
   return { tokens, byPart, holds: context, may, fits: tokens <= may };
 }
 
-module.exports = { routeLimits, sizeVisit };
+// A key file listed instead of sent: one line, its path and its size in characters (null: the working copy does not hold it).
+function keyFileLines(files) {
+  return files
+    .map((f) => `- ${f.path}: ${f.chars === null ? 'not in the working copy' : `${f.chars} ${f.chars === 1 ? 'character' : 'characters'}`}`)
+    .join('\n');
+}
+
+// Which key files a visit sends whole (#7195). Every file whole when that fits; otherwise smallest first (path order on ties) go
+// whole while the visit still fits and the rest are listed. `files` holds only files the working copy has; `piecesOf(whole, listed)`
+// returns the caller's key-file parts for a choice. -> { whole, listed, size } with whole and listed in `files`' order.
+function fitKeyFiles({ proc, route, step, parts, files, piecesOf }) {
+  files.forEach((f, i) => {
+    if (!f || typeof f.path !== 'string' || f.path === '' || !Number.isInteger(f.chars) || f.chars < 0) {
+      throw new Error(`fitKeyFiles: file ${i} needs a path and a non-negative integer chars, got ${JSON.stringify(f)}`);
+    }
+  });
+  const sizeOf = (whole, listed) => sizeVisit({ proc, route, step, parts: [...parts, ...piecesOf(whole, listed)] });
+  const all = sizeOf(files, []);
+  if (all.fits) return { whole: files.slice(), listed: [], size: all };
+  const order = files.slice().sort((a, b) => a.chars - b.chars || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const chosen = new Set();
+  for (const f of order) {
+    const trial = new Set(chosen).add(f);
+    const whole = files.filter((x) => trial.has(x));
+    if (!sizeOf(whole, files.filter((x) => !trial.has(x))).fits) break;
+    chosen.add(f);
+  }
+  const whole = files.filter((x) => chosen.has(x));
+  const listed = files.filter((x) => !chosen.has(x));
+  return { whole, listed, size: sizeOf(whole, listed) };
+}
+
+module.exports = { routeLimits, sizeVisit, keyFileLines, fitKeyFiles };
