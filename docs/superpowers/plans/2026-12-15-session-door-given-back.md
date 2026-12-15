@@ -65,7 +65,14 @@ test('AC9.1 AC9.2: comments returns the comment\'s App from performed_via_github
 Run: `node --test --test-name-pattern "comments" tests/bin-lib/engine/pulls.test.js`
 Expected: FAIL (rows carry no `app`)
 
-- [ ] **Step 3: Implement** — in `comments`'s `.map`, add `app: appOf(c.performed_via_github_app)` with a module-local `appOf(a)` returning `{ slug: a.slug, permissions: a.permissions }` under the condition in Interfaces, else `null`. Update the function's header comment to name `app`.
+- [ ] **Step 3: Implement** — add this module-local function above `comments`, add `app: appOf(c.performed_via_github_app),` after `updatedAt` in `comments`'s `.map`, and name `app` in the function's header comment:
+
+```js
+// The GitHub App a comment was posted through (performed_via_github_app) -> { slug, permissions } | null.
+const appOf = (a) => (a && typeof a === 'object' && typeof a.slug === 'string' && a.slug !== '' && a.permissions && typeof a.permissions === 'object'
+  ? { slug: a.slug, permissions: a.permissions }
+  : null);
+```
 
 - [ ] **Step 4: Run the engine suites that read comments**
 Run: `node --test tests/bin-lib/engine/pulls.test.js tests/bin-lib/engine/give-back.test.js tests/bin-lib/engine/end.test.js tests/bin-lib/engine/settings.test.js`
@@ -97,7 +104,7 @@ Proof(auth): Task 2's door tests pin the trust rule both ways — a `User` with 
 
 - [ ] **Step 1: Extend door-world's comment fake** — in `tests/bin-lib/engine/door-world.js`, a comment row may carry `type` (default `'Bot'`) and `app` (default absent); the served JSON uses `user: { login, type: c.type || 'Bot' }` and adds `performed_via_github_app: c.app` when `c.app` is set. Update the row comment. Existing tests are unchanged by the defaults.
 
-- [ ] **Step 2: Write the failing tests** in `tests/bin-lib/engine/door.test.js`, after the mark 6 block, using a session world: `const sessionWorld = (opts) => { const w = world(opts); w.github.knowsEngine = false; w.github.engineMatcher = () => () => false; w.github.isEngine = () => false; return w; };` and `note` / `seen` / `read` / `GB` as already defined. A helper `permReads(w)` counts `w.apiCalls` entries matching `/\/permission$/`.
+- [ ] **Step 2: Write the failing tests** in `tests/bin-lib/engine/door.test.js`, after the mark 6 block, using a session world: `const sessionWorld = (opts) => { const w = world(opts); w.github.knowsEngine = false; w.github.engineMatcher = () => () => false; w.github.isEngine = () => false; return w; };` and `note` / `seen` / `read` / `GB` as already defined. Permission reads are counted per login from `w.apiCalls` (the label-actor read of `build-admin` is always there, so never compare totals).
 
 ```js
 test('AC1.1: the session door believes a marker comment by a User with write, maintain or admin', () => {
@@ -120,7 +127,7 @@ test('AC3.1 AC3.2: a Bot is believed only with its own App holding contents: wri
   for (const [name, o] of [['no app', {}], ['another slug', { app: app('other', 'write') }], ['contents read', { app: app('hub', 'read') }], ['no contents', { app: { slug: 'hub', permissions: {} } }]]) {
     assert.strictEqual(read(note(sessionWorld(), GB(), { login: 'hub[bot]', type: 'Bot', ...o })).givenBack, null, name);
   }
-  assert.strictEqual(permReads(believed), permReads(sessionWorld()), 'a Bot asks for no collaborator permission'); // compare against the label reads alone
+  assert.strictEqual(believed.apiCalls.filter((a) => /collaborators\/hub/.test(a[0])).length, 0, 'a Bot asks for no collaborator permission');
 });
 test('AC4.1: a marker comment by a User whose permission cannot be read throws a GithubError naming the login', () => {
   const w = note(sessionWorld({ permissions: { 'build-admin': 'admin', ghost: 'down' } }), GB(), { login: 'ghost', type: 'User' });
@@ -129,9 +136,8 @@ test('AC4.1: a marker comment by a User whose permission cannot be read throws a
 test('AC5.1: comments without the marker ask for no permission', () => {
   const w = sessionWorld({ permissions: { 'build-admin': 'admin', a: 'down', b: 'down', c: 'down' } });
   for (const login of ['a', 'b', 'c']) w.comments.push({ number: 7, id: 500 + w.comments.length, login, type: 'User', body: 'just a remark' });
-  const before = permReads(sessionWorld());
   assert.strictEqual(read(w).givenBack, null);
-  assert.strictEqual(permReads(w), before);
+  assert.strictEqual(w.apiCalls.filter((a) => /collaborators\/(a|b|c)\/permission$/.test(a[0])).length, 0);
 });
 test('AC6.1: one permission read serves a login that labels and comments, across records in one permissions map', () => {
   const w = note(sessionWorld(), GB(), { login: 'build-admin', type: 'User' }); // build-admin granted auto:build and wrote the marker
@@ -197,8 +203,24 @@ test('AC7.1: with engine-takes-small on, a small record given back by a write-ac
 });
 ```
 
+And the unread half of AC4.1:
+
+```js
+test('AC4.1: a given-back marker whose author\'s permission cannot be read leaves the record unread', () => {
+  const marker = '<!-- engine-given-back widgets#9101 network -->';
+  const { gh } = fakeDoorGh({
+    commentsOf: (n) => (n === 9101 ? `${JSON.stringify({ id: 1, user: { login: 'ghost', type: 'User' }, body: `given back\n\n${marker}`, created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z' })}\n` : ''),
+    permissionOf: (login) => ({ 'build-admin': 'admin' })[login] || null,
+  });
+  const reader = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW }));
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread')]);
+  assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
+});
+```
+
 - [ ] **Step 3: Run it**
-Run: `node --test --test-name-pattern "AC7.1: with engine-takes-small on" tests/bin-lib/dispatch/queue-pull.test.js`
+Run: `node --test --test-name-pattern "AC7.1: with engine-takes-small on|AC4.1: a given-back marker" tests/bin-lib/dispatch/queue-pull.test.js`
 Expected: PASS with Task 2 in place. Revert `door-github.js`'s `knowsEngine: false` locally, re-run, and confirm it FAILS with an `engine-small` entry for 9101 (the discrimination check); restore it.
 
 - [ ] **Step 4: Run the whole queue-pull and engine-small suites**
