@@ -433,7 +433,8 @@ function readSetting(github, slug) {
 // The newest comment whose last non-empty line is this issue's given-back marker and whose author is believed -> { id, body, at } | null
 // (`at`: its createdAt). The engine's client believes the engine's own login; a client that cannot know it (`knowsEngine === false`, the
 // session door) believes an author with write access (#7116). A newer marker nobody believes does not hide an older one that is believed.
-// A failed read, or a permission that cannot be read, throws GithubError.
+// The two lanes can disagree on a marker a write-access person wrote by hand (the session door believes it, the engine's does not);
+// the claim mark, read first in both lanes, settles which one builds. A failed read, or a permission that cannot be read, throws GithubError.
 function readGivenBackComment(github, slug, number, permissions = new Map()) {
   const { comments, engineMatcher, commentWriteAccess, markerNeed, lastLine } = lib();
   const isMine = engineMatcher(github, slug);

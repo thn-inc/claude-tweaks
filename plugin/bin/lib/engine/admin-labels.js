@@ -108,6 +108,8 @@ function cachedPermission(github, slug, permissions) {
 // has it when it posted as its own App (the login, one `[bot]` stripped, is the App's slug) and that App holds contents: write;
 // a User has it when their collaborator permission is admin, maintain or write, and an unreadable permission throws. Any other
 // type, or a User with no login, has none. Share `permissions` (a Map) with the grant reads so a login is asked once.
+// A Bot is never asked the collaborator read: it answers `none` for every App, so the engine's hub-path comments would never be
+// believed. An App can comment here only once an admin installs it on this repository, which is what its own permissions rest on.
 function commentWriteAccess({ github, slug, number, permissions = new Map() }) {
   const permissionOf = cachedPermission(github, slug, permissions);
   return (comment) => {
