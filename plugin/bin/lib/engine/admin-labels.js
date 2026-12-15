@@ -10,6 +10,7 @@
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
 //   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
 //   grantVerdict(build, merge)                           'unreadable' | 'granted' | 'ungranted' from one issue's two grant states
+//   commentWriteAccess({ github, slug, number, permissions })  (comment) => whether the comment's author has write access (#7116)
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const pulls = require('./pulls');
@@ -103,6 +104,25 @@ function cachedPermission(github, slug, permissions) {
   };
 }
 
+// Whether a comment's author has write access, for a client that cannot know the engine's login (#7116, the session door). A Bot
+// has it when it posted as its own App (the login, one `[bot]` stripped, is the App's slug) and that App holds contents: write;
+// a User has it when their collaborator permission is admin, maintain or write, and an unreadable permission throws. Any other
+// type, or a User with no login, has none. Share `permissions` (a Map) with the grant reads so a login is asked once.
+function commentWriteAccess({ github, slug, number, permissions = new Map() }) {
+  const permissionOf = cachedPermission(github, slug, permissions);
+  return (comment) => {
+    if (comment.type === 'Bot') {
+      const app = comment.app;
+      return !!app && typeof comment.login === 'string' && comment.login.replace(/\[bot\]$/, '') === app.slug
+        && !!app.permissions && app.permissions.contents === 'write';
+    }
+    if (comment.type !== 'User' || typeof comment.login !== 'string' || comment.login === '') return false;
+    const p = permissionOf(comment.login);
+    if (p === null || p === undefined) throw new GithubError(`the given-back comment of ${slug}#${number}`, `the commenter's permission could not be read (${oneLine(String(comment.login))})`);
+    return p === 'admin' || p === 'maintain' || p === 'write';
+  };
+}
+
 const LABEL_EVENTS = { LabeledEvent: 'labeled', UnlabeledEvent: 'unlabeled' };
 
 // The rows of one GraphQL timeline node in pulls.issueEvents' shape, or null when it is not a label change.
@@ -177,4 +197,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, engineLabelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, engineLabelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted, commentWriteAccess };

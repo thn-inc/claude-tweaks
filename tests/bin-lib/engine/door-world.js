@@ -34,7 +34,7 @@ function world(opts = {}) {
     dir, issues: new Map([[7, goodIssue()]]), files: new Map([['.claude-tweaks/project-card.yml', { text: CARD, sha7: '3fa9c02' }]]),
     claims: new Map(), states: new Map(), prs: new Set(), pulls: new Map(), apiCalls: [], reads: [],
     // #6812: the issue's label events (raw rows), a default admin `labeled` for an issue that carries auto:build and has none of its own
-    // the issue's comments (rows: { number, id, login, body }), read for the given-back mark (commentReads lists the issue numbers read)
+    // the issue's comments (rows: { number, id, login, body, type?: 'Bot' by default, app?: the App it was posted through }), read for the given-back mark (commentReads lists the issue numbers read)
     comments: [], commentReads: [], commentsDown: false, events: [], permissions: { 'build-admin': 'admin' }, ...opts,
   };
   fs.writeFileSync(path.join(dir, 'allowance.json'), JSON.stringify({ v: 1, account: 'primary', weeklyLeft: 50, fiveHourLeft: 40, reserve: { weekly: 10, fiveHour: 10 }, readAt: new Date(NOW.getTime() - 60000).toISOString() }));
@@ -75,7 +75,7 @@ function world(opts = {}) {
         w.commentReads.push(Number(cm[1]));
         if (w.commentsDown) return { stdout: null, failure: 'network-failure', status: null };
         const rows = w.comments.filter((c) => c.number === Number(cm[1]));
-        return { stdout: rows.map((c) => JSON.stringify({ id: c.id, user: { login: c.login, type: 'Bot' }, body: c.body, created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z' })).join('\n'), failure: null, status: null };
+        return { stdout: rows.map((c) => JSON.stringify({ id: c.id, user: { login: c.login, type: c.type || 'Bot' }, body: c.body, created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z', ...(c.app ? { performed_via_github_app: c.app } : {}) })).join('\n'), failure: null, status: null };
       }
       w.apiCalls.push(args);
       const claim = /^repos\/[^/]+\/[^/]+\/contents\/claims\/issue-(\d+)\.json/.exec(args[0]);
