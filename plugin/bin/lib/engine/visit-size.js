@@ -40,6 +40,12 @@ function keyFileLines(files) {
     .join('\n');
 }
 
+function bySizeThenPath(a, b) {
+  if (a.chars !== b.chars) return a.chars - b.chars;
+  if (a.path < b.path) return -1;
+  return a.path > b.path ? 1 : 0;
+}
+
 // Which key files a visit sends whole (#7195). Every file whole when that fits; otherwise smallest first (path order on ties) go
 // whole while the visit still fits and the rest are listed. `files` holds only files the working copy has; `piecesOf(whole, listed)`
 // returns the caller's key-file parts for a choice. -> { whole, listed, size } with whole and listed in `files`' order.
@@ -52,7 +58,7 @@ function fitKeyFiles({ proc, route, step, parts, files, piecesOf }) {
   const sizeOf = (whole, listed) => sizeVisit({ proc, route, step, parts: [...parts, ...piecesOf(whole, listed)] });
   const all = sizeOf(files, []);
   if (all.fits) return { whole: files.slice(), listed: [], size: all };
-  const order = files.slice().sort((a, b) => a.chars - b.chars || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const order = files.slice().sort(bySizeThenPath);
   const chosen = new Set();
   for (const f of order) {
     const trial = new Set(chosen).add(f);
