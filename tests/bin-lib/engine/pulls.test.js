@@ -258,11 +258,23 @@ test('comments returns only ids after the given one, in id order', () => {
     { id: 20, user: null, body: 'two', created_at: 't1', updated_at: 't1' },
   ])));
   assert.deepStrictEqual(pulls.comments(gh, SLUG, 7, { after: 10 }), [
-    { id: 20, login: null, type: null, body: 'two', createdAt: 't1', updatedAt: 't1' },
-    { id: 30, login: 'b', type: 'Bot', body: 'three', createdAt: 't1', updatedAt: 't2' },
+    { id: 20, login: null, type: null, body: 'two', createdAt: 't1', updatedAt: 't1', app: null },
+    { id: 30, login: 'b', type: 'Bot', body: 'three', createdAt: 't1', updatedAt: 't2', app: null },
   ]);
   assert.deepStrictEqual(gh.calls, [[`repos/${SLUG}/issues/7/comments`, '--paginate', '-q', '.[]']]);
   assert.strictEqual(pulls.comments(gh, SLUG, 7, {}).length, 3);
+});
+
+test('AC9.1 AC9.2: comments returns the comment\'s App from performed_via_github_app, null otherwise', () => {
+  const gh = fake(good(ndjson([
+    { id: 1, user: { login: 'hub[bot]', type: 'Bot' }, body: 'a', performed_via_github_app: { slug: 'hub', permissions: { contents: 'write', issues: 'write' } } },
+    { id: 2, user: { login: 'maint', type: 'User' }, body: 'b' },
+    { id: 3, user: { login: 'x[bot]', type: 'Bot' }, body: 'c', performed_via_github_app: { slug: '', permissions: {} } },
+    { id: 4, user: { login: 'y[bot]', type: 'Bot' }, body: 'd', performed_via_github_app: { slug: 'y' } },
+  ])));
+  assert.deepStrictEqual(pulls.comments(gh, SLUG, 7).map((c) => c.app), [
+    { slug: 'hub', permissions: { contents: 'write', issues: 'write' } }, null, null, null,
+  ]);
 });
 
 test('reopenIssue sends PATCH state=open; addLabel sends one labels[] field; a refusal is a value', () => {

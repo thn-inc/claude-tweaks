@@ -420,8 +420,14 @@ function proposeFileChange(github, slug, { base, branch, path: file, edit, messa
   return { pr: pr.number, url: pr.url, reused: false };
 }
 
+// The GitHub App a comment was posted through (performed_via_github_app) -> { slug, permissions } | null.
+const appOf = (a) => (a && typeof a === 'object' && typeof a.slug === 'string' && a.slug !== '' && a.permissions && typeof a.permissions === 'object'
+  ? { slug: a.slug, permissions: a.permissions }
+  : null);
+
 // Comments with an id above `after`, in id order. `createdAt` and `updatedAt` are GitHub's own times (null when absent):
-// a comment whose two differ was edited after it was posted, by its author or by anyone with write access.
+// a comment whose two differ was edited after it was posted, by its author or by anyone with write access. `app` is the App
+// the comment was posted through (appOf), null when none.
 function comments(github, slug, n, { after = 0 } = {}) {
   checkSlug(slug);
   const what = `comments of ${slug}#${n}`;
@@ -433,7 +439,7 @@ function comments(github, slug, n, { after = 0 } = {}) {
       const u = actor(c.user);
       return {
         id: c.id, login: u ? u.login : null, type: u ? u.type : null, body: typeof c.body === 'string' ? c.body : '',
-        createdAt: time(c.created_at), updatedAt: time(c.updated_at),
+        createdAt: time(c.created_at), updatedAt: time(c.updated_at), app: appOf(c.performed_via_github_app),
       };
     });
 }
