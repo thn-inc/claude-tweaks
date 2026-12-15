@@ -31,7 +31,7 @@ const { hasBaseFailedMarker } = require('./base-failed-marker');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
 const { routeVerdict } = require('./stamps');
-const { sizeVisit } = require('./visit-size');
+const { fitKeyFiles, keyFileLines } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
 const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
@@ -236,26 +236,31 @@ function conventionsTooLong(facts, release, ctx) {
   return facts.conventionChars > max.convention ? session('conventions-too-long', `${ctx.where}'s conventions total ${facts.conventionChars} characters; the limit is ${max.convention}`) : null;
 }
 
-// The medium route's limit: a key file alone is sent in a build visit, and the plan visit sends the brief, the conventions, the body and every key
-// file. Each is sized by visit-size from the process data, so no number lives here. A file GitHub gave no size for is too large as well.
+// The medium route's limit: the plan visit and the build task visit each send the brief, the conventions, the body and the key files; a key
+// file too large to send whole goes as a list line (its path and size), so an item is large only when a visit is over with every key file
+// listed (#7195). Each is sized by visit-size from the process data, so no number lives here. A file GitHub gave no size for is too large.
 function tooLarge(facts, release, ctx) {
   const sizes = facts.keyFileSizes;
   if (!Array.isArray(sizes)) throw new TypeError('the facts hold no key-file sizes: the reader reads them for a medium item behind the setting line');
   const proc = release.process;
   for (const { path: file, chars } of sizes) {
     if (chars === null) return session('large', `${ctx.where} names ${oneLine(file)}, a file GitHub gives no size for`);
-    const alone = sizeVisit({ proc, route: 'medium', step: 'build.task', parts: [{ kind: 'key-file', chars }] });
-    if (!alone.fits) return session('large', `${ctx.where} names ${oneLine(file)}, ${alone.tokens} tokens alone; a build visit may be sent ${alone.may}`);
   }
-  const brief = routeSteps(proc, 'medium').get('plan.write').brief;
-  const plan = sizeVisit({
-    proc, route: 'medium', step: 'plan.write',
-    parts: [
-      { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
-      { kind: 'issue', chars: facts.issue.body.length }, ...sizes.map((s) => ({ kind: 'key-file', chars: s.chars })),
-    ],
-  });
-  return plan.fits ? null : session('large', `${ctx.where}'s plan visit would be sent ${plan.tokens} tokens (the brief, the conventions, the body and ${sizes.length} key file(s)); it may be sent ${plan.may}`);
+  const listedWords = sizes.length === 0 ? 'with no key files' : `with its ${sizes.length} key file(s) listed by path and size`;
+  for (const [step, name] of [['plan.write', 'plan'], ['build.task', 'task']]) {
+    const brief = routeSteps(proc, 'medium').get(step).brief;
+    const { size } = fitKeyFiles({
+      proc, route: 'medium', step,
+      parts: [
+        { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
+        { kind: 'issue', chars: facts.issue.body.length },
+      ],
+      files: sizes,
+      piecesOf: (whole, listed) => [...whole.map((w) => ({ kind: 'key-file', chars: w.chars })), { kind: 'key-file-list', chars: keyFileLines(listed).length }],
+    });
+    if (!size.fits) return session('large', `${ctx.where}'s ${name} visit would be sent ${size.tokens} tokens ${listedWords} (the brief, the conventions and the body); it may be sent ${size.may}`);
+  }
+  return null;
 }
 
 // Walk the marks read under the facts' setting line; the first that matches decides, else null. `stop` ('comments' | 'card' | null) stops

@@ -104,7 +104,7 @@ const CARRY = {
 };
 // Behind the line a length mark and a medium-only mark cannot be on one issue (Plan review decision 1): the line-on walk runs once on
 // a size:low issue and once on a size:medium one (read with the medium stamp met), each skipping the other's marks. Taking the size mark off
-// relabels the issue size:low. too-large is put on as a key file of 180003 characters (60001 tokens, a build visit may be sent 60000).
+// relabels the issue size:low. too-large is put on as conventions of 180003 characters (60001 tokens, over with every key file listed; a visit may be sent 60000).
 const ONLY = { 'too-long': 'small', 'too-large': 'medium', size: 'medium' };
 const relOf = (line) => (line === 'on' ? rel(MET) : RELEASE);
 const wantOf = (name, line) => (Array.isArray(CARRY[name]) ? CARRY[name] : CARRY[name][line]);
@@ -118,7 +118,7 @@ const factsWith = (on, line) => {
     granted: !on.has('not-in-line'), blockedBy: on.has('blocked') ? ['#5'] : [], setAside: on.has('set-aside'), editLeft: on.has('edit-left'),
     givenBack: on.has('given-back') ? { id: 100, body: 'given back' } : null,
     setting: { small: line === 'on', wider: line === 'on' },
-    ...(line === 'on' && labels === MEDIUM ? { keyFileSizes: [{ path: 'src/a.js', chars: on.has('too-large') ? 180003 : 300 }] } : {}),
+    ...(line === 'on' && labels === MEDIUM ? { conventionChars: on.has('too-large') ? 180003 : 0, keyFileSizes: [{ path: 'src/a.js', chars: 300 }] } : {}),
   });
 };
 test('#7015 mark 8 order: behind the line the path checks come before the length checks; with the line absent today\'s order', () => {
@@ -737,26 +737,29 @@ test('#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two release
   assert.deepStrictEqual(Object.keys(rel(MET)), ['process', 'stamps', 'bar', 'protectedNames']);
 });
 
-test('#7015 AC4.1: one token over 60000 - F is large, one token under is the engine\'s', () => {
-  // F = 900 (brief) + 1000 (conventionChars 3000) = 1900; the body 'abc' is 1 token
-  const at = (keyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'src/a.js', chars: keyTokens * 3 }] }), 'abc');
-  const over = at(58100); // body + key file = 58101 = 60000 - F + 1
-  const under = at(58098); // body + key file = 58099 = 60000 - F - 1
-  assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
-  assert.match(verdict(over, rel(MET)).text, /plan visit would be sent 60001 tokens .*; it may be sent 60000$/);
-  assert.deepStrictEqual(verdict(under, rel(MET)), engineMedium);
-  assert.deepStrictEqual(verdict(at(58099), rel(MET)), engineMedium, 'exactly the limit fits');
+test('AC4.1: a medium item whose large key file fits once listed is the engine\'s', () => {
+  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'big.js', chars: 600000 }] }), rel(MET)), engineMedium);
+  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'a.js', chars: 180003 }, { path: 'b.js', chars: 180003 }] }), rel(MET)), engineMedium);
 });
 
-test('#7015 AC6.1 AC6.2: one key file alone over half of a build visit is large; the numbers come from the fixture', () => {
+// F = 900 (brief) + 1000 (conventionChars 3000) + 9 (the list line '- big.js: 999999 characters', 27 chars) = 1909
+const LISTED = (bodyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), 'x'.repeat(bodyTokens * 3));
+
+test('AC4.2: over with every key file listed is large, the words naming the plan visit', () => {
+  const over = LISTED(60001 - 1909);
+  assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
+  assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with its 1 key file(s) listed by path and size (the brief, the conventions and the body); it may be sent 60000');
+  assert.deepStrictEqual(verdict(LISTED(60000 - 1909), rel(MET)), engineMedium, 'exactly the limit fits');
+});
+
+test('AC4.2: with the plan visit raised, over with every key file listed is large, the words naming the task visit', () => {
   const p = structuredClone(proc);
   p.stations.plan.find((s) => s.step === 'write').context = 400000; // the plan visit does not decide here
-  const one = (chars) => MED({ keyFileSizes: [{ path: 'big.js', chars }] });
-  assert.deepStrictEqual(said(verdict(one(180003), rel(MET, p))), ['session', 'large']);
-  assert.match(verdict(one(180003), rel(MET, p)).text, /names big\.js, 60001 tokens alone; a build visit may be sent 60000/);
-  assert.deepStrictEqual(verdict(one(179997), rel(MET, p)), engineMedium);
-  p.fit.charsPerToken = 4; // 45001 tokens: fits, so door.js holds neither 3 nor 180000
-  assert.strictEqual(verdict(one(180003), rel(MET, p)).verdict, 'engine');
+  const taskBrief = p.fit.briefs[shapes.routeSteps(p, 'medium').get('build.task').brief];
+  const over = LISTED(60001 - taskBrief - 1000 - 9);
+  assert.deepStrictEqual(said(verdict(over, rel(MET, p))), ['session', 'large']);
+  assert.strictEqual(verdict(over, rel(MET, p)).text, 'acme/widgets#7\'s task visit would be sent 60001 tokens with its 1 key file(s) listed by path and size (the brief, the conventions and the body); it may be sent 60000');
+  assert.deepStrictEqual(verdict(LISTED(60000 - taskBrief - 1000 - 9), rel(MET, p)), engineMedium);
 });
 
 test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {
