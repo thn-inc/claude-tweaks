@@ -14,8 +14,8 @@
 //
 // Limits are build.task's. A key file is not limited: it is sized (sizeTaskVisit), and a visit that does not fit is split,
 // as plan.js sizes the planner's key files rather than refusing them. A key file too large to send whole goes as a list line
-// (its path and size) under `### Key files listed by path and size`, last of the key-file sections, the largest first (fitKeyFiles,
-// #7195). The card is the handoff card, bounded where it is read.
+// (its path and size) under `### Key files listed by path and size`, last of the key-file sections; the files chosen for listing are the largest, since files go whole smallest first, and the list lines
+// keep the plan's file order (fitKeyFiles, #7195). The card is the handoff card, bounded where it is read.
 const { briefHead, launchVisit, interruptedResult } = require('./build');
 const { checkLimits, materialSections, isEmpty } = require('./worker-material');
 const { sizeVisit, keyFileLines, fitKeyFiles } = require('./visit-size');

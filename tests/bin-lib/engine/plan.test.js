@@ -408,6 +408,13 @@ test('AC1.1: a plan visit over plan.write with whole key files lists the largest
   assert.ok(v.input.text.includes('- big.js: 300000 characters'));
 });
 
+test('AC1.1: several listed files keep the key-file order, beside a whole one', () => {
+  const keyFiles = [{ path: 'z.js', text: 'x'.repeat(300000) }, { path: 'a.js', text: 'AAA' }, { path: 'b.js', text: 'x'.repeat(290000) }];
+  const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles, conventions: [] });
+  assert.ok(r.text.includes('#### a.js\nAAA'));
+  assert.ok(r.text.endsWith('\n\n## Key files listed by path and size\n- z.js: 300000 characters\n- b.js: 290000 characters'), r.text.slice(-200));
+});
+
 test('AC1.2: a plan visit that fits with every file whole is byte-identical to before', () => {
   const brief = 'BRIEF {turns} {tasks}';
   const r = plan.planInput({

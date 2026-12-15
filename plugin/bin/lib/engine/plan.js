@@ -118,7 +118,7 @@ const refuseOver = (verdict) => {
 // output, `conventions` is admit.json's [{ read, text }], `note` the maintainer's note of a change answer at a Plan hold
 // (material.json's, a string or a list as Build's). A convention or a note over its limit refuses the visit (an error with
 // code PLAN_MATERIAL_OVER); the issue is not refused here, the visit's size says whether it fits. A key file too large to send
-// whole goes as a list line (its path and size) under its own heading, the largest first (fitKeyFiles, #7195).
+// whole goes as a list line (its path and size) under its own heading; the files chosen for listing are the largest, since files go whole smallest first, and the list lines keep the key-file order (fitKeyFiles, #7195).
 // The parts add up to the text: each holds its own heading line and the blank line before it, and the line naming the key
 // files the working copy does not hold is a key-file part with no name.
 function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, missing }) {

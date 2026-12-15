@@ -760,6 +760,15 @@ test('AC4.2: with the plan visit raised, over with every key file listed is larg
   assert.deepStrictEqual(said(verdict(over, rel(MET, p))), ['session', 'large']);
   assert.strictEqual(verdict(over, rel(MET, p)).text, 'acme/widgets#7\'s task visit would be sent 60001 tokens with its 1 key file(s) listed by path and size (the brief, the conventions and the body); it may be sent 60000');
   assert.deepStrictEqual(verdict(LISTED(60000 - taskBrief - 1000 - 9), rel(MET, p)), engineMedium);
+  const p4 = structuredClone(p);
+  p4.fit.charsPerToken = 4; // the door reads charsPerToken from the process: the same body is fewer tokens
+  assert.deepStrictEqual(verdict(over, rel(MET, p4)), engineMedium);
+});
+
+test('AC4.2: over with no key files at all is large, the words saying so', () => {
+  const over = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), 'x'.repeat((60001 - 900) * 3));
+  assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
+  assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with no key files (the brief, the conventions and the body); it may be sent 60000');
 });
 
 test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {

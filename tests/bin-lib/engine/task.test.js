@@ -126,6 +126,12 @@ test('AC3.1: a task visit over build.task with whole key files lists the largest
   assert.strictEqual(r.sizes.material['key-file'], 'SHARED-FILE'.length);
 });
 
+test('AC3.1: a missing key file keeps its section in plan order, before the list section', () => {
+  const shared = sharedOf(planOf(FIVE));
+  const r = task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': [{ path: 'src/shared.js', text: 'x'.repeat(300000) }] } });
+  assert.ok(r.text.endsWith('### key-file src/t1.js\n(not in the working copy)\n\n### Key files listed by path and size\n- src/shared.js: 300000 characters\n'), r.text.slice(-250));
+});
+
 test('AC3.1: a task visit that fits with every file whole is byte-identical to before', () => {
   const shared = sharedOf(planOf(FIVE));
   const r = task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': [{ path: 'src/t1.js', text: 'ONE' }, { path: 'src/shared.js', text: 'TWO' }] } });

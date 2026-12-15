@@ -710,7 +710,7 @@ test('a split visit too large to start gives back as large with no launch', asyn
   assert.deepStrictEqual(splitEvents(w), []);
 });
 
-test("AC6 at real sizes: a task whose file makes its build visit too large is split, the split visit listing the file, never its text", async (t) => {
+test("AC6 at real sizes: a task whose convention document makes its build visit too large even with its file listed is split, the split visit listing the file, never its text", async (t) => {
   const w = await mediumAt(t);
   fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(200000)); // too large for a build visit to send whole: it is listed (#7195)
   // a convention only this task's file falls under, over what any build visit may send, so the visit stays too large with that file listed
