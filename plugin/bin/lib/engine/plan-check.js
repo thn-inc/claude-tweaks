@@ -108,7 +108,8 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
 // The parts of one task's build visit (build.task, medium route). The shared part first: the conventions its files fall under,
 // the item's body, then the plan (last, storyboard walk 1); then the task's own part: the task and each file it names
 // (0 characters for a file the working copy does not hold). A key file too large to send whole is not a key-file part but one
-// key-file-list part naming it by path and size, as the task visit sends it (fitKeyFiles, #7195).
+// key-file-list part naming it by path and size (fitKeyFiles, #7195). Each part is sized as its bare text, with no heading,
+// separator or handoff card, so near the limit this is a little under taskInput's own size, which is checked before any launch.
 function taskVisitParts({ proc, plan, task, issue, card, workDir }) {
   const textLength = (t) => (t === null ? 0 : t.length);
   const conventions = keyFileTexts(workDir, conventionsFor(task.files, card.conventions).map((c) => c.read));

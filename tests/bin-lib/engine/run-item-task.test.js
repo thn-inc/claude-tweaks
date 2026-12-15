@@ -61,7 +61,7 @@ test('AC1.1: 5 tasks run 5 build.task visits in plan order, each a new worker na
   const r = await runToTest(w);
   assert.deepStrictEqual([r.end, r.reason], ['tested', null]);
   assert.deepStrictEqual(w.launches.map((l) => l.name), ['task-7-1-1', 'task-7-2-2', 'task-7-3-3', 'task-7-4-4', 'task-7-5-5']);
-  for (const l of w.launches) assert.deepStrictEqual(l.opts.step.tools, ['Read', 'Write', 'Edit', 'Bash']);
+  for (const l of w.launches) assert.deepStrictEqual(l.opts.step.tools, ['Read', 'Grep', 'Write', 'Edit', 'Bash']);
   const started = w.events().filter((e) => e.kind === 'started' && e.station === 'build');
   assert.deepStrictEqual(started.map((e) => [e.step, e.task.n, e.task.of]), [1, 2, 3, 4, 5].map((n) => ['task', n, 5]));
   // a task visit after the branch is pushed reads it against main, as a Build visit does (#6957); the first, which makes it, does not

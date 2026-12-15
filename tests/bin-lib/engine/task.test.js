@@ -182,7 +182,7 @@ test('runTask launches build.task with the given input, named task-{item}-{task}
   assert.strictEqual(o.input, 'THE INPUT');
   assert.strictEqual(o.name, 'task-7-3-5');
   assert.strictEqual(o.step.step, 'task');
-  assert.deepStrictEqual(o.step.tools, ['Read', 'Write', 'Edit', 'Bash']);
+  assert.deepStrictEqual(o.step.tools, ['Read', 'Grep', 'Write', 'Edit', 'Bash']);
   assert.strictEqual(o.startsOnDisk, 5);
   assert.strictEqual(o.testCommand, 'npm test');
   assert.strictEqual(r.name, 'task-7-3-5');
