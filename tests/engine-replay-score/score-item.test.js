@@ -10,7 +10,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { scratchDir } = require('../helpers/tmp-dir');
 const { readText } = require('../helpers/read-skill');
-const { loadProcess, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
+const { loadProcess, routeWorkerSteps, BRIEFS_DIR } = require('../../plugin/bin/lib/engine/shapes');
 const admitMod = require('../../plugin/bin/lib/engine/admit');
 const { scoreItem, scrubOf, passOf, STATIONS, unreplayable } = require('../../tools/engine-replay-score/score-item');
 
@@ -381,6 +381,25 @@ test('AC4.1: each failure is a reason, never a throw', async () => {
   let why;
   try { JSON.parse('not json'); } catch (err) { why = err.message; }
   assert.deepStrictEqual((await score({ launcher: fakeLauncher({ reply: 'not json' }) })).r, { notRun: `the Review worker gave no usable reply in 2 tries (the reply is not JSON: ${why})` });
+});
+
+test("an issue over Build's material limit is scored as a fail that names it, not as not run: no worker starts, nothing is tested or reviewed", async () => {
+  const limit = routeWorkerSteps(PROC, 'small').get('build.implement').material.issue;
+  const { r, launcher, runner } = await score({ issue: `# Fix a\n${'x'.repeat(limit + 1)}\n` });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  const { line } = r;
+  const m = new RegExp(`^issue is (\\d+) characters; the limit is ${limit}$`).exec(line.overLimit);
+  assert.ok(m && Number(m[1]) > limit, line.overLimit);
+  assert.deepStrictEqual([line.pass, line.failed], [false, `the issue is over the material limit (${line.overLimit})`]);
+  assert.deepStrictEqual([line.filesChanged, line.filesBesideMerged, line.findings, line.testsFirstTime, line.testsLastTime], [[], [], null, false, false]);
+  assert.deepStrictEqual([line.held, line.givenBack, line.trips, line.ceilings], [undefined, undefined, 0, 0]);
+  assert.strictEqual(line.mergedTests, 'not laid over: the issue is over the material limit, so no Build worker started');
+  assert.deepStrictEqual([launcher.calls.length, runner.calls.length], [0, 0]);
+});
+
+test('a material kind other than the issue over its limit is still not run', async (t) => {
+  t.mock.method(require('../../plugin/bin/lib/engine/build'), 'runBuild', async () => ({ refused: ['convention'], over: [{ kind: 'convention', size: 5, limit: 4 }] }));
+  assert.deepStrictEqual((await score()).r, { notRun: 'the convention material is over its limit' });
 });
 
 test("Build takes the engine's tries: a done card with no change is tried again from the base, and both tries' tokens count", async () => {
@@ -1146,13 +1165,15 @@ test('parity: a changed test\'s sandbox refusal is one trip, no base comparison 
 
 // passOf: one closed rule over the printed line, five conditions in a fixed order.
 const openDoc = { findings: [{ id: 'f1', where: 'a.js:1', text: 'bad', state: 'open' }] };
-const allFailing = { held: 'x', givenBack: true, ceilings: 1, testsLastTime: false, findings: openDoc };
+const allFailing = { held: 'x', givenBack: true, overLimit: 'issue is 2 characters; the limit is 1', ceilings: 1, testsLastTime: false, findings: openDoc };
 test('AC5.1: passOf pins the order of the five conditions and their exact failed strings', () => {
   const line = { ...allFailing };
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'held: x' });
   delete line.held;
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'given back' });
   line.givenBack = false;
+  assert.deepStrictEqual(passOf(line), { pass: false, failed: 'the issue is over the material limit (issue is 2 characters; the limit is 1)' });
+  delete line.overLimit;
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'a visit ended at the ceiling' });
   line.ceilings = 0;
   assert.deepStrictEqual(passOf(line), { pass: false, failed: 'the Test step failed' });
@@ -1166,6 +1187,7 @@ test('AC9.1: each condition is the one named when it is the first failing one', 
   const ok = { givenBack: false, ceilings: 0, testsLastTime: true, findings: null };
   assert.strictEqual(passOf({ ...ok, held: 'why' }).failed, 'held: why');
   assert.strictEqual(passOf({ ...ok, givenBack: true }).failed, 'given back');
+  assert.strictEqual(passOf({ ...ok, overLimit: 'issue is 2 characters; the limit is 1' }).failed, 'the issue is over the material limit (issue is 2 characters; the limit is 1)');
   assert.strictEqual(passOf({ ...ok, ceilings: 2 }).failed, 'a visit ended at the ceiling');
   assert.strictEqual(passOf({ ...ok, testsLastTime: false }).failed, 'the Test step failed');
   assert.strictEqual(passOf({ ...ok, findings: openDoc }).failed, 'a finding left as is');
