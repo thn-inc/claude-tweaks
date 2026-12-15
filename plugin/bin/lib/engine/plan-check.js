@@ -19,7 +19,7 @@
 //    the medium route's limit; replan; per task in number order, the door's path reason; per task, then per need, a need other
 //    than `other` and other than a `github` need no done-when line depends on; the size of every task; else passed.
 const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
-const { sizeVisit } = require('./visit-size');
+const { sizeVisit, keyFileLines, fitKeyFiles } = require('./visit-size');
 const { keyFileTexts, planStep, planSha } = require('./plan');
 const { conventionsFor } = require('./paths');
 const { canonicalPath } = require('../issues/blast-radius');
@@ -107,22 +107,32 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
 
 // The parts of one task's build visit (build.task, medium route). The shared part first: the conventions its files fall under,
 // the item's body, then the plan (last, storyboard walk 1); then the task's own part: the task and each file it names
-// (0 characters for a file the working copy does not hold).
-function taskVisitParts({ plan, task, issue, card, workDir }) {
+// (0 characters for a file the working copy does not hold). A key file too large to send whole is not a key-file part but one
+// key-file-list part naming it by path and size, as the task visit sends it (fitKeyFiles, #7195).
+function taskVisitParts({ proc, plan, task, issue, card, workDir }) {
   const textLength = (t) => (t === null ? 0 : t.length);
   const conventions = keyFileTexts(workDir, conventionsFor(task.files, card.conventions).map((c) => c.read));
-  return [
+  const head = [
     ...conventions.map((c) => ({ kind: 'convention', chars: textLength(c.text) })),
     { kind: 'issue', chars: issue.length },
     { kind: 'plan', chars: JSON.stringify(plan).length },
     { kind: 'task', chars: JSON.stringify(task).length },
-    ...keyFileTexts(workDir, task.files).map((f) => ({ kind: 'key-file', chars: textLength(f.text) })),
   ];
+  const entries = keyFileTexts(workDir, task.files).map((f) => ({ path: f.path, chars: f.text === null ? null : f.text.length }));
+  const keyParts = (listed) => {
+    const out = entries.filter((e) => !listed.includes(e)).map((e) => ({ kind: 'key-file', chars: e.chars === null ? 0 : e.chars }));
+    if (listed.length > 0) out.push({ kind: 'key-file-list', chars: keyFileLines(listed).length });
+    return out;
+  };
+  const { listed } = fitKeyFiles({
+    proc, route: 'medium', step: 'build.task', parts: head, files: entries.filter((e) => e.chars !== null), piecesOf: (whole, listedNow) => keyParts(listedNow),
+  });
+  return [...head, ...keyParts(listed)];
 }
 
 // -> (task, plan) => sizeVisit's { tokens, byPart, holds, may, fits } for that task's build visit: checkPlan's sizeOfTask.
 const sizeOfTaskFor = ({ proc, issue, card, workDir }) => (task, plan) =>
-  sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ plan, task, issue, card, workDir }) });
+  sizeVisit({ proc, route: 'medium', step: 'build.task', parts: taskVisitParts({ proc, plan, task, issue, card, workDir }) });
 
 // A replan verdict's material and plan end, for run-item's planCheckPhase and the replay harness alike: `text` is what the
 // last plan missed (each done-when line no task holds, then each task that names no file), kept within plan.write's `missing`

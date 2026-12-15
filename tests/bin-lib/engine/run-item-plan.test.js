@@ -712,7 +712,12 @@ test('a split visit too large to start gives back as large with no launch', asyn
 
 test("AC6 at real sizes: a task whose file makes its build visit too large is split, the split visit listing the file, never its text", async (t) => {
   const w = await mediumAt(t);
-  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(200000)); // over 66,000 tokens: no build visit may be sent it
+  fs.writeFileSync(path.join(w.workDir, 'src', 'big.js'), 'x'.repeat(200000)); // too large for a build visit to send whole: it is listed (#7195)
+  // a convention only this task's file falls under, over what any build visit may send, so the visit stays too large with that file listed
+  fs.mkdirSync(path.join(w.workDir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(w.workDir, 'docs', 'huge.md'), 'y'.repeat(200000));
+  const was = checkpointMod.readAdmit(w.itemDir);
+  checkpointMod.writeAdmit(w.itemDir, { ...was, projectCard: { ...was.projectCard, conventions: [...(was.projectCard.conventions || []), { paths: ['src/big.js'], read: 'docs/huge.md' }] } });
   const thePlan = withTask2({ files: ['src/big.js'] });
   const admitted = checkpointMod.readAdmit(w.itemDir);
   const sizeOf = planCheckMod.sizeOfTaskFor({ proc, issue: admitted.issue.body, card: admitted.projectCard, workDir: w.workDir });

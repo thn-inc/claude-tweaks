@@ -189,6 +189,24 @@ test("taskVisitParts: the shared part is convention, issue, plan; the task's own
   assert.deepStrictEqual(size.byPart.map((p) => p.kind), parts.map((p) => p.kind));
 });
 
+test('taskVisitParts: a key file too large for a build visit is one key-file-list part, and sizeOfTaskFor fits', (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-check-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(workDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(workDir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(workDir, 'src', 'a.js'), 'const a = 1;\n');
+  fs.writeFileSync(path.join(workDir, 'src', 'big.js'), 'x'.repeat(300000));
+  fs.writeFileSync(path.join(workDir, 'docs', 'style.md'), 'Write it plainly.\n');
+  const plan = aPlan(2, { 1: { files: ['src/a.js', 'src/big.js'] } });
+  const task = plan.tasks[0];
+  const withConv = { screens: [], conventions: [{ paths: ['src/**'], read: 'docs/style.md' }] };
+  const issue = 'A medium thing.';
+  const parts = taskVisitParts({ proc, plan, task, issue, card: withConv, workDir });
+  assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file-list']);
+  assert.strictEqual(parts[5].chars, '- src/big.js: 300000 characters'.length);
+  assert.strictEqual(sizeOfTaskFor({ proc, issue, card: withConv, workDir })(task, plan).fits, true);
+});
+
 test('AC12.1 (pure): checkPlan reads no file and calls only its injected functions', (t) => {
   const reads = ['readFileSync', 'statSync', 'existsSync', 'openSync'].map((m) => t.mock.method(fs, m));
   let sized = 0;

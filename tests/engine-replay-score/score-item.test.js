@@ -1360,12 +1360,13 @@ const splitsOf = (l) => l.calls.filter((c) => c.name.startsWith('split-'));
 const planCheckMod = require('../../plugin/bin/lib/engine/plan-check');
 const taskMod = require('../../plugin/bin/lib/engine/task');
 const planMod = require('../../plugin/bin/lib/engine/plan');
-// An item whose one task names three 56000-character files and a 15000-character convention (the plan visit refuses one over 16000) they map to: its build visit (the conventions, the
-// issue, the plan, the task and its files) does not fit, the split visit (no conventions, no issue) does.
+// An item whose one task names three 56000-character files, two of them under a 100000-character convention each (the plan visit, which only reads the convention of the issue's key file src/a.js,
+// never sees them): its build visit (the conventions, the issue, the plan, the task and its files, any file too large to send listed) does not fit, the split visit (no conventions, no issue) does,
+// and each task of a split of it (one convention at most) does.
 const BIG = `${'x'.repeat(79)}\n`.repeat(700); // 56000 characters in short lines, so Build's appended line makes a small diff
 const BIG_ISSUE = '# Fix a\nChange it.\n\n## Key Files\n- `src/a.js`\n';
-const BIG_CARD = { ...CARD, conventions: [{ paths: ['src/a.js'], read: 'docs/conv.md' }] };
-const bigFixture = () => fixture({ files: { 'src/b.js': BIG, 'src/c.js': BIG, 'src/a.js': BIG, 'docs/conv.md': 'c'.repeat(15000) } });
+const BIG_CARD = { ...CARD, conventions: [{ paths: ['src/b.js'], read: 'docs/conv-b.md' }, { paths: ['src/c.js'], read: 'docs/conv-c.md' }] };
+const bigFixture = () => fixture({ files: { 'src/b.js': BIG, 'src/c.js': BIG, 'src/a.js': BIG, 'docs/conv-b.md': 'c'.repeat(100000), 'docs/conv-c.md': 'd'.repeat(100000) } });
 const BIG_PLAN = { v: 1, tasks: [{ n: 1, title: 'Edit all', files: ['src/a.js', 'src/b.js', 'src/c.js'], doneWhen: [], tests: [], after: [], needs: [] }] };
 const task = (n, files) => ({ n, title: `Edit ${n}`, files, doneWhen: [], tests: [], after: [], needs: [] });
 
