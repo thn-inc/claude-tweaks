@@ -53,6 +53,35 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.198.0](https://github.com/thn-inc/claude-tweaks/compare/v6.197.0...v6.198.0) (2026-12-15)
+
+
+### Features
+
+* Acceptance comment on the medium route ([#7025](https://github.com/thn-inc/claude-tweaks/issues/7025)) ([b8f8544](https://github.com/thn-inc/claude-tweaks/commit/b8f8544c79cab6c1b553ac183b6dd8e441158da3))
+* Edit left for the maintainer ([#7019](https://github.com/thn-inc/claude-tweaks/issues/7019)) ([bfb256d](https://github.com/thn-inc/claude-tweaks/commit/bfb256dbac4208b11a1171df9b51ce570d3ebdb1))
+* Engine closes the parent of an order ([#7027](https://github.com/thn-inc/claude-tweaks/issues/7027)) ([1f59959](https://github.com/thn-inc/claude-tweaks/commit/1f59959cb792c1791828b456c524d5041a365953))
+* Engine comment on the setting pull request ([#7030](https://github.com/thn-inc/claude-tweaks/issues/7030)) ([675433c](https://github.com/thn-inc/claude-tweaks/commit/675433cd63b6883e2647b61a6c1dc4c26f10329e))
+* Engine sandbox check in claude-tweaks ([#7004](https://github.com/thn-inc/claude-tweaks/issues/7004)) ([3061b69](https://github.com/thn-inc/claude-tweaks/commit/3061b69cf4d9ae843a326d7b13a5911c52bc8678))
+* Engine status shows what waits for a pull ([#7028](https://github.com/thn-inc/claude-tweaks/issues/7028)) ([2875457](https://github.com/thn-inc/claude-tweaks/commit/2875457dea7778df1424b54d193517ff0629c2c1))
+* Failing tests run on the fix pull request ([#7002](https://github.com/thn-inc/claude-tweaks/issues/7002)) ([ce38af4](https://github.com/thn-inc/claude-tweaks/commit/ce38af4d3347c242bb914dc02225524e98f8eb4f))
+* Give back act ([#7017](https://github.com/thn-inc/claude-tweaks/issues/7017)) ([0a09f3b](https://github.com/thn-inc/claude-tweaks/commit/0a09f3be05f4ca64e3360f7728ff491944622ba5))
+* Giving back on a Needs line ([#7018](https://github.com/thn-inc/claude-tweaks/issues/7018)) ([01342a9](https://github.com/thn-inc/claude-tweaks/commit/01342a95e8b638f42afbe5f0fd37cbda1890687f))
+* Issue for a failing base ([#7001](https://github.com/thn-inc/claude-tweaks/issues/7001)) ([1f0547f](https://github.com/thn-inc/claude-tweaks/commit/1f0547f31930c321564cdeee8441eb0356cc11b6))
+* New door reasons behind the setting line ([#7015](https://github.com/thn-inc/claude-tweaks/issues/7015)) ([6a3cb28](https://github.com/thn-inc/claude-tweaks/commit/6a3cb2805a2815b49967857bdd028ccb2419bc6c))
+* One task a visit ([#7023](https://github.com/thn-inc/claude-tweaks/issues/7023)) ([774e583](https://github.com/thn-inc/claude-tweaks/commit/774e5838a5f8702e27af517d5cad4484b49c2c26))
+* Plan check and the planner split ([#7022](https://github.com/thn-inc/claude-tweaks/issues/7022)) ([c3ff636](https://github.com/thn-inc/claude-tweaks/commit/c3ff636a8985935874a2affece9e19a8e96ed3c3))
+* Planner visit and its plan ([#7021](https://github.com/thn-inc/claude-tweaks/issues/7021)) ([449f2d7](https://github.com/thn-inc/claude-tweaks/commit/449f2d78730b27f7e8fac42be9d567920b0a20de))
+* Queue calls the door ([#7013](https://github.com/thn-inc/claude-tweaks/issues/7013)) ([3c79c64](https://github.com/thn-inc/claude-tweaks/commit/3c79c64dfd8eeb622c94efed8c8e53efce53ae3f))
+* Report by route and for the door ([#7029](https://github.com/thn-inc/claude-tweaks/issues/7029)) ([#7029](https://github.com/thn-inc/claude-tweaks/issues/7029)) ([ff7b0db](https://github.com/thn-inc/claude-tweaks/commit/ff7b0db236a6b1dae9b0bd7939fda2b68c138342))
+* Review reads sized to the plan ([#7024](https://github.com/thn-inc/claude-tweaks/issues/7024)) ([d4eb685](https://github.com/thn-inc/claude-tweaks/commit/d4eb685c2baa8e0e880b82f9d1d577b167b27b93))
+* Routes as data and the size of every visit ([#7014](https://github.com/thn-inc/claude-tweaks/issues/7014)) ([6d08e4c](https://github.com/thn-inc/claude-tweaks/commit/6d08e4c8a93ccd93f192f3a0a055d00979f133b4))
+
+
+### Bug Fixes
+
+* Session queue's door believes a write-access given-back comment ([#7116](https://github.com/thn-inc/claude-tweaks/issues/7116)) ([6f87372](https://github.com/thn-inc/claude-tweaks/commit/6f87372de03250855e7f2d9d5e4f8edaa11886d1))
+
 ## [6.197.0](https://github.com/thn-inc/claude-tweaks/compare/v6.196.0...v6.197.0) (2026-12-13)
 
 
