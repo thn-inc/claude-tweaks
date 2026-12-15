@@ -20,6 +20,8 @@
 //    `conventionChars` are null when an early mark decided, `conventionChars` also null for a screen-path item;
 //    `granted`, `setAside` and `editLeft` are false, with no read of the labels' history, for an issue that is not OPEN or not ready;
 //    body-too-long (line off) is an early mark (skipped when `release` is null, as is too-long).
+//  - The given-back comment (`facts.givenBack`) is believed from the engine's own login; a client with `knowsEngine === false` (the session door)
+//    believes the author of a marker comment who has write access instead (#7116), through admin-labels.js's commentWriteAccess.
 //  - This file requires nothing that spawns: the reader's GitHub-reading modules load lazily, through lib(). gatherDoor reads
 //    the facts in two stages (the early marks, then the card only if none decided); readDoorFacts is its facts-only face.
 const { routeWorkerSteps, routeSteps, parseProjectCard, validateProjectCard } = require('./shapes');
@@ -68,6 +70,7 @@ function lib() {
       issueLabelState: labels.issueLabelState,
       engineLabelState: labels.engineLabelState,
       engineMatcher: require('./pulls').engineMatcher,
+      commentWriteAccess: labels.commentWriteAccess,
       unreadableError: labels.unreadableError,
       issueEvents: require('./pulls').issueEvents,
       comments: require('./pulls').comments,
@@ -427,18 +430,19 @@ function readSetting(github, slug) {
   return { ...settingOf(flat, false), flat, policyRead: read }; // `flat`: what was parsed, for a caller that hands it on as gatherDoor's `policy`
 }
 
-// The newest comment of the engine's own whose last non-empty line is this issue's given-back marker -> { id, body, at } | null (`at`: its createdAt).
-// A failed read throws GithubError.
-function readGivenBackComment(github, slug, number) {
-  const { comments, engineMatcher, markerNeed, lastLine } = lib();
+// The newest comment whose last non-empty line is this issue's given-back marker and whose author is believed -> { id, body, at } | null
+// (`at`: its createdAt). The engine's client believes the engine's own login; a client that cannot know it (`knowsEngine === false`, the
+// session door) believes an author with write access (#7116). A newer marker nobody believes does not hide an older one that is believed.
+// The two lanes can disagree on a marker a write-access person wrote by hand (the session door believes it, the engine's does not);
+// the claim mark, read first in both lanes, settles which one builds. A failed read, or a permission that cannot be read, throws GithubError.
+function readGivenBackComment(github, slug, number, permissions = new Map()) {
+  const { comments, engineMatcher, commentWriteAccess, markerNeed, lastLine } = lib();
   const isMine = engineMatcher(github, slug);
+  const trusted = github.knowsEngine === false ? commentWriteAccess({ github, slug, number, permissions }) : (c) => isMine(c.login);
   const repoName = slug.split('/')[1];
-  let found = null;
-  for (const c of comments(github, slug, number)) {
-    if (!isMine(c.login) || markerNeed(lastLine(c.body), repoName, number) === null) continue;
-    if (found === null || c.id > found.id) found = { id: c.id, body: c.body, at: c.createdAt };
-  }
-  return found;
+  const marked = comments(github, slug, number).filter((c) => markerNeed(lastLine(c.body), repoName, number) !== null).sort((a, b) => b.id - a.id);
+  for (const c of marked) if (trusted(c)) return { id: c.id, body: c.body, at: c.createdAt };
+  return null;
 }
 
 // Everything the verdict reads, read at the head of main in two stages: the marks that need no card, then (only when none of
@@ -488,7 +492,7 @@ function gatherDoor({ github, slug, number, permissions = new Map(), host, machi
   let rel = release;
   if (rel === undefined) rel = proc === undefined ? null : { process: proc };
   if (!everything && beforeComments(facts, rel) !== null) return out; // marks before the given-back comment decided: the comments are not read
-  facts.givenBack = readGivenBackComment(github, slug, number);
+  facts.givenBack = readGivenBackComment(github, slug, number, permissions);
   if (!everything && early(facts, rel) !== null) return out; // decided before the card: nothing of the repository is read for it (`everything`: engine status --order reads the comments and the card stage whatever the early marks say)
 
   // the card stage: a fault of the card or a convention document is the repository's setup, never the item's

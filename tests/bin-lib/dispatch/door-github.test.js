@@ -203,6 +203,7 @@ test('isEngine and engineMatcher answer false: the session cannot know the engin
   const c = createDoorGithub({ gh: () => '' });
   assert.strictEqual(c.isEngine('someone', 'o/r'), false);
   assert.strictEqual(c.engineMatcher('o/r')('someone'), false);
+  assert.strictEqual(c.knowsEngine, false);
 });
 
 test('door-github.js loads neither admit.js nor child_process', () => {

@@ -87,7 +87,8 @@ function createDoorGithub({ gh }) {
   }
 
   // The session cannot know the engine's login, and the door's label counts (auto:build, set-aside) are an admin's, never the engine's.
-  return { issue, api, fileAtMain, fileSizeAtMain, isEngine: () => false, engineMatcher: () => () => false };
+  // `knowsEngine: false` tells the door so: it then believes a given-back comment from an author with write access (#7116), not the engine's login.
+  return { issue, api, fileAtMain, fileSizeAtMain, isEngine: () => false, engineMatcher: () => () => false, knowsEngine: false };
 }
 
 // One read per slug and path per client: the door's own cachedFiles (door.js loads nothing that spawns, but it is required on first use).

@@ -615,6 +615,66 @@ test('AC5.4: two engine comments with the marker match once, the newest kept', (
   assert.deepStrictEqual([f.givenBack.id, verdict(f, RELEASE).reason], [300, 'given-back']);
 });
 
+// #7116: the session door (a client that cannot know the engine's login) believes a marker comment whose author has write access
+const sessionWorld = (opts) => { const w = world(opts); w.github.knowsEngine = false; w.github.engineMatcher = () => () => false; w.github.isEngine = () => false; return w; };
+
+test('AC1.1: the session door believes a marker comment by a User with write, maintain or admin', () => {
+  for (const p of ['write', 'maintain', 'admin']) {
+    const w = note(sessionWorld({ permissions: { 'build-admin': 'admin', maint: p } }), GB(), { login: 'maint', type: 'User' });
+    assert.deepStrictEqual(seen(w), ['session', 'given-back'], p);
+  }
+});
+
+test('AC2.1: a marker comment by a User with triage, read or none is ignored', () => {
+  for (const p of ['triage', 'read', 'none']) {
+    const w = note(sessionWorld({ permissions: { 'build-admin': 'admin', drive: p } }), GB(), { login: 'drive', type: 'User' });
+    assert.strictEqual(read(w).givenBack, null, p);
+    assert.deepStrictEqual(seen(w), ['engine', 'small'], p);
+  }
+});
+
+test('AC3.1 AC3.2: a Bot is believed only with its own App holding contents: write', () => {
+  const app = (slug, contents) => ({ slug, permissions: { contents, issues: 'write' } });
+  const believed = note(sessionWorld(), GB(), { login: 'hub[bot]', type: 'Bot', app: app('hub', 'write') });
+  assert.deepStrictEqual(seen(believed), ['session', 'given-back']);
+  for (const [name, o] of [['no app', {}], ['another slug', { app: app('other', 'write') }], ['contents read', { app: app('hub', 'read') }], ['no contents', { app: { slug: 'hub', permissions: {} } }]]) {
+    assert.strictEqual(read(note(sessionWorld(), GB(), { login: 'hub[bot]', type: 'Bot', ...o })).givenBack, null, name);
+  }
+  assert.strictEqual(believed.apiCalls.filter((a) => /collaborators\/hub/.test(a[0])).length, 0, 'a Bot asks for no collaborator permission');
+});
+
+test('AC4.1: a marker comment by a User whose permission cannot be read throws a GithubError naming the login', () => {
+  const w = note(sessionWorld({ permissions: { 'build-admin': 'admin', ghost: 'down' } }), GB(), { login: 'ghost', type: 'User' });
+  assert.throws(() => read(w), (e) => e instanceof GithubError && /given-back comment of acme\/widgets#7/.test(e.message) && /ghost/.test(e.message));
+});
+
+test('AC5.1: comments without the marker ask for no permission', () => {
+  const w = sessionWorld({ permissions: { 'build-admin': 'admin', a: 'down', b: 'down', c: 'down' } });
+  for (const login of ['a', 'b', 'c']) w.comments.push({ number: 7, id: 500 + w.comments.length, login, type: 'User', body: 'just a remark' });
+  assert.strictEqual(read(w).givenBack, null);
+  assert.strictEqual(w.apiCalls.filter((a) => /collaborators\/(a|b|c)\/permission$/.test(a[0])).length, 0);
+});
+
+test('AC6.1: one permission read serves a login that labels and comments, across records in one permissions map', () => {
+  const w = note(sessionWorld(), GB(), { login: 'build-admin', type: 'User' }); // build-admin granted auto:build and wrote the marker
+  w.issues.set(8, goodIssue({ number: 8 }));
+  w.comments.push({ number: 8, id: 900, login: 'build-admin', type: 'User', body: `x\n\n${GB('network', 'widgets', 8)}` });
+  const permissions = new Map();
+  for (const n of [7, 8]) read(w, { number: n, permissions });
+  assert.strictEqual(w.apiCalls.filter((a) => /collaborators\/build-admin\/permission$/.test(a[0])).length, 1);
+});
+
+test('a newer untrusted marker does not hide an older believed one', () => {
+  const w = note(note(sessionWorld({ permissions: { 'build-admin': 'admin', maint: 'write', drive: 'read' } }), GB(), { login: 'maint', type: 'User', id: 100 }), GB(), { login: 'drive', type: 'User', id: 200 });
+  assert.strictEqual(read(w).givenBack.id, 100);
+});
+
+test('AC8.1: a client without knowsEngine: false still believes only its engineMatcher', () => {
+  const w = note(world({ permissions: { 'build-admin': 'admin', maint: 'admin' } }), GB(), { login: 'maint', type: 'User' });
+  assert.strictEqual(read(w).givenBack, null);
+  assert.deepStrictEqual(seen(note(world(), GB())), ['session', 'given-back']);
+});
+
 test('mark 5 before mark 6: an issue with the failing-base body marker and a given-back comment is failing-base', () => {
   const w = note(withIssue(world(), { body: `A body.\n${MARKER}\n` }), GB());
   assert.deepStrictEqual(seen(w), ['session', 'failing-base']);

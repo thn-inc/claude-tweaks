@@ -10,6 +10,7 @@
 //   grantStates({ github, slug, numbers, labels, ... }) the states of labels on many issues, fifty per GraphQL call
 //   noticeNotCounted(say, number, label, state, seen)   one line per change that was not counted
 //   grantVerdict(build, merge)                           'unreadable' | 'granted' | 'ungranted' from one issue's two grant states
+//   commentWriteAccess({ github, slug, number, permissions })  (comment) => whether the comment's author has write access (#7116)
 const { GithubError } = require('./claim');
 const { oneLine } = require('./files');
 const pulls = require('./pulls');
@@ -78,8 +79,8 @@ function engineLabelState(events, label, isEngine) {
   return { on: false, at: null };
 }
 
-// `what` names the label's role in the text: the grant by default.
-const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`) => new GithubError(`the ${what} of ${slug}#${number}`, `the labeler's permission could not be read (${oneLine(String(login))})`);
+// `what` names the label's role in the text: the grant by default. `who` names the account's role: the labeler by default.
+const unreadableError = (slug, number, login, what = `${BUILD_LABEL} grant`, who = 'labeler') => new GithubError(`the ${what} of ${slug}#${number}`, `the ${who}'s permission could not be read (${oneLine(String(login))})`);
 
 // The state of one label on one issue (labelState), read from its events. `permissions` (a Map of login -> permission) caches
 // reads across issues; a null is cached too, so a login is asked once. A labeler whose permission cannot be read sets `unreadable`;
@@ -100,6 +101,27 @@ function cachedPermission(github, slug, permissions) {
   return (login) => {
     if (!permissions.has(login)) permissions.set(login, pulls.permissionOf(github, slug, login));
     return permissions.get(login);
+  };
+}
+
+// Whether a comment's author has write access, for a client that cannot know the engine's login (#7116, the session door). A Bot
+// has it when it posted as its own App (the login, one `[bot]` stripped, is the App's slug) and that App holds contents: write;
+// a User has it when their collaborator permission is admin, maintain or write, and an unreadable permission throws. Any other
+// type, or a User with no login, has none. Share `permissions` (a Map) with the grant reads so a login is asked once.
+// A Bot is never asked the collaborator read: it answers `none` for every App, so the engine's hub-path comments would never be
+// believed. An App can comment here only once an admin installs it on this repository, which is what its own permissions rest on.
+function commentWriteAccess({ github, slug, number, permissions = new Map() }) {
+  const permissionOf = cachedPermission(github, slug, permissions);
+  return (comment) => {
+    if (comment.type === 'Bot') {
+      const app = comment.app;
+      return !!app && typeof comment.login === 'string' && comment.login.replace(/\[bot\]$/, '') === app.slug
+        && !!app.permissions && app.permissions.contents === 'write';
+    }
+    if (comment.type !== 'User' || typeof comment.login !== 'string' || comment.login === '') return false;
+    const p = permissionOf(comment.login);
+    if (p === null || p === undefined) throw unreadableError(slug, number, comment.login, 'given-back comment', 'commenter');
+    return p === 'admin' || p === 'maintain' || p === 'write';
   };
 }
 
@@ -177,4 +199,4 @@ function noticeNotCounted(say, number, label, state, seen = moduleSeen) {
   say(`#${number}  ${label} was ${newest.event === 'labeled' ? 'put on' : 'taken off'} by ${who}${comma} who has no admin rights: not counted`);
 }
 
-module.exports = { labelState, engineLabelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted };
+module.exports = { labelState, engineLabelState, issueLabelState, buildGrant, unreadableError, grantStates, grantVerdict, noticeNotCounted, commentWriteAccess };

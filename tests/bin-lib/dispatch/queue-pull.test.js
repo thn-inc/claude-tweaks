@@ -4417,6 +4417,30 @@ test('AC3.2: a policy file that exists but cannot be read or does not parse -> o
   }
 });
 
+test('AC7.1: with engine-takes-small on, a small record given back by a write-access author gets no engine-small entry', () => {
+  const marker = '<!-- engine-given-back widgets#9101 network -->';
+  const { gh } = fakeDoorGh({
+    commentsOf: (n) => (n === 9101 ? `${JSON.stringify({ id: 1, user: { login: 'maint', type: 'User' }, body: `given back\n\n${marker}`, created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z' })}\n` : ''),
+    permissionOf: (login) => ({ 'build-admin': 'admin', maint: 'write' })[login] || null,
+  });
+  const reader = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW }));
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader });
+  assert.deepEqual(entriesOf(r, 'engine-small'), []);
+  assert.equal(r.stderr, '');
+});
+
+test('AC4.1: a given-back marker whose author\'s permission cannot be read leaves the record unread', () => {
+  const marker = '<!-- engine-given-back widgets#9101 network -->';
+  const { gh } = fakeDoorGh({
+    commentsOf: (n) => (n === 9101 ? `${JSON.stringify({ id: 1, user: { login: 'ghost', type: 'User' }, body: `given back\n\n${marker}`, created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z' })}\n` : ''),
+    permissionOf: (login) => ({ 'build-admin': 'admin' })[login] || null,
+  });
+  const reader = withoutIdentityCache(() => engineSmall.doorReader({ gh, proc: PROC, now: () => doorWorld.NOW }));
+  const r = engineSmallPull({ groups: FIVE_GROUPS.slice(0, 1), reader });
+  assert.deepEqual(entriesOf(r, 'engine-small'), [waitsEntry(9101, 'unread')]);
+  assert.deepEqual(r.errs, [UNREAD_WARNING(1)]);
+});
+
 test('AC4.1: unread items wait, are not drained, and are counted once', () => {
   const read = worldReader(fiveWorld());
   const reader = (n) => {
@@ -4544,7 +4568,7 @@ test('engine-small: a doorClient that throws leaves every in-line record unread,
 
 // A fake gh answering every read doorReader makes for in-line, admin-granted, size:low records (`bodyOf(n)` gives each body);
 // every call is kept as one joined argv line.
-function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n' } = {}) {
+function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n', commentsOf = () => '', permissionOf = (login) => (login === 'build-admin' ? 'admin' : null) } = {}) {
   const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
   const notFound = () => { throw Object.assign(new Error('Command failed: gh'), { stderr: 'gh: Not Found (HTTP 404)\n', stdout: '' }); };
   const calls = [];
@@ -4558,8 +4582,9 @@ function fakeDoorGh({ bodyOf = () => 'A body.\n\n### Key Files\n\n- `src/a.js`\n
       return JSON.stringify({ data: { repository: { issue: { number, title: `t${number}`, body: bodyOf(number), state: 'OPEN', author: { login: 'a' }, labels: { nodes: SMALL_LABELS.map((name) => ({ name })) }, parent: null, subIssues: { totalCount: 0 }, blockedBy: { totalCount: 0, nodes: [] } } } } });
     }
     if (/\/issues\/\d+\/events$/.test(what)) return `${JSON.stringify({ id: 1, event: 'labeled', label: { name: 'auto:build' }, actor: { login: 'build-admin', type: 'User' }, created_at: '2026-12-01T09:00:00Z' })}\n`;
-    if (/\/issues\/\d+\/comments$/.test(what)) return ''; // the door's given-back read (#7017): no engine comment
-    if (/\/collaborators\/build-admin\/permission$/.test(what)) return JSON.stringify({ permission: 'admin' });
+    if (/\/issues\/\d+\/comments$/.test(what)) return commentsOf(Number(/\/issues\/(\d+)\/comments$/.exec(what)[1])); // the door's given-back read (#7017): no engine comment by default
+    const perm = /\/collaborators\/([^/]+)\/permission$/.exec(what);
+    if (perm) { const permission = permissionOf(perm[1]); return permission ? JSON.stringify({ permission }) : notFound(); }
     if (/^repos\/[^/]+\/[^/]+$/.test(what)) return 'main\n';
     if (what.includes('/contents/.claude-tweaks/project-card.yml?')) return JSON.stringify({ type: 'file', encoding: 'base64', content: b64(doorWorld.CARD), sha: 'abcdef0123456789' });
     if (what.includes('/contents/')) return notFound(); // claims, the policy file: absent
