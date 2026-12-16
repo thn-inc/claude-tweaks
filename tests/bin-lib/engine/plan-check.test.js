@@ -10,6 +10,7 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
 const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
 const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
+const { taskInput } = require('../../../plugin/bin/lib/engine/task');
 const { keyFileEntry } = require('../../../plugin/bin/lib/engine/visit-size');
 
 const proc = shapes.loadProcess();
@@ -205,7 +206,7 @@ test('taskVisitParts: a key file too large for a build visit is a key-file part 
   const parts = taskVisitParts({ proc, plan, task, issue, card: withConv, workDir });
   assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file']);
   assert.strictEqual(parts[5].chars, keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: 'x'.repeat(300000) }).body.length);
-  const sent = require('../../../plugin/bin/lib/engine/task').taskInput({ proc, shared: 'S', task: { files: ['src/big.js'] }, material: { 'key-file': [{ path: 'src/big.js', text: 'x'.repeat(300000) }] } });
+  const sent = taskInput({ proc, shared: 'S', task: { files: ['src/big.js'] }, material: { 'key-file': [{ path: 'src/big.js', text: 'x'.repeat(300000) }] } });
   assert.strictEqual(parts[5].chars, sent.sizes.material['key-file'], 'the plan check sizes the file as taskInput sends it');
   assert.strictEqual(sizeOfTaskFor({ proc, issue, card: withConv, workDir })(task, plan).fits, true);
 });

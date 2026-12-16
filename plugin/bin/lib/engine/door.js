@@ -31,7 +31,7 @@ const { hasBaseFailedMarker } = require('./base-failed-marker');
 const { LABELS, TIERS } = require('../issues/record-vocabulary');
 const { findSection } = require('../markdown-blocks');
 const { routeVerdict } = require('./stamps');
-const { fitKeyFiles, keyFileLines } = require('./visit-size');
+const { sizeVisit, keyFileBound } = require('./visit-size');
 
 const SMALL = `size:${TIERS[0]}`; // the record vocabulary's smallest size (size:low)
 const REASONS = Object.freeze(['edit-left', 'blocked', 'part-not-merged', 'failing-base', 'given-back', 'not-small', 'set-aside', 'part-of-an-order', 'body-too-long', 'screen-path', 'no-write-path', 'scored-file', 'conventions-too-long', 'large']);
@@ -237,8 +237,9 @@ function conventionsTooLong(facts, release, ctx) {
 }
 
 // The medium route's limit: the plan visit and the build task visit each send the brief, the conventions, the body and the key files; a key
-// file too large to send whole goes as a list line (its path and size), so an item is large only when a visit is over with every key file
-// listed (#7195). Each is sized by visit-size from the process data, so no number lives here. A file GitHub gave no size for is too large.
+// file over limits.keyFileWhole goes as an outline of bounded size (#7198), so a file's size only matters up to that bound, and an item is large
+// when a visit is over with every key file at its bound. Each is sized by visit-size from the process data, so no number lives here. A file
+// GitHub gave no size for is too large.
 function tooLarge(facts, release, ctx) {
   const sizes = facts.keyFileSizes;
   if (!Array.isArray(sizes)) throw new TypeError('the facts hold no key-file sizes: the reader reads them for a medium item behind the setting line');
@@ -246,19 +247,19 @@ function tooLarge(facts, release, ctx) {
   for (const { path: file, chars } of sizes) {
     if (chars === null) return session('large', `${ctx.where} names ${oneLine(file)}, a file GitHub gives no size for`);
   }
-  const listedWords = sizes.length === 0 ? 'with no key files' : `with its ${sizes.length} key file(s) listed by path and size`;
+  const { keyFileWhole } = proc.limits.medium;
+  const keyFileWords = sizes.length === 0 ? 'with no key files' : `with its ${sizes.length} key file(s), any over ${keyFileWhole} characters as an outline`;
   for (const [step, name] of [['plan.write', 'plan'], ['build.task', 'task']]) {
     const brief = routeSteps(proc, 'medium').get(step).brief;
-    const { size } = fitKeyFiles({
+    const size = sizeVisit({
       proc, route: 'medium', step,
       parts: [
         { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
         { kind: 'issue', chars: facts.issue.body.length },
+        ...sizes.map((f) => ({ kind: 'key-file', chars: keyFileBound({ limits: proc.limits.medium, path: f.path, chars: f.chars }) })),
       ],
-      files: sizes,
-      piecesOf: (whole, listed) => [...whole.map((w) => ({ kind: 'key-file', chars: w.chars })), { kind: 'key-file-list', chars: keyFileLines(listed).length }],
     });
-    if (!size.fits) return session('large', `${ctx.where}'s ${name} visit would be sent ${size.tokens} tokens ${listedWords} (the brief, the conventions and the body); it may be sent ${size.may}`);
+    if (!size.fits) return session('large', `${ctx.where}'s ${name} visit would be sent ${size.tokens} tokens ${keyFileWords} (the brief, the conventions and the body); it may be sent ${size.may}`);
   }
   return null;
 }

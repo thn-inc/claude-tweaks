@@ -7,6 +7,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const door = require(path.join(LIB, 'engine', 'door'));
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const { verdict, REASONS, REASON_WORDS } = door;
+const { keyFileBound } = require(path.join(LIB, 'engine', 'visit-size'));
 
 const proc = shapes.loadProcess();
 const MATERIAL = shapes.workerSteps(proc).get('build.implement').material;
@@ -737,32 +738,57 @@ test('#7015 AC3.1 AC3.3 AC3.4: verdict is pure — one facts object, two release
   assert.deepStrictEqual(Object.keys(rel(MET)), ['process', 'stamps', 'bar', 'protectedNames']);
 });
 
-test('AC4.1: a medium item whose large key file fits once listed is the engine\'s', () => {
-  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'big.js', chars: 600000 }] }), rel(MET)), engineMedium);
-  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'a.js', chars: 180003 }, { path: 'b.js', chars: 180003 }] }), rel(MET)), engineMedium);
+test('AC4.1: a medium item with a large key file is the engine\'s, however large the file', () => {
+  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), rel(MET)), engineMedium);
+  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'a.js', chars: 100 }, { path: 'b.js', chars: 999999 }] }), rel(MET)), engineMedium);
+  assert.deepStrictEqual(verdict(MED({ keyFileSizes: [{ path: 'a.js', chars: 600000 }, { path: 'b.js', chars: 600000 }] }), rel(MET)), engineMedium);
 });
 
-// F = 900 (brief) + 1000 (conventionChars 3000) + 9 (the list line '- big.js: 999999 characters', 27 chars) = 1909
+// F = the brief + 1000 (conventionChars 3000) + the key file's bound in tokens, the bound being what keyFileBound gives a 999999-character big.js:
+// its outline header, a newline, the keyFileOutline cap (3000), the path and 40. The body adds its own tokens (3 characters each).
+const BIG_BOUND = keyFileBound({ limits: proc.limits.medium, path: 'big.js', chars: 999999 });
+const BIG_TOKENS = shapes.tokensFor(BIG_BOUND, proc.fit.charsPerToken);
+const F = (brief) => brief + 1000 + BIG_TOKENS;
 const LISTED = (bodyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), 'x'.repeat(bodyTokens * 3));
+const KEYWORDS = 'with its 1 key file(s), any over 3000 characters as an outline';
 
-test('AC4.2: over with every key file listed is large, the words naming the plan visit', () => {
-  const over = LISTED(60001 - 1909);
+test('AC4.2: over with the key file at its outline bound is large, the words naming the plan visit', () => {
+  const over = LISTED(60001 - F(900));
   assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
-  assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with its 1 key file(s) listed by path and size (the brief, the conventions and the body); it may be sent 60000');
-  assert.deepStrictEqual(verdict(LISTED(60000 - 1909), rel(MET)), engineMedium, 'exactly the limit fits');
+  assert.strictEqual(verdict(over, rel(MET)).text, `acme/widgets#7's plan visit would be sent 60001 tokens ${KEYWORDS} (the brief, the conventions and the body); it may be sent 60000`);
+  assert.deepStrictEqual(verdict(LISTED(60000 - F(900)), rel(MET)), engineMedium, 'exactly the limit fits');
 });
 
-test('AC4.2: with the plan visit raised, over with every key file listed is large, the words naming the task visit', () => {
+test('AC4.2: with the plan visit raised, over at the bound is large, the words naming the task visit', () => {
   const p = structuredClone(proc);
   p.stations.plan.find((s) => s.step === 'write').context = 400000; // the plan visit does not decide here
   const taskBrief = p.fit.briefs[shapes.routeSteps(p, 'medium').get('build.task').brief];
-  const over = LISTED(60001 - taskBrief - 1000 - 9);
+  const over = LISTED(60001 - F(taskBrief));
   assert.deepStrictEqual(said(verdict(over, rel(MET, p))), ['session', 'large']);
-  assert.strictEqual(verdict(over, rel(MET, p)).text, 'acme/widgets#7\'s task visit would be sent 60001 tokens with its 1 key file(s) listed by path and size (the brief, the conventions and the body); it may be sent 60000');
-  assert.deepStrictEqual(verdict(LISTED(60000 - taskBrief - 1000 - 9), rel(MET, p)), engineMedium);
+  assert.strictEqual(verdict(over, rel(MET, p)).text, `acme/widgets#7's task visit would be sent 60001 tokens ${KEYWORDS} (the brief, the conventions and the body); it may be sent 60000`);
+  assert.deepStrictEqual(verdict(LISTED(60000 - F(taskBrief)), rel(MET, p)), engineMedium);
   const p4 = structuredClone(p);
   p4.fit.charsPerToken = 4; // the door reads charsPerToken from the process: the same body is fewer tokens
   assert.deepStrictEqual(verdict(over, rel(MET, p4)), engineMedium);
+});
+
+test('#7198: the door never sizes a visit below what planVisit sends for the same item', (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const plan = require(path.join(LIB, 'engine', 'plan'));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'door-bound-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(work, 'docs'));
+  const md = Array.from({ length: 20000 }, (_, i) => (i % 50 === 0 ? `# Heading ${i}` : 'text text text')).join('\n').slice(0, 600000);
+  const files = { 'docs/big.md': md.padEnd(600000, 'x'), 'docs/mid.md': '# Mid\n'.repeat(1000), 'docs/small.md': '# Small\n' };
+  for (const [p, text] of Object.entries(files)) fs.writeFileSync(path.join(work, p), text);
+  const body = 'x'.repeat(60000 * 3 - 5000);
+  const real = plan.planVisit({ proc, issue: body, workDir: work, keyFiles: Object.keys(files), conventions: [] });
+  const over = withBody(MED({ conventionChars: 0, keyFiles: Object.keys(files), keyFileSizes: Object.entries(files).map(([p, text]) => ({ path: p, chars: text.length })) }), body);
+  const sent = verdict(over, rel(MET));
+  assert.deepStrictEqual(said(sent), ['session', 'large'], 'the body plus the bounded key files is over the plan visit');
+  const doorTokens = Number(/would be sent (\d+) tokens/.exec(sent.text)[1]);
+  assert.ok(doorTokens >= real.size.tokens, `the door says ${doorTokens}, the planner is sent ${real.size.tokens}`);
 });
 
 test('AC4.2: over with no key files at all is large, the words saying so', () => {
