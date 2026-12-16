@@ -132,9 +132,9 @@ test('keyFileEntry: a huge outline is cut at keyFileOutline with a more line, an
 
 test('keyFileEntry: a cap too small for even the more line is still respected', () => {
   const text = Array.from({ length: 2000 }, (_, i) => `# Heading ${i}`).join('\n');
-  for (const keyFileOutline of [10, 1, 40]) {
-    const { body } = keyFileEntry({ limits: { ...LIMITS, keyFileOutline }, path: 'big.md', text });
-    assert.ok(body.slice(body.indexOf('\n')).length <= keyFileOutline, `cap ${keyFileOutline}: ${body}`);
+  for (const cap of [10, 1, 40]) {
+    const { body } = keyFileEntry({ limits: { ...LIMITS, keyFileOutline: cap }, path: 'big.md', text });
+    assert.ok(body.slice(body.indexOf('\n')).length <= cap, `cap ${cap}: ${body}`);
   }
 });
 
