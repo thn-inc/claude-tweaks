@@ -205,6 +205,8 @@ test('taskVisitParts: a key file too large for a build visit is a key-file part 
   const parts = taskVisitParts({ proc, plan, task, issue, card: withConv, workDir });
   assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file']);
   assert.strictEqual(parts[5].chars, keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: 'x'.repeat(300000) }).body.length);
+  const sent = require('../../../plugin/bin/lib/engine/task').taskInput({ proc, shared: 'S', task: { files: ['src/big.js'] }, material: { 'key-file': [{ path: 'src/big.js', text: 'x'.repeat(300000) }] } });
+  assert.strictEqual(parts[5].chars, sent.sizes.material['key-file'], 'the plan check sizes the file as taskInput sends it');
   assert.strictEqual(sizeOfTaskFor({ proc, issue, card: withConv, workDir })(task, plan).fits, true);
 });
 

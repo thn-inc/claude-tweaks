@@ -10,7 +10,7 @@ const { readText } = require('../../helpers/read-skill');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const task = require(path.join(LIB, 'engine', 'task'));
 const { loadProcess, BRIEFS_DIR } = require(path.join(LIB, 'engine', 'shapes'));
-const { keyFileBound } = require(path.join(LIB, 'engine', 'visit-size'));
+const { keyFileBound, keyFileEntry } = require(path.join(LIB, 'engine', 'visit-size'));
 const { writeCheckpoint, readCheckpoint } = require(path.join(LIB, 'engine', 'checkpoint'));
 
 const PROC = loadProcess();
@@ -123,6 +123,7 @@ test('a large key file goes as an outline under its own heading, and the visit f
   assert.deepStrictEqual(r.parts.map((p) => p.kind).slice(-2), ['key-file', 'key-file']);
   assert.strictEqual(task.sizeTaskVisit({ proc: PROC, input: r }).fits, true);
   assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length, 'the parts add up to the text');
+  assert.strictEqual(r.sizes.material['key-file'], keyFileEntry({ limits: PROC.limits.medium, path: 'src/t1.js', text: 'x'.repeat(300000) }).body.length + 'SHARED-FILE'.length);
   assert.ok(r.parts[r.parts.length - 2].chars <= keyFileBound({ limits: PROC.limits.medium, path: 'src/t1.js', chars: 300000 }));
 });
 
