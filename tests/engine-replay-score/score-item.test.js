@@ -286,7 +286,7 @@ test('buildTries: a card without tests.install and a stopped harness ends as it 
   assert.strictEqual(launcher.calls.length, 0);
 });
 
-test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit", async () => {
+test("the workers' clone holds the base and its history only: no remote, no path to the checkout, no later commit, and origin/main at the base", async () => {
   const fx = fixture({ later: true });
   let seen = null;
   const launcher = fakeLauncher({
@@ -309,7 +309,7 @@ test("the workers' clone holds the base and its history only: no remote, no path
         remotes: gitIn(dir, 'remote'),
         config: fs.readFileSync(path.join(dotGit, 'config'), 'utf8'),
         reachable: gitIn(dir, 'rev-list', '--all', '--reflog').split('\n'),
-        refs: gitIn(dir, 'for-each-ref', '--format=%(refname)'),
+        refs: gitIn(dir, 'for-each-ref', '--format=%(refname) %(objectname)'),
         head: gitIn(dir, 'rev-parse', 'HEAD'),
         fetchHead: fs.existsSync(path.join(dotGit, 'FETCH_HEAD')),
         laterObject,
@@ -324,9 +324,28 @@ test("the workers' clone holds the base and its history only: no remote, no path
   assert.ok(!seen.config.includes(fx.root), seen.config);
   assert.strictEqual(seen.fetchHead, false, 'no FETCH_HEAD names the checkout');
   assert.strictEqual(seen.head, fx.base);
-  assert.strictEqual(seen.refs, '', 'no branch, tag or remote-tracking ref');
+  assert.strictEqual(seen.refs, `refs/remotes/origin/main ${fx.base}`, 'no branch or tag; the one remote-tracking ref is the base, as the engine clone holds it');
   assert.deepStrictEqual(seen.reachable, [fx.base], 'nothing after the base is reachable from a ref or the reflog');
   assert.strictEqual(seen.laterObject, false, "the later commit's object is not in the clone");
+});
+
+test("the Test command's comparison point is the item's base, as in the engine's clone: run-tests.js's base resolves there and the change is measured from it", async () => {
+  // tools/run-tests.js's impact selection calls resolveBase({ integrationBranch: 'main' }) in the checkout it runs in, then
+  // changedFiles from that base; a clone with no origin/main or main cannot resolve it, and the selection runs the whole suite
+  const { resolveBase, changedFiles } = require('../../plugin/bin/lib/verify/changed-files');
+  const fx = fixture({ later: true });
+  const seen = [];
+  const runner = fakeRunner();
+  const spy = async (opts) => {
+    const execImpl = (cmd, args, options) => execFileSync(cmd, args, { ...options, cwd: opts.workingCopy, env: gitEnv(opts.workingCopy) });
+    let base;
+    try { base = resolveBase({ integrationBranch: 'main', execImpl }); } catch (err) { base = `unresolved: ${err.message}`; }
+    seen.push({ base, files: base === fx.base ? changedFiles({ base, execImpl }).files : null });
+    return runner(opts);
+  };
+  const { r } = await score({ fx, runner: spy });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(seen, [{ base: fx.base, files: ['src/a.js'] }]);
 });
 
 // Runs `fn` with HOME at a fresh folder whose .gitconfig is `config`: the harness's git calls read the user's global
@@ -794,9 +813,9 @@ test('AC1.1: a failing first test then a passing one makes one trip back and pas
   assert.strictEqual(handed.review.length, 1, 'the visit whose tests failed goes back before Review');
 });
 
-test("a failing Test whose base fails too holds the item with the engine's text, takes no trip and builds once", async () => {
+test("a failing Test whose base fails too, with a failure the base does not have, holds the item with the engine's text, takes no trip and builds once", async () => {
   const fx = fixture();
-  const runner = withBase(fakeRunner(FAILED), FAILED);
+  const runner = withBase(fakeRunner(FAILED), { outcome: 'failed', reason: null, output: 'not ok 1 - the base is wrong elsewhere\n' });
   const launcher = fakeLauncher();
   const { r } = await score({ fx, runner, launcher });
   assert.strictEqual(r.notRun, undefined, r.notRun);
@@ -806,6 +825,52 @@ test("a failing Test whose base fails too holds the item with the engine's text,
   assert.strictEqual(r.line.trips, 0);
   assert.strictEqual(runner.baseCalls.length, 1);
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
+  assert.strictEqual(r.line.excusedTests, undefined);
+});
+
+// The backstop: a failing test that fails on the unchanged base too is excused, and the line names it.
+const failingOf = (...names) => ({ outcome: 'failed', reason: null, output: names.map((t, i) => `not ok ${i + 1} - ${t}\n`).join('') });
+
+test('a failing Test whose every failing test also fails on the base is excused: no hold, no trip, the line names each excused test', async () => {
+  const runner = withBase(fakeRunner(failingOf('AC2.1 reads the env')), failingOf('AC2.1 reads the env', 'another base failure'));
+  const launcher = fakeLauncher();
+  const { r } = await score({ runner, launcher });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(r.line.held, undefined);
+  assert.deepStrictEqual(r.line.excusedTests, ['AC2.1 reads the env']);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(r.line.testsFirstTime, true);
+  assert.strictEqual(r.line.testsLastTime, true);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+  assert.strictEqual(runner.baseCalls.length, 1);
+  assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
+});
+
+test('a failure the item introduced is never excused, even beside one the base has: the item is held and no test is named', async () => {
+  const runner = withBase(fakeRunner(failingOf('AC2.1 reads the env', 'the item broke this')), failingOf('AC2.1 reads the env'));
+  const fx = fixture();
+  const { r } = await score({ fx, runner });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.match(r.line.held, /^the base \w+ fails on this machine too/);
+  assert.strictEqual(r.line.excusedTests, undefined);
+  assert.strictEqual(r.line.pass, false);
+});
+
+test("a base verdict cached with only its first lines still excuses a failure further down the base's list", async () => {
+  // two items on one base in one scratch folder: the first runs the base (5 failing tests), the second reads the cached verdict,
+  // whose lines are the first 3; its own failure is the base's fifth
+  const fx = fixture();
+  const dir = scratchDir('replay-score-scratch-');
+  const onBase = failingOf('one', 'two', 'three', 'four', 'five');
+  const a = await score({ fx, scratch: dir, runner: withBase(fakeRunner(failingOf('one')), onBase) });
+  assert.deepStrictEqual(a.r.line.excusedTests, ['one']);
+  fs.rmSync(path.join(dir, 'items'), { recursive: true, force: true });
+  const runner = withBase(fakeRunner(failingOf('five')), onBase);
+  const b = await score({ fx, scratch: dir, runner });
+  assert.strictEqual(b.r.notRun, undefined, b.r.notRun);
+  assert.strictEqual(runner.baseCalls.length, 0, 'the base verdict was cached');
+  assert.deepStrictEqual(b.r.line.excusedTests, ['five']);
+  assert.strictEqual(b.r.line.held, undefined);
 });
 
 const limitsMod = require('../../plugin/bin/lib/engine/limits');
@@ -1584,6 +1649,21 @@ test("a task's failing Test on a green base goes back to that task; the whole ch
   assert.match(tasksOfName(l)[1].input, /### failing-output\n/);
   assert.strictEqual(r.line.trips, 2);
   assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test("a medium item whose task Tests and whole change's Test fail only on the base's failing test is excused at each: no trip, no hold", async () => {
+  const l = taskLauncher();
+  const failing = { outcome: 'failed', output: '✖ AC2.1 reads the env (0.4ms)\n' };
+  const runner = withBase(fakeRunner(() => failing), failing);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-2', 'task-42-3']);
+  assert.strictEqual(runner.calls.length, 4, "each task's Test, then the whole change's");
+  assert.strictEqual(runner.baseCalls.length, 1, 'the base ran once; its verdict is cached for the other Tests');
+  assert.deepStrictEqual(r.line.excusedTests, ['AC2.1 reads the env']);
+  assert.strictEqual(r.line.trips, 0);
+  assert.strictEqual(r.line.testsFirstTime, true);
   assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
 });
 
