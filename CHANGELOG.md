@@ -53,6 +53,14 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.199.0](https://github.com/thn-inc/claude-tweaks/compare/v6.198.0...v6.199.0) (2026-12-16)
+
+
+### Features
+
+* Medium plan visit reads key files instead of receiving them whole ([#7198](https://github.com/thn-inc/claude-tweaks/issues/7198)) ([3f989a2](https://github.com/thn-inc/claude-tweaks/commit/3f989a2014e22b1f77ab96b8ce3fddff736a5574))
+* Plan and task visits list a key file too large to send… ([#7195](https://github.com/thn-inc/claude-tweaks/issues/7195)) ([1ee8ff2](https://github.com/thn-inc/claude-tweaks/commit/1ee8ff2c51bd01420ac916b37dd387b7e8a85fdb))
+
 ## [6.198.0](https://github.com/thn-inc/claude-tweaks/compare/v6.197.0...v6.198.0) (2026-12-15)
 
 
