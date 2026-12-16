@@ -53,7 +53,7 @@ files:
 - **Action:** name an item the door left to a session and read the one `refused` event.
 - **Should feel:** answered once, in words the operator can act on.
 - **Should understand:**
-  - The reason is one of `large`, `no-write-path`, `scored-file` or an earlier one. The refusal line names the path, or which visit is over (the plan visit or the build task visit), its size with every key file at its outline bound, and what a visit may be sent (#7198); of the `refused` events only a `large` one carries that text, the others carry the reason alone.
+  - The reason is one of `large`, `no-write-path`, `scored-file` or an earlier one. The refusal line names the path, or which visit is over (the plan visit or the build task visit), its size with every key file at its outline bound (the plan visit's also with its done-when lines), and what a visit may be sent (#7198); of the `refused` events only a `large` one carries that text, the others carry the reason alone.
   - A refusal at admit claims nothing.
   - A large item, or one naming a path no worker may write, goes to a session; to give it to the engine, the operator shortens the body or the conventions it falls under, splits the item, or changes the label; a large key file alone no longer makes an item large, since the visit sends it as an outline (#7198).
 - **Red flags:**

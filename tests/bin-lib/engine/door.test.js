@@ -757,7 +757,7 @@ const KEYWORDS = 'with its 1 key file(s), any over 3000 characters as an outline
 test('AC4.2: over with the key file at its outline bound is large, the words naming the plan visit', () => {
   const over = LISTED(60001 - (F(900) + PLAN_FRAMING));
   assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
-  assert.strictEqual(verdict(over, rel(MET)).text, `acme/widgets#7's plan visit would be sent 60001 tokens ${KEYWORDS} (the brief, the conventions and the body); it may be sent 60000`);
+  assert.strictEqual(verdict(over, rel(MET)).text, `acme/widgets#7's plan visit would be sent 60001 tokens ${KEYWORDS} (the brief, the conventions, the body and its done-when lines); it may be sent 60000`);
   assert.deepStrictEqual(verdict(LISTED(60000 - (F(900) + PLAN_FRAMING)), rel(MET)), engineMedium, 'exactly the limit fits');
 });
 
@@ -808,7 +808,7 @@ test('#7198: the done-when lines the planner is sent count toward the door\'s pl
 test('AC4.2: over with no key files at all is large, the words saying so', () => {
   const over = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), 'x'.repeat((60001 - 900 - PLAN_FRAMING) * 3));
   assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
-  assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with no key files (the brief, the conventions and the body); it may be sent 60000');
+  assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with no key files (the brief, the conventions, the body and its done-when lines); it may be sent 60000');
 });
 
 test('#7015: a size:high item is large; a key file GitHub gives no size for is large', () => {

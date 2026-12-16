@@ -238,7 +238,8 @@ function conventionsTooLong(facts, release, ctx) {
 
 // The medium route's limit: the plan visit and the build task visit each send the brief, the conventions, the body and the key files; a key
 // file over limits.keyFileWhole goes as an outline of bounded size (#7198), so a file's size only matters up to that bound, and an item is large
-// when a visit is over with every key file at its bound. Each is sized by visit-size from the process data, so no number lives here. A file
+// when a visit is over with every key file at its bound. The plan visit also counts its done-when part (the headings and the numbered
+// Acceptance Criteria lines, bounded from above). Each is sized by visit-size from the process data, so no number lives here. A file
 // GitHub gave no size for is too large.
 function tooLarge(facts, release, ctx) {
   const sizes = facts.keyFileSizes;
@@ -265,7 +266,7 @@ function tooLarge(facts, release, ctx) {
         ...sizes.map((f) => ({ kind: 'key-file', chars: keyFileBound({ limits: proc.limits.medium, path: f.path, chars: f.chars }) })),
       ],
     });
-    if (!size.fits) return session('large', `${ctx.where}'s ${name} visit would be sent ${size.tokens} tokens ${keyFileWords} (the brief, the conventions and the body); it may be sent ${size.may}`);
+    if (!size.fits) return session('large', `${ctx.where}'s ${name} visit would be sent ${size.tokens} tokens ${keyFileWords} (${step === 'plan.write' ? 'the brief, the conventions, the body and its done-when lines' : 'the brief, the conventions and the body'}); it may be sent ${size.may}`);
   }
   return null;
 }
