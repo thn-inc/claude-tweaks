@@ -159,7 +159,7 @@ test('keyFileEntry: a final newline does not add a line to the count', () => {
 test('keyFileEntry: a large file with no outline gets a marker, counted toward the cap and dropped when it does not fit', () => {
   const text = '{"a":"' + 'x'.repeat(LIMITS.keyFileWhole) + '"}';
   const { body } = keyFileEntry({ limits: LIMITS, path: 'a.json', text });
-  assert.ok(body.endsWith('\n(no outline for this kind of file)'), body);
+  assert.ok(body.endsWith('\n(no outline lines found)'), body);
   assert.ok(body.slice(body.indexOf('\n')).length <= LIMITS.keyFileOutline);
   const tiny = keyFileEntry({ limits: { ...LIMITS, keyFileOutline: 10 }, path: 'a.json', text }).body;
   assert.ok(!tiny.includes('no outline'));

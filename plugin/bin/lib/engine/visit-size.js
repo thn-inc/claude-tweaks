@@ -67,7 +67,7 @@ function keyFileOutline(path, text) {
 
 const outlineHeader = (chars, lines) => `${chars} characters, ${lines} lines; an outline, not the text:`;
 const moreLine = (k) => `... and ${k} more outline lines`;
-const NO_OUTLINE = '(no outline for this kind of file)';
+const NO_OUTLINE = '(no outline lines found)';
 // lines as wc -l and Read count them: a final newline ends the last line, it does not start another
 const lineCount = (text) => text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 
