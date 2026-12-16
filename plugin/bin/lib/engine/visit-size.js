@@ -115,7 +115,8 @@ function keyFileEntry({ limits, path, text }) {
     if (prefix[kept] + more <= cap) break;
   }
   const shown = lines.slice(0, kept);
-  if (kept < lines.length) shown.push(moreLine(lines.length - kept));
+  // with nothing kept, the "more" line is left out too when even it would pass the cap
+  if (kept < lines.length && (kept > 0 || 1 + moreLine(lines.length).length <= cap)) shown.push(moreLine(lines.length - kept));
   return { outlined: true, body: `${header}\n${shown.join('\n')}` };
 }
 

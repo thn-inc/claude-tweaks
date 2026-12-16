@@ -172,10 +172,18 @@ test('keyFileEntry: a huge outline is cut at keyFileOutline with a more line, an
   assert.strictEqual(keyFileEntry(input).body, body);
 });
 
+test('keyFileEntry: a cap too small for even the more line is still respected', () => {
+  const text = Array.from({ length: 2000 }, (_, i) => `# Heading ${i}`).join('\n');
+  for (const keyFileOutline of [10, 1, 40]) {
+    const { body } = keyFileEntry({ limits: { ...LIMITS, keyFileOutline }, path: 'big.md', text });
+    assert.ok(body.slice(body.indexOf('\n')).length <= keyFileOutline, `cap ${keyFileOutline}: ${body}`);
+  }
+});
+
 test('keyFileBound is at least the entry body plus the path and 22', () => {
   for (const chars of [3001, 10000, 600000]) {
     for (const shape of ['one line', 'a line per character']) {
-      const text = shape === 'one line' ? '#'.repeat(chars) : '#\n'.repeat(Math.ceil(chars / 2)).slice(0, chars);
+      const text = shape === 'one line' ? '#'.repeat(chars) : '# h\n'.repeat(Math.ceil(chars / 4)).slice(0, chars);
       const body = keyFileEntry({ limits: LIMITS, path: 'docs/a.md', text }).body;
       assert.ok(keyFileBound({ limits: LIMITS, path: 'docs/a.md', chars }) >= body.length + 'docs/a.md'.length + 22, `${chars} ${shape}`);
     }
