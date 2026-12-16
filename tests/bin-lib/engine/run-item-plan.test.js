@@ -11,6 +11,8 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const checkpointMod = require(path.join(LIB, 'engine', 'checkpoint'));
 const { modelsFor } = require(path.join(LIB, 'engine', 'admit'));
+const { tokensFor } = shapes;
+const { keyFileEntry } = require(path.join(LIB, 'engine', 'visit-size'));
 const planMod = require(path.join(LIB, 'engine', 'plan'));
 const giveBackMod = require(path.join(LIB, 'engine', 'give-back'));
 const { world } = require('./engine-world');
@@ -154,8 +156,10 @@ test('AC7: a visit too large to send starts no worker and writes no event: planS
   assert.match(cp.planInput, /^[0-9a-f]{64}$/);
   assert.ok(cp.planSize.tokens > cp.planSize.may);
   assert.ok(cp.planSize.parts.some((p) => p.kind === 'issue' && p.tokens > cp.planSize.may), JSON.stringify(cp.planSize.parts));
-  assert.ok(cp.planSize.parts.some((p) => p.kind === 'key-file-list'), 'the large key file is listed, not sent');
-  assert.ok(!cp.planSize.parts.some((p) => p.name === 'src/big.js'), JSON.stringify(cp.planSize.parts));
+  const bigPart = cp.planSize.parts.find((p) => p.name === 'src/big.js');
+  assert.ok(bigPart, JSON.stringify(cp.planSize.parts));
+  const bigText = fs.readFileSync(path.join(w.workDir, 'src', 'big.js'), 'utf8');
+  assert.strictEqual(bigPart.tokens, tokensFor(('\n\n#### src/big.js\n'.length + keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: bigText }).body.length), proc.fit.charsPerToken));
   assert.ok(w.lines.some((l) => l.includes('plan · write') && l.includes('too large to send')), w.lines.join(' | '));
 });
 

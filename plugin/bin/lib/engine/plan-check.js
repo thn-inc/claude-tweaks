@@ -19,7 +19,7 @@
 //    the medium route's limit; replan; per task in number order, the door's path reason; per task, then per need, a need other
 //    than `other` and other than a `github` need no done-when line depends on; the size of every task; else passed.
 const { NEEDS_WORDS, NEED_GITHUB, NEED_OTHER, STEPS, isRepoRelative } = require('./shapes');
-const { sizeVisit, keyFileLines, fitKeyFiles } = require('./visit-size');
+const { sizeVisit, keyFileEntry } = require('./visit-size');
 const { keyFileTexts, planStep, planSha } = require('./plan');
 const { conventionsFor } = require('./paths');
 const { canonicalPath } = require('../issues/blast-radius');
@@ -107,8 +107,8 @@ function checkPlan({ proc, plan, doneWhen, card, planState, pathReason, sizeOfTa
 
 // The parts of one task's build visit (build.task, medium route). The shared part first: the conventions its files fall under,
 // the item's body, then the plan (last, storyboard walk 1); then the task's own part: the task and each file it names
-// (0 characters for a file the working copy does not hold). A key file too large to send whole is not a key-file part but one
-// key-file-list part naming it by path and size (fitKeyFiles, #7195). Each part is sized as its bare text, with no heading,
+// (0 characters for a file the working copy does not hold). A key file too large to send whole is sized as its outline
+// (keyFileEntry, #7198), as taskInput sends it. Each part is sized as its bare text, with no heading,
 // separator or handoff card, so near the limit this is a little under taskInput's own size, which is checked before any launch.
 function taskVisitParts({ proc, plan, task, issue, card, workDir }) {
   const textLength = (t) => (t === null ? 0 : t.length);
@@ -119,16 +119,9 @@ function taskVisitParts({ proc, plan, task, issue, card, workDir }) {
     { kind: 'plan', chars: JSON.stringify(plan).length },
     { kind: 'task', chars: JSON.stringify(task).length },
   ];
-  const entries = keyFileTexts(workDir, task.files).map((f) => ({ path: f.path, chars: f.text === null ? null : f.text.length }));
-  const keyParts = (listed) => {
-    const out = entries.filter((e) => !listed.includes(e)).map((e) => ({ kind: 'key-file', chars: e.chars === null ? 0 : e.chars }));
-    if (listed.length > 0) out.push({ kind: 'key-file-list', chars: keyFileLines(listed).length });
-    return out;
-  };
-  const { listed } = fitKeyFiles({
-    proc, route: 'medium', step: 'build.task', parts: head, files: entries.filter((e) => e.chars !== null), piecesOf: (whole, listedNow) => keyParts(listedNow),
-  });
-  return [...head, ...keyParts(listed)];
+  const limits = proc.limits.medium;
+  const keyParts = keyFileTexts(workDir, task.files).map((f) => ({ kind: 'key-file', chars: f.text === null ? 0 : keyFileEntry({ limits, path: f.path, text: f.text }).body.length }));
+  return [...head, ...keyParts];
 }
 
 // -> (task, plan) => sizeVisit's { tokens, byPart, holds, may, fits } for that task's build visit: checkPlan's sizeOfTask.

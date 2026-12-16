@@ -9,6 +9,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engi
 const shapes = require(path.join(LIB, 'shapes'));
 const { loadProcess } = shapes;
 const plan = require(path.join(LIB, 'plan'));
+const { keyFileBound } = require(path.join(LIB, 'visit-size'));
 const { readText } = require('../../helpers/read-skill');
 
 const proc = loadProcess();
@@ -390,29 +391,32 @@ test('the shipped brief fills with turns and tasks, holds only those tokens, and
   assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken);
 });
 
-test('AC1.1: a plan visit over plan.write with whole key files lists the largest by path and size, and fits', (t) => {
-  const keyFiles = [{ path: 'a.js', text: 'AAA' }, { path: 'big.js', text: 'x'.repeat(300000) }, { path: 'gone.js', text: null }];
-  const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles, conventions: [] });
-  assert.ok(r.text.includes('\n\n## Key files listed by path and size\n- big.js: 300000 characters'), r.text);
-  assert.ok(!r.text.includes('#### big.js'));
-  assert.ok(r.text.includes('#### a.js\nAAA') && r.text.includes('Not in the working copy: gone.js'));
-  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'key-file', 'key-file-list']);
-  assert.strictEqual(plan.sizePlanVisit({ proc, parts: r.parts }).fits, true);
-  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length);
+test('#7198: large key files go as an outline, the visit fits, and each part is within the door bound', (t) => {
   const work = tmp();
+  fs.mkdirSync(path.join(work, 'docs'));
+  fs.mkdirSync(path.join(work, 'src'));
+  const md = Array.from({ length: 20000 }, (_, i) => (i % 50 === 0 ? `# Heading ${i}` : 'text text text')).join('\n').slice(0, 600000);
+  const js = Array.from({ length: 10000 }, (_, i) => `function f${i}() {}`).join('\n').slice(0, 300000);
+  const files = { 'docs/big.md': md.padEnd(600000, 'x'), 'src/big.js': js.padEnd(300000, 'x') };
+  for (const [p, text] of Object.entries(files)) fs.writeFileSync(path.join(work, p), text);
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
-  fs.writeFileSync(path.join(work, 'big.js'), 'x'.repeat(300000));
-  const v = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['a.js', 'big.js'], conventions: [] });
+  const v = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['docs/big.md', 'src/big.js'], conventions: [] });
   assert.strictEqual(v.fits, true);
-  assert.ok(v.input.text.includes('- big.js: 300000 characters'));
-});
-
-test('AC1.1: several listed files keep the key-file order, beside a whole one', () => {
-  const keyFiles = [{ path: 'b.js', text: 'x'.repeat(290000) }, { path: 'a.js', text: 'AAA' }, { path: 'z.js', text: 'x'.repeat(300000) }];
-  const r = plan.planInput({ proc, brief: 'B', issue: 'I', doneWhen: [], keyFiles, conventions: [] });
-  assert.ok(r.text.includes('#### a.js\nAAA'));
-  assert.ok(r.text.endsWith('\n\n## Key files listed by path and size\n- b.js: 290000 characters\n- z.js: 300000 characters'), r.text.slice(-200));
+  assert.ok(v.input.text.includes('#### docs/big.md\n600000 characters,'), v.input.text.slice(0, 600));
+  assert.ok(v.input.text.includes('#### src/big.js\n300000 characters,'));
+  const limits = proc.limits.medium;
+  for (const part of v.input.parts.filter((p) => p.kind === 'key-file')) {
+    const chars = files[part.name].length;
+    assert.ok(part.chars <= keyFileBound({ limits, path: part.name, chars }), `${part.name} ${part.chars}`);
+  }
+  for (const [p, text] of Object.entries(files)) {
+    const start = v.input.text.indexOf(`#### ${p}\n`) + `#### ${p}\n`.length;
+    const end = v.input.text.indexOf('\n\n', start);
+    const body = v.input.text.slice(start, end === -1 ? undefined : end);
+    const [header, ...outline] = body.split('\n');
+    assert.strictEqual(header, `${text.length} characters, ${text.split('\n').length} lines; an outline, not the text:`);
+    assert.ok(outline.join('\n').length + 1 <= limits.keyFileOutline, `${p} outline ${outline.join('\n').length}`);
+  }
 });
 
 test('AC1.2: a plan visit that fits with every file whole is byte-identical to before', () => {
@@ -426,15 +430,15 @@ test('AC1.2: a plan visit that fits with every file whole is byte-identical to b
   const expected = filled + '\n\n## The item\nBODY' + '\n\n## Done-when lines\n1. one' + '\n\n## Key files\n#### a.js\nAAA' +
     '\n\nNot in the working copy: gone.js' + '\n\n## Conventions\n#### docs/c.md\nCONV';
   assert.strictEqual(r.text, expected);
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'issue', 'done-when', 'key-file', 'key-file', 'convention']);
 });
 
-test('every key file listed and still over: planVisit does not fit', (t) => {
+test('an oversized issue with every key file small: planVisit does not fit', (t) => {
   const work = tmp();
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   fs.writeFileSync(path.join(work, 'k.js'), '0123456789');
   const issue = `## Acceptance Criteria\n\n- one\n\n${'y'.repeat(200000)}`;
   const v = plan.planVisit({ proc, issue, workDir: work, keyFiles: ['k.js'], conventions: [] });
   assert.strictEqual(v.fits, false);
-  assert.ok(v.input.text.includes('- k.js: 10 characters'));
-  assert.ok(!v.input.text.includes('#### k.js'));
+  assert.ok(v.input.text.includes('#### k.js\n0123456789'));
 });

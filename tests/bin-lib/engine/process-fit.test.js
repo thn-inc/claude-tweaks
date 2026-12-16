@@ -193,7 +193,7 @@ test('fit.trialRewrittenShare: 0 and 1 pass, -0.1, 1.1, NaN and a string fail, a
 });
 
 // ---- route tags and limits (#7014) ----
-const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 });
+const VALID_LIMITS = () => ({ sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000, keyFileWhole: 3000, keyFileOutline: 3000 });
 // the shipped data carries the medium route, so a medium copy is a copy of it
 const errorsOf = (p) => validateProcess(p).errors;
 
@@ -207,7 +207,7 @@ test('route tags and limits: a copy with no limits key still validates, and the 
   assert.deepStrictEqual(validateProcess(p), { ok: true, errors: [] });
   assert.deepStrictEqual([...PROCESS_REQUIRED], ['process', 'version', 'routes', 'roundTrips', 'waitingForYou', 'worker', 'stations', 'handoffCard', 'fit']);
   assert.deepStrictEqual([...WORKER_STEP_REQUIRED], ['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
-  assert.deepStrictEqual([...LIMIT_KEYS], ['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
+  assert.deepStrictEqual([...LIMIT_KEYS], ['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card', 'keyFileWhole', 'keyFileOutline']);
 });
 
 const rejects = (name, mutate, expected) => test(`route tags and limits: ${name}`, () => {
@@ -229,6 +229,8 @@ rejects('AC5.4 a limits key that is not a route', (p) => { p.limits.large = VALI
 rejects('AC5.5 a missing key', (p) => { delete p.limits.medium.tasks; }, 'limits.medium: missing key tasks');
 rejects('AC5.6 an unknown key', (p) => { p.limits.medium.extra = 1; }, 'limits.medium: unknown key extra');
 rejects('AC5.7 charsPerToken is not a limit', (p) => { p.limits.medium.charsPerToken = 3; }, 'limits.medium: unknown key charsPerToken');
+rejects('a missing keyFileWhole', (p) => { delete p.limits.medium.keyFileWhole; }, 'limits.medium: missing key keyFileWhole');
+rejects('keyFileOutline 0', (p) => { p.limits.medium.keyFileOutline = 0; }, 'limits.medium.keyFileOutline must be a positive integer');
 rejects('AC5.8 tasks 0', (p) => { p.limits.medium.tasks = 0; }, 'limits.medium.tasks must be a positive integer');
 for (const bad of [0, 1.5, '0.5', NaN, -0.2]) {
   rejects(`AC5.9 sendShare ${String(bad)}`, (p) => { p.limits.medium.sendShare = bad; }, 'limits.medium.sendShare must be a number greater than 0 and at most 1');
@@ -304,4 +306,4 @@ test('AC13.1 (shipped half): limits.medium holds no charsPerToken; fit.charsPerT
 });
 
 test('limits.medium values', () => assert.deepStrictEqual(loadProcess().limits.medium,
-  { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000 }));
+  { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000, keyFileWhole: 3000, keyFileOutline: 3000 }));

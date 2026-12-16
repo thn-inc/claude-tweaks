@@ -44,7 +44,7 @@ const PROCESS_REQUIRED = Object.freeze([
 ]);
 const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
 // The keys of a route's limits block (#7014): each is pinned by validateProcess; sendShare is a share, the rest are counts.
-const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card']);
+const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card', 'keyFileWhole', 'keyFileOutline']);
 const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
 // The most reads of the whole change a route's limits may name (#7024); validateProcess refuses more.
 const REVIEW_READS_MAX = 1;
