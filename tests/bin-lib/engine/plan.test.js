@@ -397,8 +397,8 @@ test('#7198: large key files go as an outline, the visit fits, and each part is 
   fs.mkdirSync(path.join(work, 'src'));
   const md = Array.from({ length: 20000 }, (_, i) => (i % 50 === 0 ? `# Heading ${i}` : 'text text text')).join('\n').slice(0, 600000);
   const js = Array.from({ length: 10000 }, (_, i) => `function f${i}() {}`).join('\n').slice(0, 300000);
-  fs.writeFileSync(path.join(work, 'docs', 'big.md'), md.padEnd(600000, 'x'));
-  fs.writeFileSync(path.join(work, 'src', 'big.js'), js.padEnd(300000, 'x'));
+  const files = { 'docs/big.md': md.padEnd(600000, 'x'), 'src/big.js': js.padEnd(300000, 'x') };
+  for (const [p, text] of Object.entries(files)) fs.writeFileSync(path.join(work, p), text);
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const v = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['docs/big.md', 'src/big.js'], conventions: [] });
   assert.strictEqual(v.fits, true);
@@ -406,8 +406,16 @@ test('#7198: large key files go as an outline, the visit fits, and each part is 
   assert.ok(v.input.text.includes('#### src/big.js\n300000 characters,'));
   const limits = proc.limits.medium;
   for (const part of v.input.parts.filter((p) => p.kind === 'key-file')) {
-    const chars = part.name === 'docs/big.md' ? 600000 : 300000;
+    const chars = files[part.name].length;
     assert.ok(part.chars <= keyFileBound({ limits, path: part.name, chars }), `${part.name} ${part.chars}`);
+  }
+  for (const [p, text] of Object.entries(files)) {
+    const start = v.input.text.indexOf(`#### ${p}\n`) + `#### ${p}\n`.length;
+    const end = v.input.text.indexOf('\n\n', start);
+    const body = v.input.text.slice(start, end === -1 ? undefined : end);
+    const [header, ...outline] = body.split('\n');
+    assert.strictEqual(header, `${text.length} characters, ${text.split('\n').length} lines; an outline, not the text:`);
+    assert.ok(outline.join('\n').length + 1 <= limits.keyFileOutline, `${p} outline ${outline.join('\n').length}`);
   }
 });
 
