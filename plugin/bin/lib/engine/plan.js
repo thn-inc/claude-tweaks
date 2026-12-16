@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findSection, fencedLineMask } = require('../markdown-blocks');
 const { checkLimits, fillBrief, itemsOf, isEmpty, renderItem } = require('./worker-material');
-const { sizeVisit, keyFileLines, keyFileEntry } = require('./visit-size');
+const { sizeVisit, keyFileLines, keyFileEntry, PLAN_HEADINGS } = require('./visit-size');
 const { workerSteps, validatePlan, isRepoRelative, PLAN_TITLE_MAX, PLAN_WORDS_MAX, STEPS, BRIEFS_DIR } = require('./shapes');
 const { readObject, writeObject, named } = require('./checkpoint');
 const { replyText, launchReadOnly, launchResult } = require('./review');
@@ -123,7 +123,7 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
   const verdict = checkLimits({ convention: conventions, note, missing }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
-  const head = [{ kind: 'brief', text: filledBrief(proc, step, brief) }, { kind: 'issue', text: `\n\n## The item\n${issue}` }, { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` }];
+  const head = [{ kind: 'brief', text: filledBrief(proc, step, brief) }, { kind: 'issue', text: `${PLAN_HEADINGS.item}${issue}` }, { kind: 'done-when', text: `${PLAN_HEADINGS.doneWhen}${doneWhenText}` }];
   const tail = [];
   if (conventions.length > 0) {
     tail.push({ kind: 'convention', text: `\n\n## Conventions\n${conventions.map((c) => `#### ${c.read}\n${c.text}`).join('\n\n')}` });
@@ -147,7 +147,7 @@ function splitInput({ proc, brief, plan, n, doneWhen, files }) {
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
   return asVisit([
     { kind: 'brief', text: filledBrief(proc, step, brief) },
-    { kind: 'done-when', text: `\n\n## Done-when lines\n${doneWhenText}` },
+    { kind: 'done-when', text: `${PLAN_HEADINGS.doneWhen}${doneWhenText}` },
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
     ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),

@@ -167,6 +167,21 @@ test('keyFileEntry: a large file with no outline gets a marker, counted toward t
   assert.ok(keyFileBound({ limits: LIMITS, path: 'a.json', chars: text.length }) >= body.length + 'a.json'.length + 22);
 });
 
+test('keyFileOutline: a .markdown file is outlined as a .md one is', () => {
+  const text = ['# One', '```', '# not a heading', '```', 'text', '## Two'].join('\n');
+  assert.deepStrictEqual(keyFileOutline('docs/a.markdown', text), ['L1: # One', 'L6: ## Two']);
+});
+
+test('keyFileBound stays above what is sent when the size is in bytes and keyFileWhole is over keyFileOutline', () => {
+  const limits = { ...LIMITS, keyFileWhole: 5000, keyFileOutline: 3000 };
+  const text = 'é'.repeat(3400) + 'a'.repeat(1300); // 4700 characters, 8100 bytes: GitHub's size is over keyFileWhole, the text is not
+  const bytes = Buffer.byteLength(text, 'utf8');
+  assert.ok(bytes > limits.keyFileWhole && text.length <= limits.keyFileWhole, `${bytes} ${text.length}`);
+  const body = keyFileEntry({ limits, path: 'docs/a.md', text }).body;
+  assert.strictEqual(body, text, 'the engine sends it whole');
+  assert.ok(keyFileBound({ limits, path: 'docs/a.md', chars: bytes }) >= body.length + 'docs/a.md'.length + 22);
+});
+
 test('keyFileOutline: .ts exports are outlined', () => {
   const text = ['export function a() {}', 'export default class B {}', 'export const c = 1;', 'export async function d() {}', 'const e = 1;', '  export const nested = 1;'].join('\n');
   assert.deepStrictEqual(keyFileOutline('a.ts', text), [

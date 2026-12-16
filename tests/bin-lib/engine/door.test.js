@@ -800,9 +800,9 @@ test('#7198: the done-when lines the planner is sent count toward the door\'s pl
   const ac = `## Acceptance Criteria\n\n${criteria}\n`;
   const base = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), '');
   // a body of x's alone, sized to just fit; the same length with the criteria in it (its lines counted a second time as done-when) is over
-  const pad = 'x'.repeat((60000 - 900 - 12) * 3 - ac.length);
+  const pad = 'x'.repeat((60000 - 900 - PLAN_FRAMING) * 3 - ac.length);
   assert.deepStrictEqual(verdict(withBody(base, ac + pad), rel(MET)).reason, 'large');
-  assert.deepStrictEqual(verdict(withBody(base, 'x'.repeat((60000 - 900 - 12) * 3)), rel(MET)), engineMedium, 'without the criteria the same length fits');
+  assert.deepStrictEqual(verdict(withBody(base, 'x'.repeat((60000 - 900 - PLAN_FRAMING) * 3)), rel(MET)), engineMedium, 'without the criteria the same length fits');
 });
 
 test('AC4.2: over with no key files at all is large, the words saying so', () => {

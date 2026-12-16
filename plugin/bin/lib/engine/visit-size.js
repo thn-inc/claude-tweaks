@@ -42,7 +42,16 @@ function keyFileLines(files) {
 }
 
 // A key file larger than limits.keyFileWhole goes to a visit as its size and a line-numbered outline (#7198), never its text.
+// Each outline line is cut to OUTLINE_LINE_MAX characters. It is a format constant, not a limit a process tunes: limits.keyFileOutline
+// caps the whole outline, and the cut keeps one long line (a minified declaration, a heading run-on) from spending that cap alone.
 const OUTLINE_LINE_MAX = 120;
+// The most a visit adds around one key file's body besides its path: plan.js's first file opens '\n\n## Key files\n#### {path}\n'
+// (21 characters), a later one '\n\n#### {path}\n' (8), task.js's '### key-file {path}\n' (14). The rest is room for a heading change;
+// door.test.js holds the door's size to at least what planVisit sends.
+const KEY_FILE_FRAMING = 40;
+// The plan visit's two headings around the body and its done-when lines: plan.js sends them and door.js sizes them, without requiring
+// plan.js (its require chain spawns).
+const PLAN_HEADINGS = Object.freeze({ item: '\n\n## The item\n', doneWhen: '\n\n## Done-when lines\n' });
 const JS_DECLARATION = /^(export\s+(default\s+)?)?((async\s+)?function[\s*]|class\s|(const|let|var)\s|module\.exports|(test|describe)\()/;
 
 // (path, text) -> ['L{n}: {line}', ...]: Markdown headings outside fences, or a JS file's column-0 declarations; other files give [].
@@ -96,10 +105,14 @@ function keyFileEntry({ limits, path, text }) {
   return { outlined: true, body: `${header}\n${shown.join('\n')}` };
 }
 
-// { limits, path, chars } -> an upper bound on the whole key-file part a visit sends for that file (heading and separators in the +40).
+// { limits, path, chars } -> an upper bound on the whole key-file part a visit sends for that file. chars + 1 stands in for the line
+// count, so the header's digits are never fewer than keyFileEntry's. The door passes GitHub's size, in bytes, while keyFileEntry decides
+// on characters, so a file over keyFileWhole here can still go whole: it is then at most keyFileWhole characters, which the bound covers
+// whatever keyFileWhole and keyFileOutline are set to.
 function keyFileBound({ limits, path, chars }) {
-  const body = chars <= limits.keyFileWhole ? chars : outlineHeader(chars, chars + 1).length + 1 + limits.keyFileOutline;
-  return body + path.length + 40;
+  const outlined = outlineHeader(chars, chars + 1).length + 1 + limits.keyFileOutline;
+  const body = chars <= limits.keyFileWhole ? chars : Math.max(limits.keyFileWhole, outlined);
+  return body + path.length + KEY_FILE_FRAMING;
 }
 
-module.exports = { routeLimits, sizeVisit, keyFileLines, keyFileOutline, keyFileEntry, keyFileBound };
+module.exports = { routeLimits, sizeVisit, keyFileLines, keyFileOutline, keyFileEntry, keyFileBound, PLAN_HEADINGS };
