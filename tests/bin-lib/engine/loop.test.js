@@ -471,11 +471,13 @@ const UNMET_STAMPS = readStamps(JSON.stringify({ v: 2, routes: {
 } }));
 const SCREENED_CARD = CARD.replace('screens: []', 'screens:\n  - src/ui/**');
 const metWho = () => ({ ...WHO(), release: metRelease() });
+// a body whose plan visit is over even with every key file listed (a key file too large to send whole is listed, #7195)
+const OVERSIZED = `${'x'.repeat(200000)}\n\n`;
 const sizeReads = (w) => w.f.calls.filter((c) => c[0] === 'fileSizeAtMain');
 
 test('#7015 AC10.1: behind the line with a met medium stamp, a granted size:medium single is a candidate; one the door leaves to the session lane is not', (t) => {
   // #4 is a size:low single naming a screen path: behind the line the door leaves it to the session lane, so it is not listed
-  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 }, card: SCREENED_CARD });
+  const w = wideWorld(t, { issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': `${OVERSIZED}### Key Files\n\n- \`big.js\`\n`, 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, card: SCREENED_CARD });
   const r = w.list({ doorWho: metWho });
   assert.deepStrictEqual(r.items.map((i) => i.number), [1, 2]);
   assert.deepStrictEqual(r.lines.get(w.A).facts.candidates.map((e) => e.number), [1, 2]);
@@ -490,7 +492,7 @@ test('#7015 AC10.1: behind the line a size:medium single naming a scored file is
 
 test('#7015 AC10.2: with the line absent the same repository lists exactly today\'s candidates and asks the door nothing', (t) => {
   for (const policy of [null, 'engine-takes-small: on\n']) {
-    const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' }, sizes: { 'big.js': 180003 } });
+    const w = wideWorld(t, { policy, issues: [iss(1, SHAPED), MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(4, SHAPED)], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n', 'acme/widgets#4': '### Key Files\n\n- `src/ui/x.js`\n' } });
     const r = w.list({ doorWho: metWho });
     assert.deepStrictEqual(r.items.map((i) => i.number), [1, 4], String(policy));
     assert.strictEqual(r.lines.get(w.A).facts.larger, 2);
@@ -529,7 +531,7 @@ test('#7015: behind the line an ungranted size:low single and an unheld set-asid
 });
 
 test('#7015: behind the line a size:medium single the door took is not counted as larger; one it did not take is', (t) => {
-  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(5, ['ready', 'size:high', 'auto:build'])], bodies: { 'acme/widgets#3': '### Key Files\n\n- `big.js`\n' }, sizes: { 'big.js': 180003 } });
+  const w = wideWorld(t, { issues: [MEDIUM_SINGLE(2), MEDIUM_SINGLE(3), iss(5, ['ready', 'size:high', 'auto:build'])], bodies: { 'acme/widgets#3': `${OVERSIZED}### Key Files\n\n- \`big.js\`\n` } });
   const r = w.list({ doorWho: metWho });
   assert.deepStrictEqual(r.items.map((i) => i.number), [2]);
   assert.strictEqual(r.lines.get(w.A).facts.larger, 2); // #3 (the door left it) and #5
@@ -574,7 +576,7 @@ test('#7015 AC9.1: every issue the door gives the engine is among candidatesOf\'
     iss(5, ['ready', 'size:high', 'auto:build']), iss(6, ['ready', 'auto:build']), iss(7, [...SHAPED, 'set-aside']),
     iss(8, ['ready', 'size:low']), iss(9, [...SHAPED, 'bot:in-progress']), PART(10),
   ];
-  const w = wideWorld(t, { issues, bodies, sizes: { 'big.js': 180003 }, card: SCREENED_CARD, history: { 7: [{ at: at('09:00'), name: 'set-aside' }] } });
+  const w = wideWorld(t, { issues, bodies, card: SCREENED_CARD, history: { 7: [{ at: at('09:00'), name: 'set-aside' }] } });
   // #9 carries a live claim of another run: the door waits for it
   const api = w.f.github.api;
   w.f.github.api = (args, call) => (/contents\/claims\/issue-9\.json/.test(String(args[0]))

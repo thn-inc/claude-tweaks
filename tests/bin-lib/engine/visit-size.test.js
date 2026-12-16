@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const { loadProcess } = require(path.join(LIB, 'shapes'));
-const { routeLimits, sizeVisit } = require(path.join(LIB, 'visit-size'));
+const { routeLimits, sizeVisit, fitKeyFiles, keyFileLines } = require(path.join(LIB, 'visit-size'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
@@ -84,4 +84,53 @@ test('review.read on the medium route may be sent 40,000', () => {
   const r = sizeVisit({ proc: loadProcess(), route: 'medium', step: 'review.read', parts: [] });
   assert.strictEqual(r.holds, 80000);
   assert.strictEqual(r.may, 40000);
+});
+
+const piecesOf = (whole, listed) => [
+  ...whole.map((f) => ({ kind: 'key-file', chars: f.chars })),
+  ...(listed.length === 0 ? [] : [{ kind: 'key-file-list', chars: keyFileLines(listed).length }]),
+];
+const fit = (parts, files) => fitKeyFiles({ proc: loadProcess(), route: 'medium', step: 'plan.write', parts, files, piecesOf });
+const paths = (entries) => entries.map((f) => f.path);
+
+test('keyFileLines words a line as the split visit does', () => {
+  assert.strictEqual(
+    keyFileLines([{ path: 'a.js', chars: 3 }, { path: 'b', chars: 1 }, { path: 'gone.js', chars: null }]),
+    '- a.js: 3 characters\n- b: 1 character\n- gone.js: not in the working copy',
+  );
+});
+
+test('AC1.1: fitKeyFiles lists the largest files and the visit fits', () => {
+  const r = fit([], [{ path: 'small.js', chars: 300 }, { path: 'mid.js', chars: 90000 }, { path: 'big.js', chars: 600000 }]);
+  assert.deepStrictEqual(paths(r.whole), ['small.js', 'mid.js']);
+  assert.deepStrictEqual(paths(r.listed), ['big.js']);
+  assert.strictEqual(r.size.fits, true);
+});
+
+test('AC1.2: every file whole when that fits, even a file shorter than its list line', () => {
+  const r = fit([], [{ path: 'a.js', chars: 3 }, { path: 'b.js', chars: 3 }]);
+  assert.deepStrictEqual(r.listed, []);
+  assert.deepStrictEqual(paths(r.whole), ['a.js', 'b.js']);
+});
+
+test('AC2.1: smallest whole first, path order on ties, the same answer for any input order and on every call', () => {
+  const parts = [{ kind: 'brief', chars: 60000 }];
+  const files = [{ path: 'z.js', chars: 90000 }, { path: 'a.js', chars: 90000 }];
+  const r = fit(parts, files);
+  assert.deepStrictEqual(paths(r.whole), ['a.js']);
+  assert.deepStrictEqual(paths(r.listed), ['z.js']);
+  assert.deepStrictEqual(fit(parts, [...files].reverse()), r);
+  assert.deepStrictEqual(fit(parts, files), r);
+});
+
+test('fitKeyFiles: over with every file listed does not fit, nothing whole', () => {
+  const r = fit([{ kind: 'brief', chars: 200000 }], [{ path: 'x.js', chars: 10 }]);
+  assert.deepStrictEqual(paths(r.whole), []);
+  assert.deepStrictEqual(paths(r.listed), ['x.js']);
+  assert.strictEqual(r.size.fits, false);
+});
+
+test('fitKeyFiles refuses a malformed file entry, naming its index', () => {
+  assert.throws(() => fit([], [{ path: 'a.js', chars: 1 }, { path: 'b.js', chars: -1 }]), /file 1/);
+  assert.throws(() => fit([], [{ path: '', chars: 1 }]), /file 0/);
 });
