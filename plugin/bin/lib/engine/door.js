@@ -247,6 +247,11 @@ function tooLarge(facts, release, ctx) {
   for (const { path: file, chars } of sizes) {
     if (chars === null) return session('large', `${ctx.where} names ${oneLine(file)}, a file GitHub gives no size for`);
   }
+  // planInput's text around the body and its done-when lines (plan.js's doneWhenLines is not required here: its chain spawns): the two
+  // headings, and an upper bound on the numbered lines, each Acceptance Criteria line growing by at most "{n}. " (#7198)
+  const ac = findSection(facts.issue.body, 'Acceptance Criteria');
+  const acLines = ac === null ? 0 : ac.split('\n').length;
+  const planFraming = '\n\n## The item\n'.length + '\n\n## Done-when lines\n'.length + (ac === null ? 0 : ac.length + acLines * (String(acLines).length + 2));
   const { keyFileWhole } = proc.limits.medium;
   const keyFileWords = sizes.length === 0 ? 'with no key files' : `with its ${sizes.length} key file(s), any over ${keyFileWhole} characters as an outline`;
   for (const [step, name] of [['plan.write', 'plan'], ['build.task', 'task']]) {
@@ -256,6 +261,7 @@ function tooLarge(facts, release, ctx) {
       parts: [
         { kind: 'brief', chars: proc.fit.briefs[brief] * proc.fit.charsPerToken }, { kind: 'convention', chars: facts.conventionChars },
         { kind: 'issue', chars: facts.issue.body.length },
+        ...(step === 'plan.write' ? [{ kind: 'done-when', chars: planFraming }] : []),
         ...sizes.map((f) => ({ kind: 'key-file', chars: keyFileBound({ limits: proc.limits.medium, path: f.path, chars: f.chars }) })),
       ],
     });

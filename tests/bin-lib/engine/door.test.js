@@ -748,15 +748,17 @@ test('AC4.1: a medium item with a large key file is the engine\'s, however large
 // its outline header, a newline, the keyFileOutline cap (3000), the path and 40. The body adds its own tokens (3 characters each).
 const BIG_BOUND = keyFileBound({ limits: proc.limits.medium, path: 'big.js', chars: 999999 });
 const BIG_TOKENS = shapes.tokensFor(BIG_BOUND, proc.fit.charsPerToken);
+// the plan visit's two headings with no Acceptance Criteria section: '\n\n## The item\n' and '\n\n## Done-when lines\n', 35 characters
+const PLAN_FRAMING = shapes.tokensFor(35, proc.fit.charsPerToken);
 const F = (brief) => brief + 1000 + BIG_TOKENS;
 const LISTED = (bodyTokens) => withBody(MED({ conventionChars: 3000, keyFileSizes: [{ path: 'big.js', chars: 999999 }] }), 'x'.repeat(bodyTokens * 3));
 const KEYWORDS = 'with its 1 key file(s), any over 3000 characters as an outline';
 
 test('AC4.2: over with the key file at its outline bound is large, the words naming the plan visit', () => {
-  const over = LISTED(60001 - F(900));
+  const over = LISTED(60001 - (F(900) + PLAN_FRAMING));
   assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
   assert.strictEqual(verdict(over, rel(MET)).text, `acme/widgets#7's plan visit would be sent 60001 tokens ${KEYWORDS} (the brief, the conventions and the body); it may be sent 60000`);
-  assert.deepStrictEqual(verdict(LISTED(60000 - F(900)), rel(MET)), engineMedium, 'exactly the limit fits');
+  assert.deepStrictEqual(verdict(LISTED(60000 - (F(900) + PLAN_FRAMING)), rel(MET)), engineMedium, 'exactly the limit fits');
 });
 
 test('AC4.2: with the plan visit raised, over at the bound is large, the words naming the task visit', () => {
@@ -782,8 +784,10 @@ test('#7198: the door never sizes a visit below what planVisit sends for the sam
   const md = Array.from({ length: 20000 }, (_, i) => (i % 50 === 0 ? `# Heading ${i}` : 'text text text')).join('\n').slice(0, 600000);
   const files = { 'docs/big.md': md.padEnd(600000, 'x'), 'docs/mid.md': '# Mid\n'.repeat(1000), 'docs/small.md': '# Small\n' };
   for (const [p, text] of Object.entries(files)) fs.writeFileSync(path.join(work, p), text);
-  const body = 'x'.repeat(60000 * 3 - 5000);
+  const criteria = Array.from({ length: 12 }, (_, i) => `- [ ] criterion ${i + 1} ${'y'.repeat(40)}`).join('\n');
+  const body = `## Acceptance Criteria\n\n${criteria}\n\n## Notes\n${'x'.repeat(60000 * 3 - 5000)}`;
   const real = plan.planVisit({ proc, issue: body, workDir: work, keyFiles: Object.keys(files), conventions: [] });
+  assert.strictEqual(real.doneWhen.length, 12, 'the fixture has done-when lines');
   const over = withBody(MED({ conventionChars: 0, keyFiles: Object.keys(files), keyFileSizes: Object.entries(files).map(([p, text]) => ({ path: p, chars: text.length })) }), body);
   const sent = verdict(over, rel(MET));
   assert.deepStrictEqual(said(sent), ['session', 'large'], 'the body plus the bounded key files is over the plan visit');
@@ -791,8 +795,18 @@ test('#7198: the door never sizes a visit below what planVisit sends for the sam
   assert.ok(doorTokens >= real.size.tokens, `the door says ${doorTokens}, the planner is sent ${real.size.tokens}`);
 });
 
+test('#7198: the done-when lines the planner is sent count toward the door\'s plan visit', () => {
+  const criteria = Array.from({ length: 200 }, (_, i) => `- criterion ${i + 1} ${'y'.repeat(50)}`).join('\n');
+  const ac = `## Acceptance Criteria\n\n${criteria}\n`;
+  const base = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), '');
+  // a body of x's alone, sized to just fit; the same length with the criteria in it (its lines counted a second time as done-when) is over
+  const pad = 'x'.repeat((60000 - 900 - 12) * 3 - ac.length);
+  assert.deepStrictEqual(verdict(withBody(base, ac + pad), rel(MET)).reason, 'large');
+  assert.deepStrictEqual(verdict(withBody(base, 'x'.repeat((60000 - 900 - 12) * 3)), rel(MET)), engineMedium, 'without the criteria the same length fits');
+});
+
 test('AC4.2: over with no key files at all is large, the words saying so', () => {
-  const over = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), 'x'.repeat((60001 - 900) * 3));
+  const over = withBody(MED({ conventionChars: 0, keyFiles: [], keyFileSizes: [] }), 'x'.repeat((60001 - 900 - PLAN_FRAMING) * 3));
   assert.deepStrictEqual(said(verdict(over, rel(MET))), ['session', 'large']);
   assert.strictEqual(verdict(over, rel(MET)).text, 'acme/widgets#7\'s plan visit would be sent 60001 tokens with no key files (the brief, the conventions and the body); it may be sent 60000');
 });
