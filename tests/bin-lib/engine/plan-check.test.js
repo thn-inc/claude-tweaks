@@ -10,6 +10,7 @@ const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
 const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
 const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
+const { keyFileEntry } = require('../../../plugin/bin/lib/engine/visit-size');
 
 const proc = shapes.loadProcess();
 const aTask = (n, over = {}) => ({ n, title: `task ${n}`, files: ['src/a.js'], doneWhen: [n], tests: [], after: [], needs: [], ...over });
@@ -189,7 +190,7 @@ test("taskVisitParts: the shared part is convention, issue, plan; the task's own
   assert.deepStrictEqual(size.byPart.map((p) => p.kind), parts.map((p) => p.kind));
 });
 
-test('taskVisitParts: a key file too large for a build visit is one key-file-list part, and sizeOfTaskFor fits', (t) => {
+test('taskVisitParts: a key file too large for a build visit is a key-file part sized as its outline, and sizeOfTaskFor fits', (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-check-'));
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(workDir, 'src'), { recursive: true });
@@ -202,12 +203,12 @@ test('taskVisitParts: a key file too large for a build visit is one key-file-lis
   const withConv = { screens: [], conventions: [{ paths: ['src/**'], read: 'docs/style.md' }] };
   const issue = 'A medium thing.';
   const parts = taskVisitParts({ proc, plan, task, issue, card: withConv, workDir });
-  assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file-list']);
-  assert.strictEqual(parts[5].chars, '- src/big.js: 300000 characters'.length);
+  assert.deepStrictEqual(parts.map((p) => p.kind), ['convention', 'issue', 'plan', 'task', 'key-file', 'key-file']);
+  assert.strictEqual(parts[5].chars, keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: 'x'.repeat(300000) }).body.length);
   assert.strictEqual(sizeOfTaskFor({ proc, issue, card: withConv, workDir })(task, plan).fits, true);
 });
 
-test('taskVisitParts: a missing file keeps its 0-character key-file part beside a listed one, in the plan\'s order', (t) => {
+test('taskVisitParts: a missing file keeps its 0-character key-file part beside an outlined one, in the plan\'s order', (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-check-'));
   t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(workDir, 'src'), { recursive: true });
@@ -217,8 +218,8 @@ test('taskVisitParts: a missing file keeps its 0-character key-file part beside 
   const task = plan.tasks[0];
   const card = { screens: [], conventions: [] };
   const parts = taskVisitParts({ proc, plan, task, issue: 'A medium thing.', card, workDir });
-  assert.deepStrictEqual(parts.map((p) => p.kind), ['issue', 'plan', 'task', 'key-file', 'key-file', 'key-file-list']);
-  assert.deepStrictEqual(parts.slice(3).map((p) => p.chars), ['const a = 1;\n'.length, 0, '- src/big.js: 300000 characters'.length]);
+  assert.deepStrictEqual(parts.map((p) => p.kind), ['issue', 'plan', 'task', 'key-file', 'key-file', 'key-file']);
+  assert.deepStrictEqual(parts.slice(3).map((p) => p.chars), ['const a = 1;\n'.length, 0, keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: 'x'.repeat(300000) }).body.length]);
 });
 
 test('AC12.1 (pure): checkPlan reads no file and calls only its injected functions', (t) => {

@@ -13,12 +13,11 @@
 // So on a trip back the failing output and the card come before any file.
 //
 // Limits are build.task's. A key file is not limited: it is sized (sizeTaskVisit), and a visit that does not fit is split,
-// as plan.js sizes the planner's key files rather than refusing them. A key file too large to send whole goes as a list line
-// (its path and size) under `### Key files listed by path and size`, last of the key-file sections; the files chosen for listing are the largest, since files go whole smallest first, and the list lines
-// keep the plan's file order (fitKeyFiles, #7195). The card is the handoff card, bounded where it is read.
+// as plan.js sizes the planner's key files rather than refusing them. A key file too large to send whole goes as an outline
+// of numbered lines under its own `### key-file {path}` heading (keyFileEntry, #7198). The card is the handoff card, bounded where it is read.
 const { briefHead, launchVisit, interruptedResult } = require('./build');
 const { checkLimits, materialSections, isEmpty } = require('./worker-material');
-const { sizeVisit, keyFileLines, fitKeyFiles } = require('./visit-size');
+const { sizeVisit, keyFileEntry } = require('./visit-size');
 const { workerSteps, STEPS } = require('./shapes');
 const { printable } = require('./files');
 
@@ -70,31 +69,12 @@ function taskInput({ proc, shared, task, material = {} }) {
     sizes.material[kind] = got[kind];
   }
   const held = new Map((Array.isArray(keyFiles) ? keyFiles : []).map((f) => [f.path, f.text]));
-  const entries = (Array.isArray(task.files) ? task.files : []).map((file) => {
+  const limits = proc.limits[ROUTE];
+  for (const file of Array.isArray(task.files) ? task.files : []) {
     const text = held.get(file);
-    return typeof text === 'string' ? { path: file, chars: text.length, text } : { path: file, chars: null, text: NOT_THERE };
-  });
-  // the key-file pieces for a choice of listed entries: a section per file not listed, in the plan's order, then the list
-  const keyPieces = (listed) => {
-    const out = entries.filter((e) => !listed.includes(e)).map((e) => ({ kind: 'key-file', text: `### key-file ${printable(e.path)}\n${e.text}`, body: e.text.length }));
-    if (listed.length > 0) {
-      const lines = keyFileLines(listed.map((e) => ({ path: printable(e.path), chars: e.chars })));
-      out.push({ kind: 'key-file-list', text: `### Key files listed by path and size\n${lines}`, body: lines.length });
-    }
-    return out;
-  };
-  // each piece is followed by a blank line but the last, which ends the text with one newline (the pieces before the key files carry their blank line in the fixed parts)
-  const sepSized = (ps) => ps.map((p, i) => ({ kind: p.kind, chars: p.text.length + (i === ps.length - 1 ? 1 : 2) }));
-  const { listed } = fitKeyFiles({
-    proc, route: ROUTE, step: TASK_STEP,
-    parts: [{ kind: 'shared', chars: shared.length }, ...pieces.map((p) => ({ kind: p.kind, chars: p.text.length + 2 }))],
-    files: entries.filter((e) => e.chars !== null),
-    piecesOf: (whole, listedNow) => sepSized(keyPieces(listedNow)),
-  });
-  const keyed = keyPieces(listed);
-  for (const k of keyed) {
-    pieces.push({ kind: k.kind, text: k.text });
-    sizes.material[k.kind] = (sizes.material[k.kind] || 0) + k.body;
+    const body = typeof text === 'string' ? keyFileEntry({ limits, path: file, text }).body : NOT_THERE;
+    pieces.push({ kind: 'key-file', text: `### key-file ${printable(file)}\n${body}` });
+    sizes.material['key-file'] = (sizes.material['key-file'] || 0) + body.length;
   }
   sizes.total = sizes.shared + sizes.task + sizes.card + Object.values(sizes.material).reduce((a, b) => a + b, 0);
   const own = pieces.map((p, i) => ({ kind: p.kind, text: `${p.text}${i === pieces.length - 1 ? '\n' : '\n\n'}` }));
