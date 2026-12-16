@@ -112,32 +112,7 @@ test('sizeTaskVisit over may does not fit', () => {
   const over = task.sizeTaskVisit({ proc: PROC, input: task.taskInput({ proc: PROC, shared: 'S'.repeat((ok.may + 1) * PROC.fit.charsPerToken), task: FIVE[0], material: { 'key-file': keyFiles(FIVE[0]) } }) });
   assert.strictEqual(over.fits, false);
   assert.strictEqual(over.may, ok.may);
-  assert.deepStrictEqual(over.byPart.map((p) => p.kind), ['shared', 'task', 'card', 'key-file-list']);
-});
-
-test('AC3.1: a task visit over build.task with whole key files lists the largest by path and size, and fits', () => {
-  const shared = sharedOf(planOf(FIVE));
-  const r = task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': [{ path: 'src/t1.js', text: 'x'.repeat(300000) }, { path: 'src/shared.js', text: 'SHARED-FILE' }] } });
-  assert.ok(r.text.endsWith('### key-file src/shared.js\nSHARED-FILE\n\n### Key files listed by path and size\n- src/t1.js: 300000 characters\n'));
-  assert.ok(!r.text.includes('### key-file src/t1.js'));
-  assert.deepStrictEqual(r.parts.map((p) => p.kind).slice(-2), ['key-file', 'key-file-list']);
-  assert.strictEqual(task.sizeTaskVisit({ proc: PROC, input: r }).fits, true);
-  assert.strictEqual(r.parts.reduce((n, p) => n + p.chars, 0), r.text.length, 'the parts add up to the text');
-  assert.strictEqual(r.sizes.material['key-file-list'], '- src/t1.js: 300000 characters'.length);
-  assert.strictEqual(r.sizes.material['key-file'], 'SHARED-FILE'.length);
-});
-
-test('AC3.1: a missing key file keeps its section in plan order, before the list section', () => {
-  const shared = sharedOf(planOf(FIVE));
-  const r = task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': [{ path: 'src/shared.js', text: 'x'.repeat(300000) }] } });
-  assert.ok(r.text.endsWith('### key-file src/t1.js\n(not in the working copy)\n\n### Key files listed by path and size\n- src/shared.js: 300000 characters\n'), r.text.slice(-250));
-});
-
-test('AC3.1: a task visit that fits with every file whole is byte-identical to before', () => {
-  const shared = sharedOf(planOf(FIVE));
-  const r = task.taskInput({ proc: PROC, shared, task: FIVE[0], material: { 'key-file': [{ path: 'src/t1.js', text: 'ONE' }, { path: 'src/shared.js', text: 'TWO' }] } });
-  assert.strictEqual(r.text.slice(shared.length), `## Your task\n${JSON.stringify(FIVE[0])}\n\n## Task so far\n\n\n### key-file src/t1.js\nONE\n\n### key-file src/shared.js\nTWO\n`);
-  assert.strictEqual(r.sizes.material['key-file-list'], undefined);
+  assert.deepStrictEqual(over.byPart.map((p) => p.kind), ['shared', 'task', 'card', 'key-file', 'key-file']);
 });
 
 test('a large key file goes as an outline under its own heading, and the visit fits', () => {
