@@ -680,6 +680,8 @@ test('bot:parked label -> exit 3 unlisted-label', () => {
 // An attended cli session whose every condition holds, so the transcript check decides.
 const TYPED_ENV = {
   CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'sess-5584', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ATTENDED: '1', TMPDIR: '/t/tmp',
+  // envTmpdir reads TEMP/TMP on win32 and TMPDIR elsewhere, so name the same dir under both spellings.
+  TEMP: '/t/tmp', TMP: '/t/tmp',
 };
 function typedEnv(labels, answer = { answer: 'typed', promptId: 'p-1' }) {
   const env = makeEnv();

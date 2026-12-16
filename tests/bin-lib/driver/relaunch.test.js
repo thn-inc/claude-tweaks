@@ -32,7 +32,7 @@ const depsOf = (entries) => {
 };
 const reportWith = (region, exitCode = 1) => JSON.stringify({ checks: { tests: { exitCode, failingRegion: region } } });
 const withReport = (report) => depsOf({
-  [`${RUN}/events.jsonl`]: events({ type: 'verify', reportPath: '/r/report.json' }),
+  [path.join(RUN, 'events.jsonl')]: events({ type: 'verify', reportPath: '/r/report.json' }),
   '/r/report.json': report,
 });
 const call = (deps) => failingTests({ runDir: RUN, wt: '/scratch', deps });
@@ -84,19 +84,19 @@ test('failingTests: the real red report yields its failing file and lines', () =
 test('failingTests: null when the report cannot be read', () => {
   const none = depsOf({});
   assert.strictEqual(call(none), null, 'no events file');
-  assert.strictEqual(call(depsOf({ [`${RUN}/events.jsonl`]: events({ type: 'worker' }, 'not json') })), null, 'no verify line');
+  assert.strictEqual(call(depsOf({ [path.join(RUN, 'events.jsonl')]: events({ type: 'worker' }, 'not json') })), null, 'no verify line');
   // Every path reads as a valid red report, so only the string guard on reportPath can yield null.
   const anyReport = (events) => ({ readFile: (p) => (String(p).endsWith('events.jsonl') ? events : REPORT_TEXT) });
   assert.strictEqual(call(anyReport(events({ type: 'verify', reportPath: 5 }))), null, 'reportPath not a string');
   assert.ok(call(anyReport(events({ type: 'verify', reportPath: '/r.json' }))), 'control: a string reportPath reads');
   assert.strictEqual(call(withReport('not json')), null, 'report not JSON');
   assert.strictEqual(call(withReport(reportWith('region', 0))), null, 'all checks green');
-  assert.strictEqual(call(depsOf({ [`${RUN}/events.jsonl`]: events({ type: 'verify', reportPath: '/missing.json' }) })), null, 'report missing');
+  assert.strictEqual(call(depsOf({ [path.join(RUN, 'events.jsonl')]: events({ type: 'verify', reportPath: '/missing.json' }) })), null, 'report missing');
 });
 
 test('failingTests: reads the last verify line', () => {
   const deps = depsOf({
-    [`${RUN}/events.jsonl`]: events({ type: 'verify', reportPath: '/old.json' }, { type: 'worker' }, { type: 'verify', reportPath: '/new.json' }),
+    [path.join(RUN, 'events.jsonl')]: events({ type: 'verify', reportPath: '/old.json' }, { type: 'worker' }, { type: 'verify', reportPath: '/new.json' }),
     '/old.json': reportWith('not ok 1 - old'),
     '/new.json': reportWith('not ok 1 - new'),
   });
