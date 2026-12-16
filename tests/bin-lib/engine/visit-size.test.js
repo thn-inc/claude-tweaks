@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib', 'engine');
 const { loadProcess } = require(path.join(LIB, 'shapes'));
-const { routeLimits, sizeVisit, fitKeyFiles, keyFileLines } = require(path.join(LIB, 'visit-size'));
+const { routeLimits, sizeVisit, fitKeyFiles, keyFileLines, keyFileOutline, keyFileEntry, keyFileBound } = require(path.join(LIB, 'visit-size'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
@@ -133,4 +133,52 @@ test('fitKeyFiles: over with every file listed does not fit, nothing whole', () 
 test('fitKeyFiles refuses a malformed file entry, naming its index', () => {
   assert.throws(() => fit([], [{ path: 'a.js', chars: 1 }, { path: 'b.js', chars: -1 }]), /file 1/);
   assert.throws(() => fit([], [{ path: '', chars: 1 }]), /file 0/);
+});
+
+const LIMITS = loadProcess().limits.medium;
+
+test('keyFileOutline gives Markdown headings with line numbers and skips fenced ones', () => {
+  const text = ['# One', 'prose', '```', '# not a heading', '```', '## Two  ', '#nospace'].join('\n');
+  assert.deepStrictEqual(keyFileOutline('docs/a.md', text), ['L1: # One', 'L6: ## Two']);
+});
+
+test('keyFileOutline gives column-0 JS declarations, not indented ones, and [] for other files', () => {
+  const text = ['function a() {', '  function inner() {}', 'class B {}', 'const c = 1;', 'module.exports = {};', "test('x', () => {});", 'async function d() {}', 'let e;', 'x = 1;'].join('\n');
+  assert.deepStrictEqual(keyFileOutline('a.js', text), [
+    'L1: function a() {', 'L3: class B {}', 'L4: const c = 1;', 'L5: module.exports = {};', "L6: test('x', () => {});", 'L7: async function d() {}', 'L8: let e;',
+  ]);
+  assert.deepStrictEqual(keyFileOutline('a.json', text), []);
+  assert.strictEqual(keyFileOutline('a.md', '# ' + 'x'.repeat(300))[0].length, 'L1: '.length + 120);
+});
+
+test('keyFileEntry: whole at exactly keyFileWhole characters, outlined one over', () => {
+  const at = 'a'.repeat(LIMITS.keyFileWhole);
+  assert.deepStrictEqual(keyFileEntry({ limits: LIMITS, path: 'a.md', text: at }), { outlined: false, body: at });
+  const over = keyFileEntry({ limits: LIMITS, path: 'a.md', text: at + '\n# H' });
+  assert.strictEqual(over.outlined, true);
+  assert.ok(over.body.startsWith(`${LIMITS.keyFileWhole + 4} characters, 2 lines; an outline, not the text:\n`));
+  assert.ok(over.body.endsWith('L2: # H'));
+});
+
+test('keyFileEntry: a huge outline is cut at keyFileOutline with a more line, and is deterministic', () => {
+  const text = Array.from({ length: 5000 }, (_, i) => `# Heading ${i}\n${'x'.repeat(110)}`).join('\n');
+  assert.ok(text.length >= 600000);
+  const input = { limits: LIMITS, path: 'big.md', text };
+  const { body } = keyFileEntry(input);
+  const part = body.slice(body.indexOf('\n'));
+  assert.ok(part.length <= LIMITS.keyFileOutline, String(part.length));
+  assert.ok(part.length > LIMITS.keyFileOutline - 200);
+  assert.match(body, /\n\.\.\. and \d+ more outline lines$/);
+  assert.strictEqual(keyFileEntry(input).body, body);
+});
+
+test('keyFileBound is at least the entry body plus the path and 22', () => {
+  for (const chars of [3001, 10000, 600000]) {
+    for (const shape of ['one line', 'a line per character']) {
+      const text = shape === 'one line' ? '#'.repeat(chars) : '#\n'.repeat(Math.ceil(chars / 2)).slice(0, chars);
+      const body = keyFileEntry({ limits: LIMITS, path: 'docs/a.md', text }).body;
+      assert.ok(keyFileBound({ limits: LIMITS, path: 'docs/a.md', chars }) >= body.length + 'docs/a.md'.length + 22, `${chars} ${shape}`);
+    }
+  }
+  assert.strictEqual(keyFileBound({ limits: LIMITS, path: 'a.md', chars: 100 }), 100 + 4 + 40);
 });

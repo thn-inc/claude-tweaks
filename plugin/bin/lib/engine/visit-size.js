@@ -5,6 +5,7 @@
 // Every later sizing (plan visit, task visit, split visit, review read, the door's "too large to plan") calls this.
 // fitKeyFiles chooses which key files a visit sends whole and which it lists by path and size (#7195); keyFileLines words that list.
 const { routeSteps, knownSteps, tokensFor } = require('./shapes');
+const { fencedLineMask } = require('../markdown-blocks');
 
 function routeLimits(proc, route) {
   const block = proc && Object.prototype.hasOwnProperty.call(proc.limits || {}, route) ? proc.limits[route] : undefined;
@@ -71,4 +72,57 @@ function fitKeyFiles({ proc, route, step, parts, files, piecesOf }) {
   return { whole, listed, size: sizeOf(whole, listed) };
 }
 
-module.exports = { routeLimits, sizeVisit, keyFileLines, fitKeyFiles };
+// A key file larger than limits.keyFileWhole goes to a visit as its size and a line-numbered outline (#7198), never its text.
+const OUTLINE_LINE_MAX = 120;
+const JS_DECLARATION = /^((async\s+)?function[\s*]|class\s|(const|let|var)\s|module\.exports|(test|describe)\()/;
+
+// (path, text) -> ['L{n}: {line}', ...]: Markdown headings outside fences, or a JS file's column-0 declarations; other files give [].
+function keyFileOutline(path, text) {
+  const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+  const lines = text.split('\n');
+  let keep;
+  if (ext === 'md' || ext === 'markdown') {
+    const fenced = fencedLineMask(lines);
+    keep = (line, i) => !fenced[i] && /^#{1,6} /.test(line);
+  } else if (['js', 'cjs', 'mjs', 'ts'].includes(ext)) {
+    keep = (line) => JS_DECLARATION.test(line);
+  } else {
+    return [];
+  }
+  const out = [];
+  lines.forEach((line, i) => {
+    if (keep(line, i)) out.push(`L${i + 1}: ${line.trimEnd().slice(0, OUTLINE_LINE_MAX)}`);
+  });
+  return out;
+}
+
+const outlineHeader = (chars, lines) => `${chars} characters, ${lines} lines; an outline, not the text:`;
+const moreLine = (k) => `... and ${k} more outline lines`;
+
+// { limits, path, text } -> { outlined, body }: the text whole at or under limits.keyFileWhole, else a header and as much of the
+// outline as limits.keyFileOutline allows (the "... and k more" line counts toward it).
+function keyFileEntry({ limits, path, text }) {
+  if (text.length <= limits.keyFileWhole) return { outlined: false, body: text };
+  const header = outlineHeader(text.length, text.split('\n').length);
+  const lines = keyFileOutline(path, text);
+  const cap = limits.keyFileOutline;
+  // the outline part is the "\n" after the header and every line after it, newlines included
+  const prefix = [0];
+  for (const line of lines) prefix.push(prefix[prefix.length - 1] + 1 + line.length);
+  let kept = lines.length;
+  for (; kept > 0; kept -= 1) {
+    const more = kept < lines.length ? 1 + moreLine(lines.length - kept).length : 0;
+    if (prefix[kept] + more <= cap) break;
+  }
+  const shown = lines.slice(0, kept);
+  if (kept < lines.length) shown.push(moreLine(lines.length - kept));
+  return { outlined: true, body: `${header}\n${shown.join('\n')}` };
+}
+
+// { limits, path, chars } -> an upper bound on the whole key-file part a visit sends for that file (heading and separators in the +40).
+function keyFileBound({ limits, path, chars }) {
+  const body = chars <= limits.keyFileWhole ? chars : outlineHeader(chars, chars + 1).length + 1 + limits.keyFileOutline;
+  return body + path.length + 40;
+}
+
+module.exports = { routeLimits, sizeVisit, keyFileLines, fitKeyFiles, keyFileOutline, keyFileEntry, keyFileBound };
