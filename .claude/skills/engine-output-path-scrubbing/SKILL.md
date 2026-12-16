@@ -76,6 +76,13 @@ posted in a public comment. `holds.modelText` now adds a space between `]` and `
 `modelWords` when it needs a fallback for text that was only references), not `neutralize` alone. Pin:
 `tests/bin-lib/engine/deputy.test.js`.
 
+`holds.modelText` and `modelWords` neutralize and escape a model's words; they neither scrub paths nor redact. A new post that
+carries a model's words still runs the path scrub and `redactOrWithhold` before them. #7016's `builderLine` in
+`plugin/bin/lib/engine/holds.js` (the builder's `Needs: other` words on a hold's question) first went out through
+`modelWords` without `redactOrWithhold`, unlike every sibling model-text site, and review added it (`547af3ccf4`): it now
+runs `s.scrub`, `redactOrWithhold`, `modelWords`, then its 200-character cut. Pin: `tests/bin-lib/engine/holds.test.js`,
+"a secret-shaped value in the builder's words never reaches the hold line".
+
 A comment that carries a model's words over several lines (#6955's worker card on a stopped item's issue, `cardComment` in
 `plugin/bin/lib/engine/end.js`) neutralizes each line, because `holds.modelText` makes its input one line. Per line, in order: the
 path scrub with `s.scrub`, never `sayScrub`, since the comment leaves the machine; `redactOrWithhold`; `holds.modelWords`; then
