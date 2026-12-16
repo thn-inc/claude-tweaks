@@ -43,7 +43,7 @@ function keyFileLines(files) {
 
 // A key file larger than limits.keyFileWhole goes to a visit as its size and a line-numbered outline (#7198), never its text.
 const OUTLINE_LINE_MAX = 120;
-const JS_DECLARATION = /^((async\s+)?function[\s*]|class\s|(const|let|var)\s|module\.exports|(test|describe)\()/;
+const JS_DECLARATION = /^(export\s+(default\s+)?)?((async\s+)?function[\s*]|class\s|(const|let|var)\s|module\.exports|(test|describe)\()/;
 
 // (path, text) -> ['L{n}: {line}', ...]: Markdown headings outside fences, or a JS file's column-0 declarations; other files give [].
 function keyFileOutline(path, text) {
@@ -67,14 +67,21 @@ function keyFileOutline(path, text) {
 
 const outlineHeader = (chars, lines) => `${chars} characters, ${lines} lines; an outline, not the text:`;
 const moreLine = (k) => `... and ${k} more outline lines`;
+const NO_OUTLINE = '(no outline for this kind of file)';
+// lines as wc -l and Read count them: a final newline ends the last line, it does not start another
+const lineCount = (text) => text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 
 // { limits, path, text } -> { outlined, body }: the text whole at or under limits.keyFileWhole, else a header and as much of the
 // outline as limits.keyFileOutline allows (the "... and k more" line counts toward it).
 function keyFileEntry({ limits, path, text }) {
   if (text.length <= limits.keyFileWhole) return { outlined: false, body: text };
-  const header = outlineHeader(text.length, text.split('\n').length);
+  const header = outlineHeader(text.length, lineCount(text));
   const lines = keyFileOutline(path, text);
   const cap = limits.keyFileOutline;
+  if (lines.length === 0) {
+    // the marker counts toward the cap like the "more" line and is left out when it does not fit
+    return { outlined: true, body: `${header}\n${1 + NO_OUTLINE.length <= cap ? NO_OUTLINE : ''}` };
+  }
   // the outline part is the "\n" after the header and every line after it, newlines included
   const prefix = [0];
   for (const line of lines) prefix.push(prefix[prefix.length - 1] + 1 + line.length);

@@ -148,3 +148,28 @@ test('keyFileBound is at least the entry body plus the path and 22', () => {
   }
   assert.strictEqual(keyFileBound({ limits: LIMITS, path: 'a.md', chars: 100 }), 100 + 4 + 40);
 });
+
+test('keyFileEntry: a final newline does not add a line to the count', () => {
+  const text = '# H\n' + 'a'.repeat(LIMITS.keyFileWhole);
+  const body = (t) => keyFileEntry({ limits: LIMITS, path: 'a.md', text: t }).body;
+  assert.ok(body(text + '\n').startsWith(`${text.length + 1} characters, 2 lines;`));
+  assert.ok(body(text).startsWith(`${text.length} characters, 2 lines;`));
+});
+
+test('keyFileEntry: a large file with no outline gets a marker, counted toward the cap and dropped when it does not fit', () => {
+  const text = '{"a":"' + 'x'.repeat(LIMITS.keyFileWhole) + '"}';
+  const { body } = keyFileEntry({ limits: LIMITS, path: 'a.json', text });
+  assert.ok(body.endsWith('\n(no outline for this kind of file)'), body);
+  assert.ok(body.slice(body.indexOf('\n')).length <= LIMITS.keyFileOutline);
+  const tiny = keyFileEntry({ limits: { ...LIMITS, keyFileOutline: 10 }, path: 'a.json', text }).body;
+  assert.ok(!tiny.includes('no outline'));
+  assert.ok(tiny.slice(tiny.indexOf('\n')).length <= 10);
+  assert.ok(keyFileBound({ limits: LIMITS, path: 'a.json', chars: text.length }) >= body.length + 'a.json'.length + 22);
+});
+
+test('keyFileOutline: .ts exports are outlined', () => {
+  const text = ['export function a() {}', 'export default class B {}', 'export const c = 1;', 'export async function d() {}', 'const e = 1;', '  export const nested = 1;'].join('\n');
+  assert.deepStrictEqual(keyFileOutline('a.ts', text), [
+    'L1: export function a() {}', 'L2: export default class B {}', 'L3: export const c = 1;', 'L4: export async function d() {}', 'L5: const e = 1;',
+  ]);
+});

@@ -2,7 +2,7 @@ You plan one change to a GitHub issue, read-only. Below you get the item, its do
 
 Rules
 - You can only Read, Grep and Glob. Do not try to change a file or run a command.
-- A large key file comes as its path, size, line count and an outline of numbered lines, not its text: find the part you need with Grep, then Read only that part. Search any large file and read only the part you need.
+- A large key file comes as its path, size, line count and an outline of numbered lines, not its text: find the part you need with Grep, then Read only that part.
 - You have {turns} turns.
 - Plan at most {tasks} tasks. A task is a piece one worker can build and test on its own.
 - Every done-when line of the item belongs to at least one task.

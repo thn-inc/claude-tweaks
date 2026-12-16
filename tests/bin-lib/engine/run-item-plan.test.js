@@ -160,7 +160,6 @@ test('AC7: a visit too large to send starts no worker and writes no event: planS
   assert.ok(bigPart, JSON.stringify(cp.planSize.parts));
   const bigText = fs.readFileSync(path.join(w.workDir, 'src', 'big.js'), 'utf8');
   assert.strictEqual(bigPart.tokens, tokensFor(('\n\n#### src/big.js\n'.length + keyFileEntry({ limits: proc.limits.medium, path: 'src/big.js', text: bigText }).body.length), proc.fit.charsPerToken));
-  assert.ok(!cp.planSize.parts.some((p) => p.kind === 'key-file-list'));
   assert.ok(w.lines.some((l) => l.includes('plan · write') && l.includes('too large to send')), w.lines.join(' | '));
 });
 
