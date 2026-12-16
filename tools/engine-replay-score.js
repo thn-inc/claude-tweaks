@@ -24,7 +24,8 @@
 // (what Review found), then `route`, `pass`, `failed`, `ceilings`, `trips`, `testsLastTime`, `mergedTests` and `points` (see
 // score-item.js), plus `held` when the engine would have held the item after Build (a gap card, or no usable end
 // in its tries), which is scored all the same, and `overLimit` when the issue is over Build's material limit (no worker
-// starts, and the item fails with the engine's words for it; it counts as run for the stamp). A held Build that left no change at all is scored too: `testsFirstTime`
+// starts, and the item fails with the engine's words for it; it counts as run for the stamp), and `excusedTests` when a
+// failing test was excused because the unchanged base fails it too (score-item.js's failedTest). A held Build that left no change at all is scored too: `testsFirstTime`
 // false, both file lists empty, Build's tokens, `findings` null (Review is not run on an empty diff) and `held` saying
 // "no change"; it counts as run for the stamp. Otherwise `{ "item": ..., "notRun": "<reason>" }`, for an item the harness
 // could not carry to a scoring line: an item folder that cannot be used (a name that is no issue number, a file that

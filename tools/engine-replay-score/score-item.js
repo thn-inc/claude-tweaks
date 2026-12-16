@@ -42,10 +42,20 @@ const { layOver } = require('./merged-tests');
 const { familyOf, pointsOf } = require('../../plugin/bin/lib/engine/baseline');
 const { escapeRegExp } = require('../../plugin/bin/lib/shared-primitives');
 const { engineVersion } = require('../../plugin/bin/lib/engine/files');
+const { testIdOf, idSet } = require('../../plugin/bin/lib/engine/base-verdict');
 
 const CARD_FILE = path.join('.claude-tweaks', 'project-card.yml');
 // The hold past the process's `roundTrips`, as tripBack words it.
 const thirdTrip = (reason) => `a third trip back to build would be needed (${reason})`;
+// The comparison point the card's affected-test command reads. The engine's working copy is `git clone --branch {baseRef}`
+// (workspace.js cloneInto, baseRef the repository's default branch), so its refs/remotes/origin/{baseRef} is the item's base;
+// tools/run-tests.js's impact selection asks resolveBase for the merge base of origin/main (preferOriginRef) and HEAD. A replay
+// clone with no such ref cannot resolve that base and runs the whole suite on every Test. The replay set's items are this
+// repository's, whose default branch is main.
+const INTEGRATION_REF = 'refs/remotes/origin/main';
+// The harness's record of every failing test of each base run, by base and command: compareWithBase's cached verdict keeps
+// only its first 3 lines, so a later failed Test on the same base reads the whole list from here.
+const BASE_FAILURES = 'base-failures.json';
 
 // What may follow a root for it to be the whole path prefix: a separator, the end, a character no path name continues
 // with, or sentence punctuation (. ; ] >) that is itself followed by whitespace or the end: /H/u.x is a longer name.
@@ -288,8 +298,13 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
 // compareWithBase: a green base takes the tests-failed trip, a red one holds the item with no trip (the failure is the setup's),
 // and a base run that was stopped or could not run is not run. The harness has no branch to put the copy back from, so the
 // copy's commit is the base (ensureCopy finds HEAD where the base run left it and only the tree is put back), and HEAD goes
-// back to `commit` after. -> { more } (the trip's material) | { held }
-async function failedTest({ name, tested, tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps }) {
+// back to `commit` after.
+// The harness's one departure from testPhase, its backstop: on a red base, a Test whose every failing test (base-verdict's
+// testIdOf, over failingLinesWithText) also fails on the unchanged base is excused, and reads as a passed Test; each excused
+// test joins `excused`. A failure the item introduced is never excused: any failing test the base does not fail, or a failed
+// run that names no failing test, holds the item as the engine does.
+// -> { more } (the trip's material) | { held } | { excused } (the ids excused here)
+async function failedTest({ name, tested, tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps, excused }) {
   let refusal = null;
   try {
     refusal = limits.sandboxRefusal({ output: tested.output, refusals: limits.refusalsOf(limits.loadLimits()), workDir, changed });
@@ -299,10 +314,11 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
     deps.warn(`item ${name}: the sandbox-refusal check was skipped: ${firstLine(err)}`);
   }
   if (refusal) return { more: { 'failing-output': tested.output, 'limit-note': refusal.note } };
+  const command = baseTest.baselineCommand(projectCard);
   const c = await step('Test', async () => {
     const s = { github, workDir, slug: 'replay', dir: scratch, itemDir, signal, now: deps.now, say: () => {}, sayScrub: (t) => String(t), scrub: (t) => String(t) };
     const got = await baseTest.compareWithBase(s, { commit: base, base }, {
-      tree, command: baseTest.baselineCommand(projectCard), version: engineVersion(), testCtx,
+      tree, command, version: engineVersion(), testCtx,
       runTestCommand: deps.runTestCommand, runInstallCommand: deps.runInstallCommand, openPackages: deps.openPackages,
     });
     git(['-C', workDir, 'update-ref', 'HEAD', commit]);
@@ -314,7 +330,27 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
   if (c.verdict === 'setup' && signal && signal.aborted) stop(`the test command on the base was stopped (${stoppedBy()})`);
   if (c.verdict === 'setup') stop(`the test command could not run on the base: ${c.treeMoved ? 'HEAD or the index moved while the test command ran on the base' : c.detail}`);
   if (c.verdict === 'green') return { more: { 'failing-output': tested.output } };
+  const onBase = new Set(baseFailing({ scratch, base, command, c }));
+  const failing = idSet(baseTest.failingLinesWithText(tested.output));
+  if (failing.length > 0 && failing.every((id) => onBase.has(id))) {
+    for (const id of failing) excused.add(id);
+    return { excused: failing };
+  }
   return { held: `the base ${base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted` };
+}
+
+// Every failing test id of the base run behind compareWithBase's red verdict `c`: a run that ran records its whole list in the
+// scratch folder's BASE_FAILURES, and a cached verdict reads that list back (its own `all` holds only the first 3 lines);
+// with no list recorded, the cached lines are all there is, which can only excuse less.
+function baseFailing({ scratch, base, command, c }) {
+  const file = path.join(scratch, BASE_FAILURES);
+  const key = `${base} ${command}`;
+  let kept = {};
+  try { kept = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (_) { kept = {}; }
+  if (c.cached) return Array.isArray(kept[key]) ? kept[key] : c.all.map(testIdOf);
+  const ids = idSet(c.all);
+  fs.writeFileSync(file, JSON.stringify({ ...kept, [key]: ids }));
+  return ids;
 }
 
 // Build one task a visit, as the engine runs it on the medium route (#7023): taskPhase picks the next task in plan order whose
@@ -340,7 +376,7 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
 // against limits.medium.tripsPerItem (review-notes.js's notesHold); -> the hold's words, or null and the next run() builds the note tasks (a note's task is
 // handed its note as `finding`, and records its fix, from the commit its first task began at to the one its Test passed at, as
 // taskPassed does). fix() is run-item's reviewFix: { notes: [{ id, n, last?, start?, from?, to?, files?, card? }] } or null.
-function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCard, issue, conventions, material: first, trips: tripsSoFar, signal, deps, scratch, root, planStation }) {
+function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCard, issue, conventions, material: first, trips: tripsSoFar, signal, deps, scratch, root, planStation, excused }) {
   const taskStep = taskMod.taskStep(proc);
   const { tripsPerTask, tripsPerItem } = proc.limits.medium;
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${taskStep.brief}.md`), 'utf8');
@@ -389,9 +425,15 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     if (tested.setupFault) stop(`the test command could not run on its commit: ${tested.detail || 'no detail given'}`);
     if (tested.outcome === 'interrupted') stop(`the test command was stopped (${tested.reason})`);
     const passed = tested.outcome === 'passed';
-    if (testsFirstTime === null) testsFirstTime = passed;
+    const firstTest = testsFirstTime === null;
+    if (firstTest) testsFirstTime = passed;
     testsLastTime = passed;
-    return { tested, passed };
+    return { tested, passed, firstTest };
+  };
+  // failedTest's backstop excused every failure: the Test reads as passed, the item's first one too when it was this one
+  const excusedPass = (firstTest) => {
+    if (firstTest) testsFirstTime = true;
+    testsLastTime = true;
   };
   // run-item's taskTrip: past the task's limit or the item's, the hold's words (the harness's own: the engine's hold text, taskHold's
   // and holds.js', is not mirrored, only where it holds); else task n goes back (out of `built`, one trip
@@ -458,14 +500,15 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
           // whole-test: every task is built, and the whole change is tested once
           const tree = { tree: startTree, changed: changedFromBase(startTree) };
           const final = { commit: last, tree: startTree };
-          const { tested, passed } = await runTest(startTree);
+          const { tested, passed, firstTest } = await runTest(startTree);
           if (passed) return out({ built, tree, final });
           // run-item's taskOfFailure: the highest-numbered task whose tests or files name a failing block's file
           // (failing-output.blocksOf, as limits.namesFile reads it), else the last task
           const files = (typeof tested.output === 'string' && tested.output !== '' ? blocksOf(tested.output) : []).map((b) => b.file).filter((f) => f !== '(file not named)');
           const named = plan.tasks.filter((t) => [...t.tests, ...t.files].some((c) => files.some((f) => limits.namesFile(f, c, workDir))));
           const owner = named.length === 0 ? plan.tasks.length : Math.max(...named.map((t) => t.n));
-          const f = await failedTest({ name, tested, tree: startTree, commit: last, changed: tree.changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps });
+          const f = await failedTest({ name, tested, tree: startTree, commit: last, changed: tree.changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps, excused });
+          if (f.excused) { excusedPass(firstTest); return out({ built, tree, final }); }
           const heldAt = f.held || taskTrip(owner, 'tests-failed', startTree, f.more);
           if (heldAt) return out({ built, tree, final, held: heldAt });
           continue;
@@ -544,8 +587,15 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       }, (msg) => `the local commit failed: ${msg}`);
       last = commit;
       startTree = chk.tree;
-      const { tested, passed } = await runTest(chk.tree);
-      if (passed) {
+      const { tested, passed, firstTest } = await runTest(chk.tree);
+      let f = null;
+      if (!passed) {
+        // a task's Test reads every file the task changed since it began (run-item's taskChanged: `kept` and those from `from`)
+        const changed = withKept(workspace.changedFiles({ github, workDir, base: from, tree: chk.tree }));
+        f = await failedTest({ name, tested, tree: chk.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps, excused });
+        if (f.excused) excusedPass(firstTest);
+      }
+      if (passed || f.excused) {
         // run-item's taskPassed: a task of a review note records on its note what review-notes.js's passedPatch gives (the last task
         // its fix, from `start` to the tested commit, with its files and card; an earlier split part its own files)
         const note = noteOf(fix, n);
@@ -558,9 +608,6 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         continue;
       }
       const final = { commit, tree: chk.tree };
-      // a task's Test reads every file the task changed since it began (run-item's taskChanged: `kept` and those from `from`)
-      const changed = withKept(workspace.changedFiles({ github, workDir, base: from, tree: chk.tree }));
-      const f = await failedTest({ name, tested, tree: chk.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps });
       const heldAt = f.held || taskTrip(n, 'tests-failed', chk.tree, f.more);
       if (heldAt) return out({ built, tree: whole, final, held: heldAt });
     }
@@ -806,8 +853,9 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const { base } = item;
 
   // 1. the clone, at the base commit: a new repository that fetched the base and its history alone, by this checkout's
-  // path given once on the command line. It has no remote, no ref but HEAD, no FETCH_HEAD and no object of a commit
-  // after the base, so the workers cannot reach the item's merged answer or find the path of this checkout.
+  // path given once on the command line. It has no remote, no FETCH_HEAD, no object of a commit after the base and no ref
+  // but HEAD and INTEGRATION_REF, which is the base itself, so the workers cannot reach the item's merged answer or find the
+  // path of this checkout, and the affected-test command measures the change from the base as the engine's clone does.
   const cloneFailed = (msg) => `the replay clone failed: ${msg}`;
   await step('clone', () => {
     fs.mkdirSync(itemDir, { recursive: true });
@@ -821,6 +869,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   await step('clone', () => {
     git(['-c', 'protocol.version=2', '-C', workDir, 'fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--end-of-options', root, base]);
     git(['-C', workDir, 'checkout', '--quiet', '--detach', base]);
+    git(['-C', workDir, 'update-ref', INTEGRATION_REF, base]);
   }, cloneFailed);
 
   // 2. the card: the base commit's tests.affected, else the current card's
@@ -951,6 +1000,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   let doc = null;
   let testsFirstTime = null;
   let testsLastTime = false;
+  const excused = new Set(); // the failing tests failedTest's backstop excused, every Test of the item's
   let held;
   let givenBack; // the need of a Build give-back: the item goes no further, as the engine's give-back act ends it
   let issueOver; // the issue over Build's material limit: no worker starts, and the item fails with these words
@@ -1002,7 +1052,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
       if (!tasker) {
         tasker = taskBuilds({
           ctx: { ...ctx, model: models.task.model, effort: models.task.effort }, name: n, itemDir, workDir, github, base, proc, projectCard, issue: material.issue,
-          conventions: material.convention, material, trips, signal, deps, scratch, root, planStation,
+          conventions: material.convention, material, trips, signal, deps, scratch, root, planStation, excused,
         });
       }
       visit = await tasker.run();
@@ -1059,13 +1109,18 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     // a task's Test that ran before a hold at Build is the item's first
     if (testsFirstTime === null && visit.testsFirstTime !== undefined) testsFirstTime = visit.testsFirstTime;
     const passed = tested ? tested.outcome === 'passed' : visit.testsLastTime;
-    if (testsFirstTime === null) testsFirstTime = passed;
+    const firstTest = testsFirstTime === null;
+    if (firstTest) testsFirstTime = passed;
     testsLastTime = passed;
     // run-item's testPhase, a failed Test with a base (failedTest): the sandbox-refusal check, then the base comparison; a trip
     // goes on the one counter. A failed Test of taskBuilds' always holds the item, so it takes neither.
     if (!passed && !held && tested) {
-      const f = await failedTest({ name: n, tested, tree: tree.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps });
-      if (f.held) held = f.held;
+      const f = await failedTest({ name: n, tested, tree: tree.tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps, excused });
+      if (f.excused) {
+        // the backstop excused every failure: the Test reads as passed, the item's first one too when it was this one
+        if (firstTest) testsFirstTime = true;
+        testsLastTime = true;
+      } else if (f.held) held = f.held;
       else if (tripBack('tests-failed', f.more)) continue;
     }
 
@@ -1127,6 +1182,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
     tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks(), ...splitBlocks()), findings: doc, ...(held ? { held } : {}),
     ...(givenBack ? { givenBack } : {}), ...(issueOver ? { overLimit: issueOver } : {}),
+    ...(excused.size > 0 ? { excusedTests: [...excused].sort() } : {}),
   };
   const judged = { ceilings, trips: trips + taskTrips, testsLastTime, ...(planned ? { planState: planned.planState } : {}) };
   // points: Build's tokens under the implement model's family (the task model's on the medium route, whose every Build visit is a
