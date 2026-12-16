@@ -61,6 +61,9 @@ Three conventions follow from how this repo works, and all are visible below:
 * Medium plan visit reads key files instead of receiving them whole ([#7198](https://github.com/thn-inc/claude-tweaks/issues/7198)) ([3f989a2](https://github.com/thn-inc/claude-tweaks/commit/3f989a2014e22b1f77ab96b8ce3fddff736a5574))
 * Plan and task visits list a key file too large to send… ([#7195](https://github.com/thn-inc/claude-tweaks/issues/7195)) ([1ee8ff2](https://github.com/thn-inc/claude-tweaks/commit/1ee8ff2c51bd01420ac916b37dd387b7e8a85fdb))
 
+### Highlights
+* The engine's medium route takes items that name large files: the planner and task workers get such a file as its path and size and read only the part they need, instead of the item being sent to a session.
+
 ## [6.198.0](https://github.com/thn-inc/claude-tweaks/compare/v6.197.0...v6.198.0) (2026-12-15)
 
 
