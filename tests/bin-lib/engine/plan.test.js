@@ -262,6 +262,19 @@ test('planVisit builds the visit both callers send: the brief, the done-when lin
   assert.ok(v.input.text.includes('#### a.js\nAAA') && v.input.text.includes('Not in the working copy: gone.js'));
 });
 
+test('planVisit and splitVisit with refused size the visit with the refused part last', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const pv = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['a.js'], conventions: [], refused: 'some reason' });
+  assert.strictEqual(pv.input.parts.at(-1).kind, 'refused');
+  assert.strictEqual(pv.size.parts.at(-1).kind, 'refused');
+  assert.strictEqual(pv.size.parts.length, pv.input.parts.length);
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: 'some reason' });
+  assert.strictEqual(sv.input.parts.at(-1).kind, 'refused');
+  assert.strictEqual(sv.size.parts.at(-1).kind, 'refused');
+});
+
 test('sizePlanVisit names the large part and says whether the visit fits', () => {
   const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
   assert.strictEqual(big.fits, false);
