@@ -698,6 +698,12 @@ function judgeReview(s, cp, r, ends) {
   return { entry, patch };
 }
 
+// Removes `keys` from material.json, writing only when one is there: material a passed plan or split no longer needs.
+function dropMaterial(s, keys) {
+  const material = checkpoint.readMaterial(s.itemDir);
+  if (material !== null && keys.some((k) => k in material)) checkpoint.writeMaterial(s.itemDir, without(material, keys));
+}
+
 // A refused try's reasons go in material.json under `key`, before the closing move, for the next try's visit (planPhase, splitPhase).
 // A reply that was not refused (a dead process, no reply) leaves the key as it was.
 function keepRefusal(s, key, refused) {
@@ -715,9 +721,7 @@ function judgePlan(s, cp, r, ends) {
   if (end.passed) {
     planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
     // what the last plan missed and what the last tries were refused for were those visits' material, not the next one's
-    const material = checkpoint.readMaterial(s.itemDir);
-    const stale = ['missing', 'refused', 'splitRefused'];
-    if (material !== null && stale.some((k) => k in material)) checkpoint.writeMaterial(s.itemDir, without(material, stale));
+    dropMaterial(s, ['missing', 'refused', 'splitRefused']);
     return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
   }
   const { entry } = end;
@@ -737,8 +741,7 @@ function judgeSplit(s, cp, r, ends) {
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
-    const material = checkpoint.readMaterial(s.itemDir);
-    if (material !== null && 'splitRefused' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['splitRefused']));
+    dropMaterial(s, ['splitRefused']);
     return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
   }
   const { entry } = end;
@@ -1912,8 +1915,7 @@ function finishSplit(s, cp, block) {
   const tasks = writtenPlan(s).tasks.length;
   const account = cp.worker.account ? { account: cp.worker.account } : {};
   // judgeSplit drops splitRefused after the plan write, so a kill between the two leaves it: the passed split drops it here
-  const material = checkpoint.readMaterial(s.itemDir);
-  if (material !== null && 'splitRefused' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['splitRefused']));
+  dropMaterial(s, ['splitRefused']);
   const event = block
     ? { kind: 'finished', ...PLAN_SPLIT, try: tryNo, outcome: 'passed', tasks, worker: block, ...account }
     : { kind: 'interrupted', ...PLAN_SPLIT, try: tryNo, reason: 'engine-restart', ...account };
