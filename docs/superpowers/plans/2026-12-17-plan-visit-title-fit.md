@@ -26,7 +26,7 @@
 ## Review Focus
 
 1. A title exactly 120 characters long is untouched and gets no `titleFull` (boundary) — Task 1 test.
-2. A title with no space in its first 60 characters (one long path or word) is cut hard to 119 characters plus `…` — Task 1 test.
+2. A title with no whitespace in its first half (one long path or word) is cut hard to 119 characters plus `…`; a 200-character title whose only space is at index 30 is cut there (31 characters with `…`) — Task 1 tests.
 3. A `title` that is empty or not a string is still refused (the same error text as an over-long title) — Task 1 test.
 4. A reply that is over the plan's character limit *and* has a long title is refused (the limit is measured on the reply as written) — Task 1 test.
 5. A dead or silent second plan try leaves the first try's reasons in `material.json`, so the third visit after a change answer still carries them; a passed plan drops them — Task 3 test (pass drop) and code review (dead try).
@@ -50,7 +50,8 @@
 - [ ] **Step 1: Write the failing tests** in `tests/bin-lib/engine/plan.test.js`, using the file's `aTask`/`aPlan` helpers and `DW = [{n:1,text:'a'}]`-style done-when lists as `parsePlan` tests already do:
   - `AC1.1 AC1.2 AC1.3: parsePlan accepts a reply whose only faults are over-long titles, shortening each at a word boundary and keeping titleFull` — a 2-task plan, task 1 title = 30 words of `'word '` (≈150 chars), task 2 title `'short'`. Assert `ok: true`; task 1 `title.length <= 120`, `title.endsWith('…')`, `title.slice(0, -1)` is a prefix of the original ending at a whole word (the original's next char is a space); `titleFull` equals the original; task 2 has no `titleFull` key.
   - `Review Focus 1: a title of exactly 120 characters is kept as is, with no titleFull`.
-  - `Review Focus 2: a title with no space in its first half is cut hard to 119 characters and …` — `'x'.repeat(200)` → `'x'.repeat(119) + '…'`.
+  - `Review Focus 2: a title with no whitespace in its first half is cut hard to 119 characters and …` — `'x'.repeat(200)` → `'x'.repeat(119) + '…'`; and `'x'.repeat(30) + ' ' + 'y'.repeat(169)` → `'x'.repeat(30) + '…'` (its only space is in its first half).
+  - `AC1.3: a reply task carrying its own titleFull is refused, by parsePlan and by parseSplit's replacement tasks` — `why` names `tasks[0].titleFull`.
   - `AC2.1: parseSplit accepts replacement tasks whose only fault is an over-long title` — split task 1 of `aPlan(2)` into one task with a 150-char title; assert `ok`, the replacement's `title.length <= 120` and `titleFull` the original.
   - `AC3.1 Review Focus 3: a long title beside another fault is refused and why names both` — one task with a 150-char title and `doneWhen: [9]` (out of range): `ok: false`, `why` matches `/tasks\[0\]\.title must be/` and `/tasks\[0\]\.doneWhen/`. Also an empty `title: ''` alone is refused.
   - `Review Focus 4: a reply over the plan's character limit with a long title is refused` — call `parsePlan` with `limits` whose `medium.plan` is below the reply's length; `ok: false`, `why` matches `/plan is longer than/`.
@@ -65,9 +66,10 @@ Expected: FAIL on the new tests (titles refused, `titleFull is not a task field`
 
 - [ ] **Step 3: Implement**
   - `shapes.js`: `PLAN_TASK_OPTIONAL = Object.freeze(['titleFull'])`; the "is not a task field" check accepts keys in either list; when `'titleFull' in t` and it is not a non-empty string, push `${at}.titleFull must be a non-empty string`. No length cap on `titleFull`. Export the constant.
-  - `plan.js` `fitTitles`: for a title over `PLAN_TITLE_MAX`, take the first `PLAN_TITLE_MAX - 1` characters; cut at their last whitespace when that whitespace is at index ≥ `Math.floor(PLAN_TITLE_MAX / 2)`, else keep all `PLAN_TITLE_MAX - 1`; `trimEnd()` and append `'…'`.
+  - `plan.js` `fitTitles` (Plan Review Clarification 1): for a title over `PLAN_TITLE_MAX`, when the title has whitespace at an index below `Math.ceil(title.length / 2)`, cut at its last whitespace at an index ≤ `PLAN_TITLE_MAX - 1` and `trimEnd()`; otherwise take the first `PLAN_TITLE_MAX - 1` characters. Append `'…'`.
+  - `parsePlan`/`parseSplit` (Clarification 3): before validating, refuse a reply task (for `parseSplit`, a replacement task) that carries `titleFull`, with the error `tasks[i].titleFull is written by the engine, not the planner` joined into `why` with any `validatePlan` errors.
   - `parsePlan`: validate as today (with `planLimit`). If not ok and *every* error is a title error for a task whose `title` is a non-empty string longer than `PLAN_TITLE_MAX` (match `/^tasks\[(\d+)\]\.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters$/` and check that task), run `fitTitles` and validate the fitted plan again **without** `planLimit`; ok → `{ ok: true, plan: fitted }`. Otherwise return today's `why` (all errors joined).
-  - `parseSplit`: same rule on the changed plan (its `why` keeps the `the changed plan is not valid: ` prefix).
+  - `parseSplit`: same rule on the changed plan (its `why` keeps the `the changed plan is not valid: ` prefix); its `planLimit` check stays on the changed plan, `titleFull` included (Clarification 2).
   - `scrubPlan`: when a task has `titleFull`, set it to the path scrub + `redactOrWithhold` result (`CANNOT_SHOW` when withheld), never sliced.
   - `plan.md`: replace `A reply that breaks any of these limits is refused and uses a try.` with `A title over its limit is shortened for you, its full text kept. A reply that breaks any other limit is refused and uses a try, and the next try is told why.` (must contain the two AC9.1 phrases verbatim).
 
@@ -120,11 +122,12 @@ Expected: PASS (the brief-pin test included; scored-stamp unchanged because the 
   - `AC5.1: a passed plan leaves no refused key in material.json` — after the run above, `checkpointMod.readMaterial(w.itemDir)` is null or has no `refused`.
   - `AC4.2 AC4.3 AC5.2: a refused split reply's reasons reach the second plan · split try, and a passed split leaves no splitRefused` — extend the pattern of "AC10.1: a split reply that is not JSON, then one that is": the second `split-` launch's input holds the heading and the JSON parse reason; the plan · write launches' inputs never hold a split reason; afterwards no `splitRefused` in material.json.
   - `AC1.1 run: a reply whose only fault is a long title is written on the first try, the full title kept` — queue one reply whose task 1 title is 150 chars: one plan launch, `plan.json`'s task 1 has `title.length <= 120` and `titleFull`.
+  - `AC5.1 AC5.2: a refusal key never reaches Build — split refused, held, change answer, the plan passes, and the task visit starts` — extend "a change answer to the no-valid-card hold at plan · split runs the planner again": after the second plan passes, `material.json` holds neither `refused` nor `splitRefused`, and the run reaches the task phase (no `limit is 0` throw).
 
 - [ ] **Step 2: Run** `node tools/run-tests.js tests/bin-lib/engine/run-item-plan.test.js` — Expected: FAIL on the first three (the AC1.1 run may already pass after Task 1; keep it as the end-to-end pin).
 
 - [ ] **Step 3: Implement**
-  - `judgePlan`: on the non-passed path, `const refused = planMod.refusalOf(r)`; when non-null write `{ ...(checkpoint.readMaterial(s.itemDir) || {}), refused }` before returning. On the passed path drop `refused` alongside `missing` (one `without(material, ['missing', 'refused'])` write, only when either key is present).
+  - `judgePlan`: on the non-passed path, `const refused = planMod.refusalOf(r)`; when non-null write `{ ...(checkpoint.readMaterial(s.itemDir) || {}), refused }` before returning. On the passed path drop `refused` and `splitRefused` alongside `missing` (one `without(material, ['missing', 'refused', 'splitRefused'])` write, only when any is present) — Clarification 4.
   - `judgeSplit`: the same with key `splitRefused`; a passed split drops `splitRefused`.
   - `planPhase`: pass `refused: material === null ? undefined : material.refused` to `planVisit`. `splitPhase`: read material and pass `material.splitRefused` to `splitVisit`.
 
@@ -135,6 +138,7 @@ Expected: PASS (the brief-pin test included; scored-stamp unchanged because the 
 ### Task 4: The replay harness mirrors it
 
 **Role:** integration
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score/score-item.js` (`planTries`, `splitTries`)
