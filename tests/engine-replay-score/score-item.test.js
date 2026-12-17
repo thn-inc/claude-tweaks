@@ -1350,7 +1350,7 @@ test('AC6.1: the harness sends the second plan try the first try\'s refusal reas
   const l = planLauncher({ reply: (n) => (n === 1 ? 'not json' : JSON.stringify(PLAN)) });
   await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
   assert.doesNotMatch(l.calls[0].input, /## Why your last reply was refused/);
-  assert.match(l.calls[1].input, /## Why your last reply was refused/);
+  assert.match(l.calls[1].input, /## Why your last reply was refused\n[^]*(not valid JSON|Unexpected token)/);
 });
 
 test('two plan tries with no valid plan hold the item at the plan station: held, planState null, no Build', async () => {
