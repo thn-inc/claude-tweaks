@@ -1346,6 +1346,13 @@ test('a plan reply that is not a plan uses a try, the next is fresh, and a valid
   assert.ok(fs.existsSync(planPath(scratch)));
 });
 
+test('AC6.1: the harness sends the second plan try the first try\'s refusal reasons', async () => {
+  const l = planLauncher({ reply: (n) => (n === 1 ? 'not json' : JSON.stringify(PLAN)) });
+  await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.doesNotMatch(l.calls[0].input, /## Why your last reply was refused/);
+  assert.match(l.calls[1].input, /## Why your last reply was refused\n[^]*(not valid JSON|Unexpected token)/);
+});
+
 test('two plan tries with no valid plan hold the item at the plan station: held, planState null, no Build', async () => {
   const l = planLauncher({ reply: () => 'not json' });
   const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
@@ -1518,6 +1525,22 @@ test('the planner split: two invalid replies hold the item no-valid-card; a ceil
   assert.strictEqual(b.r.line.givenBack, 'large');
   assert.strictEqual(splitsOf(ceil).length, 1, 'a ceiling is final');
   assert.strictEqual(builds(ceil).length, 0);
+});
+
+test('the planner split: a split visit that does not fit gives the item back as large with no split launch', async (t) => {
+  t.mock.method(planMod, 'splitVisit', () => ({ fits: false, size: { tokens: 1, may: 0, parts: [] } }));
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(splitsOf(l).length, 0);
+  assert.strictEqual(builds(l).length, 0);
+});
+
+test('AC6.1: the harness sends the second split try the first split try\'s refusal reasons', async () => {
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), splitReply: (n) => (n === 1 ? 'not json' : JSON.stringify({ v: 1, tasks: [task(1, ['src/a.js', 'src/b.js', 'src/c.js'])] })) });
+  await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.doesNotMatch(splitsOf(l)[0].input, /## Why your last reply was refused/);
+  assert.match(splitsOf(l)[1].input, /## Why your last reply was refused/);
 });
 
 test('the planner split: a split that leaves the task too big again is given back as large once limits.medium.splits are used', async () => {

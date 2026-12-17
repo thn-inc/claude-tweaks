@@ -10,12 +10,14 @@ files:
   - plugin/bin/lib/engine/review-size.js
   - plugin/bin/lib/engine/review-read.js
   - plugin/bin/lib/engine/accept.js
+  - plugin/bin/lib/engine/plan.js
+  - plugin/engine/briefs/plan.md
 ---
 
 # Follow a Medium Item Task by Task
 
 **Persona:** the maintainer who runs the engine and answers its holds. A granted item with a checked plan of five tasks is on the engine's medium route, and they want to know where it is, what to say when a task's tests will not pass, and what the engine does when a task is too big.
-**Goal:** read which task the engine is building, answer a task-level hold with the right word, recognise a split or a give-back as large for what it is, stop an item without leaving a branch behind, and read what Review read of the change and what it made of its notes.
+**Goal:** read which task the engine is building, answer a task-level hold with the right word, recognise a split or a give-back as large for what it is, stop an item without leaving a branch behind, read what Review read of the change and what it made of its notes, and read why a plan try was refused or a task title was shortened.
 **Entry point:** `engine status`, run on the engine's machine while a medium item is at Build.
 **Success state:** the item is built task by task and goes on to Review, or the maintainer has answered its hold (`change` with a note, `stop`, or the `set-aside` label), or has read the give-back as large and chosen a session lane. In every case nothing is left half-owned: a stopped medium item has no engine branch on GitHub.
 
@@ -102,8 +104,26 @@ files:
   - A note made a task twice, or a note task whose first visit is not handed its note.
   - An item that waits at Merge's facts step after a read that read nothing.
 
+### 6. Read why a plan try was refused, and a title the engine shortened
+- **URL:** the item's folder on the engine's machine (`plan.json`, `material.json`) and the planner's visit text kept beside its worker's output
+- **Action:** when an item spends a second plan · write or plan · split try, or its plan has a task title ending in `…`, open the item's folder.
+- **Should feel:** like a planner that is told what went wrong, not one left to guess. A reply that was only a few characters over a title limit costs nothing, and a refused reply's second try reads the refusal.
+- **Should understand:**
+  - A planner reply whose only fault is a task title over 120 characters is accepted on that try. The engine cuts the title at its last word that fits, ending in `…`, and keeps the planner's whole title in the task's `titleFull`, which the builder reads with the rest of the task. A title with no space in its first half is cut at 119 characters.
+  - Only the engine writes `titleFull`: a reply that carries one is refused, like any other broken limit.
+  - A reply refused for any other reason, alone or beside a long title, uses a try. Its reasons, every error at once, go into `material.json` (`refused` for plan · write, `splitRefused` for plan · split), and the next try's visit ends with `## Why your last reply was refused` and those reasons, cut to 2000 characters. A plan · write reason never reaches a split visit, nor the reverse.
+  - A worker that died or went silent leaves the earlier reasons as they were. A change answer at a Plan hold keeps them too, after the maintainer's note. A passed plan or split drops them, so Build never sees them.
+  - When the visit with the reasons would be too large to send, it is sent without them: the try is kept, and the started event's `planSize` lists no `refused` part.
+  - The replay harness (`tools/engine-replay-score.js`) sends its plan and split tries the same reasons the same way.
+- **Red flags:**
+  - An item held `no-valid-card` at plan · write whose two refusals were each only an over-long title.
+  - A second plan · write or plan · split visit with no `## Why your last reply was refused` part after a refused reply that fit beside it.
+  - A `refused` or `splitRefused` key in `material.json` once the item is at Build.
+  - A plan task whose `title` is over 120 characters, or a shortened title with no `titleFull`.
+
 ## Origin
 
 - Created during the build of #7023 (run `2026-12-14T100426-spec-7023`): the medium route builds one plan task per worker visit, with a Test after each task and one of the whole change, task-level holds, a split of a task that does not fit, a give-back as large at Build, and a stop that removes a medium item's branch.
 - Step 5 added during the build of #7024 (run `2026-12-14T124118-spec-7024`): the medium route's review read sized in tokens and cut at whole files, each review note made a task, one read for each fix, and the acceptance comment's Review line.
+- Step 6 added during the build of #7203 (run `2026-12-17T133426-spec-7203`): an over-long plan task title is fitted in code with `titleFull` keeping the whole title, and a refused plan or split try's reasons are handed to the next try, in the engine and the replay harness.
 - Related specs: #7022 (Plan check and the planner split, whose `splitTask` step 3 reads), #7017 (the give-back act), #7015 (the `set-aside` label).

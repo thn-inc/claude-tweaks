@@ -138,6 +138,42 @@ test('planInput: a missing text adds a missing part under its heading; none adds
   assert.throws(() => plan.planInput({ ...base, missing: 'm'.repeat(2001) }), { message: 'missing is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
 });
 
+test('AC4.1: planInput with refused adds a last refused part under its heading; none adds nothing', () => {
+  const base = { proc, brief: 'B', issue: 'I', doneWhen: [{ n: 1, text: 'one' }], keyFiles: [{ path: 'a.js', text: 'A' }], conventions: [], note: 'N', missing: 'M' };
+  const r = plan.planInput({ ...base, refused: 'task 2 title too long' });
+  const part = '\n\n## Why your last reply was refused\ntask 2 title too long';
+  assert.ok(r.text.endsWith(part), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'refused', chars: part.length });
+  assert.strictEqual(r.parts.reduce((n, x) => n + x.chars, 0), r.text.length);
+  for (const none of [undefined, '']) {
+    const q = plan.planInput({ ...base, refused: none });
+    assert.ok(!q.parts.some((x) => x.kind === 'refused'));
+    assert.deepStrictEqual(q, plan.planInput(base));
+  }
+});
+
+test('AC4.2: splitInput with refused adds the same last part', () => {
+  const base = { proc, brief: 'B', plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }] };
+  const r = plan.splitInput({ ...base, refused: 'bad needs' });
+  const part = '\n\n## Why your last reply was refused\nbad needs';
+  assert.ok(r.text.endsWith(part), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'refused', chars: part.length });
+  assert.strictEqual(r.parts.reduce((n, x) => n + x.chars, 0), r.text.length);
+  assert.ok(!plan.splitInput(base).parts.some((x) => x.kind === 'refused'));
+});
+
+test('refusalOf reads a refused reply\'s why cut to PLAN_REFUSED_MAX, and null for a passed reply, a dead or silent worker, or a ceiling', () => {
+  assert.strictEqual(plan.PLAN_REFUSED_MAX, 2000);
+  assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why: 'short' } }), 'short');
+  assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why: 'x'.repeat(3000) } }).length, 2000);
+  for (const r of [{ outcome: 'ended', reply: { ok: true, plan: aPlan() } }, { outcome: 'ended', reply: null }, { outcome: 'died', reply: null }, { outcome: 'interrupted', reply: null }, { outcome: 'ceiling' }]) {
+    assert.strictEqual(plan.refusalOf(r), null);
+  }
+  for (const why of [undefined, '', 42]) {
+    assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why } }), 'the reply was refused with no reason given');
+  }
+});
+
 test("splitInput: parts are brief, done-when, plan, task, then the task's files as a list of paths and sizes, never their text", () => {
   const thePlan = aPlan(3);
   const r = plan.splitInput({ proc, brief: 'BRIEF {turns}', plan: thePlan, n: 2, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }] });
@@ -229,6 +265,65 @@ test('planVisit builds the visit both callers send: the brief, the done-when lin
   assert.ok(v.input.text.includes('#### a.js\nAAA') && v.input.text.includes('Not in the working copy: gone.js'));
 });
 
+test('planVisit and splitVisit with refused size the visit with the refused part last', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const pv = plan.planVisit({ proc, issue: '## Acceptance Criteria\n\n- one\n', workDir: work, keyFiles: ['a.js'], conventions: [], refused: 'some reason' });
+  assert.strictEqual(pv.input.parts.at(-1).kind, 'refused');
+  assert.strictEqual(pv.size.parts.at(-1).kind, 'refused');
+  assert.strictEqual(pv.size.parts.length, pv.input.parts.length);
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: 'some reason' });
+  assert.strictEqual(sv.input.parts.at(-1).kind, 'refused');
+  assert.strictEqual(sv.size.parts.at(-1).kind, 'refused');
+});
+
+// The largest done-when text that still fits without the reasons; the 2000-character reasons then push the visit over.
+const edgeText = (fitsWith) => {
+  let lo = 0;
+  let hi = 400000;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fitsWith('w'.repeat(mid))) lo = mid; else hi = mid - 1;
+  }
+  return 'w'.repeat(lo);
+};
+
+test('planVisit and splitVisit: reasons that make the visit too large are dropped and the visit is sent without them; reasons that fit stay', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const reasons = 'r'.repeat(plan.PLAN_REFUSED_MAX);
+  const issueOf = (w) => `## Acceptance Criteria\n\n- ${w}\n`;
+  const pw = edgeText((w) => plan.planVisit({ proc, issue: issueOf(w), workDir: work, keyFiles: ['a.js'], conventions: [] }).fits);
+  const pv = plan.planVisit({ proc, issue: issueOf(pw), workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(pv.fits, true);
+  assert.ok(!pv.input.parts.some((x) => x.kind === 'refused') && !pv.input.text.includes(reasons));
+  assert.ok(!pv.size.parts.some((x) => x.kind === 'refused'));
+  const sw = edgeText((w) => plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: w }], workDir: work }).fits);
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: sw }], workDir: work, refused: reasons });
+  assert.strictEqual(sv.fits, true);
+  assert.ok(!sv.input.parts.some((x) => x.kind === 'refused') && !sv.input.text.includes(reasons));
+  const kept = plan.planVisit({ proc, issue: issueOf('one'), workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(kept.input.parts.at(-1).kind, 'refused');
+  const keptSplit = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: reasons });
+  assert.strictEqual(keptSplit.input.parts.at(-1).kind, 'refused');
+});
+
+test('planVisit and splitVisit: a visit too large even without the reasons comes back not fitting', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const reasons = 'r'.repeat(plan.PLAN_REFUSED_MAX);
+  const big = 'w'.repeat(400000);
+  const pv = plan.planVisit({ proc, issue: `## Acceptance Criteria\n\n- ${big}\n`, workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(pv.fits, false);
+  assert.ok(!pv.input.parts.some((x) => x.kind === 'refused'));
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: big }], workDir: work, refused: reasons });
+  assert.strictEqual(sv.fits, false);
+  assert.ok(!sv.input.parts.some((x) => x.kind === 'refused'));
+});
+
 test('sizePlanVisit names the large part and says whether the visit fits', () => {
   const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
   assert.strictEqual(big.fits, false);
@@ -274,6 +369,153 @@ test('AC12: scrubPlan scrubs, redacts and cuts each title and need, and leaves f
   const long = aPlan(1);
   long.tasks[0].title = 'y'.repeat(130);
   assert.strictEqual(plan.scrubPlan(long, (t) => t).tasks[0].title.length, 120);
+});
+
+const LONG = 'word '.repeat(30).trimEnd();
+const limitsOf = () => proc.limits;
+const DW1 = [{ n: 1, text: 'x' }];
+
+test('AC1.1 AC1.2 AC1.3: parsePlan accepts a reply whose only faults are over-long titles, shortening each at a word boundary and keeping titleFull', () => {
+  const p = aPlan(2);
+  p.tasks[0].title = LONG;
+  p.tasks[1].title = 'short';
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  const t = r.plan.tasks[0];
+  assert.ok(t.title.length <= 120);
+  assert.ok(t.title.endsWith('…'));
+  const head = t.title.slice(0, -1);
+  assert.strictEqual(t.title, 'word '.repeat(24).trimEnd() + '…');
+  assert.ok(LONG.startsWith(head));
+  assert.strictEqual(LONG[head.length], ' ');
+  assert.strictEqual(t.titleFull, LONG);
+  assert.ok(!('titleFull' in r.plan.tasks[1]));
+});
+
+test('Review Focus 1: a title of exactly 120 characters is kept as is, with no titleFull (guard)', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = 'a'.repeat(120);
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.plan.tasks[0].title, 'a'.repeat(120));
+  assert.ok(!('titleFull' in r.plan.tasks[0]));
+});
+
+test('Review Focus 2: a title with no whitespace in its first half is cut hard to 119 characters and …', () => {
+  for (const [title, want] of [['x'.repeat(200), 'x'.repeat(119) + '…'], ['x'.repeat(30) + ' ' + 'y'.repeat(169), 'x'.repeat(30) + '…']]) {
+    const p = aPlan(1);
+    p.tasks[0].title = title;
+    const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.plan.tasks[0].title, want);
+  }
+});
+
+test('AC1.3: a reply task carrying its own titleFull is refused, by parsePlan and by parseSplit replacement tasks', () => {
+  const p = aPlan(1);
+  p.tasks[0].titleFull = 'planner wrote this';
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /tasks\[0\]\.titleFull is written by the engine/);
+  const s = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(1), titleFull: 'x' }] }), { plan: aPlan(2), n: 1, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(s.ok, false);
+  assert.match(s.why, /tasks\[0\]\.titleFull is written by the engine/);
+});
+
+test('a title whose only whitespace is in its second half is cut hard to 119 characters, not at that space', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = 'x'.repeat(100) + ' ' + 'y'.repeat(99);
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.strictEqual(r.plan.tasks[0].title, 'x'.repeat(100) + ' ' + 'y'.repeat(18) + '…');
+});
+
+test('parseSplit numbers a replacement task carrying titleFull by its place in the changed plan, as the other errors do', () => {
+  const s = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(3), titleFull: 'x', doneWhen: [9] }] }), { plan: aPlan(3), n: 3, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(s.ok, false);
+  assert.match(s.why, /tasks\[2\]\.titleFull is written by the engine/);
+  assert.match(s.why, /tasks\[2\]\.doneWhen/);
+  assert.doesNotMatch(s.why, /tasks\[0\]/);
+});
+
+test('a title with only leading whitespace in its first half is cut hard, never to a bare ellipsis', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = ' ' + 'x'.repeat(200);
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.strictEqual(r.plan.tasks[0].title, (' ' + 'x'.repeat(200)).slice(0, 119) + '…');
+});
+
+test('parseSplit: a plan that fits only until titleFull is added is refused and why names the plan limit', () => {
+  const reply = JSON.stringify({ v: 1, tasks: [{ ...aTask(1), title: LONG }] });
+  const base = plan.parseSplit(reply, { plan: aPlan(2), n: 1, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(base.ok, true);
+  const unfitted = JSON.stringify({ v: 1, tasks: [{ ...base.plan.tasks[0], title: LONG, titleFull: undefined }, base.plan.tasks[1]] }).length;
+  const limits = { ...proc.limits, medium: { ...proc.limits.medium, plan: unfitted + 5 } };
+  const r = plan.parseSplit(reply, { plan: aPlan(2), n: 1, doneWhen: DW1, limits });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /plan is longer than/);
+  assert.match(r.why, /tasks\[0\]\.title must be/);
+});
+
+test('AC2.1: parseSplit accepts replacement tasks whose only fault is an over-long title', () => {
+  const r = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(1), title: LONG }] }), { plan: aPlan(2), n: 1, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.ok(r.plan.tasks[0].title.length <= 120);
+  assert.strictEqual(r.plan.tasks[0].titleFull, LONG);
+});
+
+test('AC3.1 Review Focus 3: a long title beside another fault is refused and why names both (guard)', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = LONG;
+  p.tasks[0].doneWhen = [9];
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /tasks\[0\]\.title must be/);
+  assert.match(r.why, /tasks\[0\]\.doneWhen/);
+  const e = aPlan(1);
+  e.tasks[0].title = '';
+  assert.strictEqual(plan.parsePlan(JSON.stringify(e), { doneWhen: DW1, limits: limitsOf() }).ok, false);
+});
+
+test('Review Focus 4: a reply over the plan\'s character limit with a long title is refused (guard)', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = LONG;
+  const text = JSON.stringify(p);
+  const limits = { ...proc.limits, medium: { ...proc.limits.medium, plan: text.length - 1 } };
+  const r = plan.parsePlan(text, { doneWhen: DW1, limits });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /plan is longer than/);
+});
+
+test('AC7.1 AC7.2: validatePlan accepts a non-empty string titleFull and refuses an empty or non-string one; readPlan reads it', (t) => {
+  const withFull = (v) => ({ ...aPlan(1), tasks: [{ ...aTask(1), titleFull: v }] });
+  assert.strictEqual(shapes.validatePlan(withFull('full text'), { doneWhenCount: 1 }).ok, true);
+  for (const bad of ['', 3]) {
+    const v = shapes.validatePlan(withFull(bad), { doneWhenCount: 1 });
+    assert.strictEqual(v.ok, false);
+    assert.match(v.errors.join(';'), /tasks\[0\]\.titleFull/);
+  }
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  plan.writePlan(dir, withFull('full text'));
+  assert.deepStrictEqual(plan.readPlan(dir, { doneWhenCount: 1 }), withFull('full text'));
+});
+
+test('AC8.1: scrubPlan scrubs and redacts titleFull and does not cut it', () => {
+  const p = aPlan(1);
+  p.tasks[0].titleFull = 'edit /HOME/x ' + 'z'.repeat(300);
+  const out = plan.scrubPlan(p, (t) => t.split('/HOME').join('~'));
+  assert.ok(out.tasks[0].titleFull.startsWith('edit ~/x '));
+  assert.ok(out.tasks[0].titleFull.length > 120);
+  p.tasks[0].titleFull = 'password="two words';
+  assert.strictEqual(plan.scrubPlan(p, (t) => t).tasks[0].titleFull, plan.CANNOT_SHOW);
+});
+
+test('AC9.1: the plan brief says a title over its limit is shortened and any other broken limit refuses the reply', () => {
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  assert.ok(brief.includes('A title over its limit is shortened'));
+  assert.ok(brief.includes('any other limit is refused and uses a try'));
 });
 
 test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
