@@ -1375,13 +1375,33 @@ test('a plan visit too large to send is the checkpoint-only end: no worker, plan
 });
 
 test('a plan worker that dies, or is stopped, is a dead try, then a not-run', async () => {
+  // a worker that died on every try gave no reply: an outage the harness could not run through, never a held line (#7210)
   const dies = planLauncher({ plan: () => ({ outcome: 'died', reason: 'exit' }) });
   const a = await score({ launcher: dies, route: 'medium', models: MEDIUM_MODELS });
-  assert.strictEqual(a.r.line.planState, null);
+  assert.strictEqual(a.r.line, undefined, JSON.stringify(a.r.line));
+  assert.strictEqual(a.r.notRun, 'the Plan worker had no usable plan in 2 tries (died (exit))');
   assert.strictEqual(dies.calls.length, 2);
   const stopped = planLauncher({ plan: () => ({ outcome: 'interrupted', reason: 'engine-restart' }) });
   const b = await score({ launcher: stopped, route: 'medium', models: MEDIUM_MODELS });
   assert.match(b.r.notRun, /the Plan worker was stopped/);
+});
+
+test('the last Plan try decides: a bad reply after a dead try still holds the item; a dead worker after a bad reply is not run (#7210)', async () => {
+  // as buildTries holds only a last end that replied: a worker that replied badly is a measurement
+  const deadThenBad = planLauncher({ plan: (n) => (n === 1 ? { outcome: 'died', reason: 'exit' } : {}), reply: () => 'not json' });
+  const a = await score({ launcher: deadThenBad, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(a.r.notRun, undefined, a.r.notRun);
+  assert.match(a.r.line.held, /^no usable plan in 2 tries/);
+  assert.strictEqual(a.r.line.pass, false);
+  const badThenDead = planLauncher({ plan: (n) => (n === 2 ? { outcome: 'died', reason: 'exit' } : {}), reply: () => 'not json' });
+  const b = await score({ launcher: badThenDead, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(b.r.line, undefined, JSON.stringify(b.r.line));
+  assert.strictEqual(b.r.notRun, 'the Plan worker had no usable plan in 2 tries (died (exit))');
+  // a silent last worker is no reply either
+  const silent = planLauncher({ plan: () => ({ outcome: 'interrupted', reason: 'silence' }), reply: () => 'not json' });
+  const c = await score({ launcher: silent, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(c.r.line, undefined, JSON.stringify(c.r.line));
+  assert.match(c.r.notRun, /^the Plan worker (had no usable plan|printed nothing)/);
 });
 
 test('passOf reads a plan end: any planState but written fails the item, after held', () => {
@@ -1704,6 +1724,14 @@ test('a task visit that ends at the context ceiling is split by the planner, nev
   assert.strictEqual(splitsOf(always).length, PROC.limits.medium.splits);
   assert.strictEqual(b.r.line.givenBack, 'large');
   assert.strictEqual(b.r.line.failed, 'given back');
+});
+
+test('a split whose worker dies on every try is not run, never held (#7210)', async () => {
+  const l = taskLauncher({ plan: PLAN, split: () => ({ outcome: 'died', reason: 'exit' }), taskEnd: () => ({ outcome: 'ceiling', reason: 'context', card: 'partial' }) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.line, undefined, JSON.stringify(r.line));
+  assert.strictEqual(r.notRun, 'the split worker had no usable split in 2 tries (died (exit))');
+  assert.strictEqual(splitsOf(l).length, 2);
 });
 
 test('a split that holds (no valid split in its tries) is scored on the tree the split left, not a throw', async () => {
