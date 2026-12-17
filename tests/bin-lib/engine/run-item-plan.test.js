@@ -123,7 +123,8 @@ test('AC1.1 run: a reply whose only fault is a long title is written on the firs
   assert.strictEqual(w.launches.length, 1);
   const task = JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks[0];
   assert.ok(task.title.length <= 120, task.title.length);
-  assert.ok(task.titleFull, 'the full title is kept');
+  assert.strictEqual(task.titleFull, longTitle);
+  assert.ok(task.title.endsWith('…'), task.title);
 });
 
 test('AC5: an invalid reply uses a try and the second try writes the plan; two invalid replies hold the item with no-valid-card at plan', async (t) => {
@@ -864,6 +865,7 @@ test('a change answer to the no-valid-card hold at plan · split runs the planne
   assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
   for (const e of [...sent, ...decided]) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
   assert.ok(w.launches[3].input.includes('make task 2 smaller'), 'the planner is handed the note');
+  assert.ok(!w.launches[3].input.includes('## Why your last reply was refused'), 'a split reason never reaches a plan · write visit');
   // AC5.1 AC5.2: no refusal key reaches Build, and the run reached the task phase
   const material = checkpointMod.readMaterial(w.itemDir);
   assert.ok(material === null || !('refused' in material || 'splitRefused' in material), JSON.stringify(material));

@@ -702,7 +702,7 @@ function judgeReview(s, cp, r, ends) {
 // A reply that was not refused (a dead process, no reply) leaves the key as it was.
 function keepRefusal(s, key, refused) {
   if (refused === null) return;
-  checkpoint.writeMaterial(s.itemDir, { ...(checkpoint.readMaterial(s.itemDir) || {}), [key]: refused });
+  checkpoint.writeMaterial(s.itemDir, { ...(checkpoint.readMaterial(s.itemDir) || baseMaterial(s)), [key]: refused });
 }
 
 // The planner's end (plan.js planEnd): `ends` are the visit's plan ends. A passed plan is written to plan.json, scrubbed,
