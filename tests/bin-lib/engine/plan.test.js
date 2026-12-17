@@ -138,6 +138,39 @@ test('planInput: a missing text adds a missing part under its heading; none adds
   assert.throws(() => plan.planInput({ ...base, missing: 'm'.repeat(2001) }), { message: 'missing is 2001 characters; the limit is 2000', code: plan.PLAN_MATERIAL_OVER });
 });
 
+test('AC4.1: planInput with refused adds a last refused part under its heading; none adds nothing', () => {
+  const base = { proc, brief: 'B', issue: 'I', doneWhen: [{ n: 1, text: 'one' }], keyFiles: [{ path: 'a.js', text: 'A' }], conventions: [], note: 'N', missing: 'M' };
+  const r = plan.planInput({ ...base, refused: 'task 2 title too long' });
+  const part = '\n\n## Why your last reply was refused\ntask 2 title too long';
+  assert.ok(r.text.endsWith(part), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'refused', chars: part.length });
+  assert.strictEqual(r.parts.reduce((n, x) => n + x.chars, 0), r.text.length);
+  for (const none of [undefined, '']) {
+    const q = plan.planInput({ ...base, refused: none });
+    assert.ok(!q.parts.some((x) => x.kind === 'refused'));
+    assert.deepStrictEqual(q, plan.planInput(base));
+  }
+});
+
+test('AC4.2: splitInput with refused adds the same last part', () => {
+  const base = { proc, brief: 'B', plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }] };
+  const r = plan.splitInput({ ...base, refused: 'bad needs' });
+  const part = '\n\n## Why your last reply was refused\nbad needs';
+  assert.ok(r.text.endsWith(part), r.text);
+  assert.deepStrictEqual(r.parts.at(-1), { kind: 'refused', chars: part.length });
+  assert.strictEqual(r.parts.reduce((n, x) => n + x.chars, 0), r.text.length);
+  assert.ok(!plan.splitInput(base).parts.some((x) => x.kind === 'refused'));
+});
+
+test('refusalOf reads a refused reply\'s why cut to PLAN_REFUSED_MAX, and null for a passed reply, a dead or silent worker, or a ceiling', () => {
+  assert.strictEqual(plan.PLAN_REFUSED_MAX, 2000);
+  assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why: 'short' } }), 'short');
+  assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why: 'x'.repeat(3000) } }).length, 2000);
+  for (const r of [{ outcome: 'ended', reply: { ok: true, plan: aPlan() } }, { outcome: 'ended', reply: null }, { outcome: 'died', reply: null }, { outcome: 'interrupted', reply: null }, { outcome: 'ceiling' }]) {
+    assert.strictEqual(plan.refusalOf(r), null);
+  }
+});
+
 test("splitInput: parts are brief, done-when, plan, task, then the task's files as a list of paths and sizes, never their text", () => {
   const thePlan = aPlan(3);
   const r = plan.splitInput({ proc, brief: 'BRIEF {turns}', plan: thePlan, n: 2, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }, { path: 'gone.js', text: null }] });

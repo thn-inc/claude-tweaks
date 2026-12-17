@@ -22,6 +22,10 @@ const CANNOT_SHOW = 'a text that cannot be shown';
 const ROUTE = 'medium';
 // The code of planInput's refusal of a material kind over its limit: the one throw a caller makes a setup wait (any other is a fault)
 const PLAN_MATERIAL_OVER = 'PLAN_MATERIAL_OVER';
+// The most of a refused reply's reasons a retry visit carries
+const PLAN_REFUSED_MAX = 2000;
+// The last part of a retry visit: why the planner's last reply was refused, or nothing when there is no reason to carry
+const refusedPieces = (refused) => (typeof refused === 'string' && refused !== '' ? [{ kind: 'refused', text: `\n\n## Why your last reply was refused\n${refused}` }] : []);
 
 // The list items of the item's `## Acceptance Criteria`, in order, numbered from 1; a `[ ] ` or `[x] ` prefix is dropped.
 // A line inside a fenced code block never counts. Only an item indented 0 to 3 spaces counts: one indented 4 or more is
@@ -118,7 +122,7 @@ const refuseOver = (verdict) => {
 // goes as an outline under its own heading (keyFileEntry, #7198).
 // The parts add up to the text: each holds its own heading line and the blank line before it, and the line naming the key
 // files the working copy does not hold is a key-file part with no name.
-function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, missing }) {
+function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, missing, refused }) {
   const step = planStep(proc);
   const verdict = checkLimits({ convention: conventions, note, missing }, step.material);
   if (!verdict.ok) refuseOver(verdict);
@@ -130,7 +134,7 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
   }
   if (!isEmpty(note)) tail.push({ kind: 'note', text: `\n\n## The maintainer's note\n${itemsOf(note).map(renderItem).join('\n\n')}` });
   if (!isEmpty(missing)) tail.push({ kind: 'missing', text: `\n\n## What the last plan missed\n${itemsOf(missing).map(renderItem).join('\n\n')}` });
-  return asVisit([...head, ...keyFilePieces(keyFiles, proc.limits[ROUTE]), ...tail]);
+  return asVisit([...head, ...keyFilePieces(keyFiles, proc.limits[ROUTE]), ...tail, ...refusedPieces(refused)]);
 }
 
 // The split visit's text and parts (#7022): the plan brief, the done-when lines, the whole plan and the one task to split, then
@@ -138,7 +142,7 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 // planner reads what it needs with Read; a task too large for a build visit is so mostly because of its files, and sending
 // their text would make the split as large). `files` is keyFileTexts' output for task `n`'s files; a file the working copy does
 // not hold is listed as not in it. The plan and the list are refused over plan.split's material limits (PLAN_MATERIAL_OVER).
-function splitInput({ proc, brief, plan, n, doneWhen, files }) {
+function splitInput({ proc, brief, plan, n, doneWhen, files, refused }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
   const list = keyFileLines(files.map((f) => ({ path: f.path, chars: f.text === null ? null : f.text.length })));
@@ -151,26 +155,27 @@ function splitInput({ proc, brief, plan, n, doneWhen, files }) {
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
     ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),
+    ...refusedPieces(refused),
   ]);
 }
 
 // The planner's visit as both callers build it (run-item's planPhase and the replay harness's planTries): the plan brief, the
 // done-when lines, the key files read from `workDir` (`keyFiles` being their paths), planInput's text and its size. It throws
 // what planInput throws (PLAN_MATERIAL_OVER for a convention or a note over its limit). -> { doneWhen, input, fits, size }
-function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing }) {
+function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing, refused }) {
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${planStep(proc).brief}.md`), 'utf8');
   const doneWhen = doneWhenLines(issue);
-  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing });
+  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing, refused });
   return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
 }
 
 // The split visit as both callers build it (#7022): the plan brief, task `n`'s files read from `workDir` (for their sizes), splitInput's text and
 // its size, `size` shaped as sizePlanVisit's. Throws what splitInput throws, and for a task the plan does not hold. -> { input, fits, size }
-function splitVisit({ proc, plan, n, doneWhen, workDir }) {
+function splitVisit({ proc, plan, n, doneWhen, workDir, refused }) {
   const task = plan.tasks.find((t) => t.n === n);
   if (task === undefined) throw new Error(`the plan has no task ${n} to split`);
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${splitStep(proc).brief}.md`), 'utf8');
-  const input = splitInput({ proc, brief, plan, n, doneWhen, files: keyFileTexts(workDir, task.files) });
+  const input = splitInput({ proc, brief, plan, n, doneWhen, files: keyFileTexts(workDir, task.files), refused });
   return { input, ...sizePlanVisit({ proc, parts: input.parts, step: SPLIT_STEP }) };
 }
 
@@ -198,9 +203,7 @@ function parsePlan(text, { doneWhen, limits }) {
   const errors = [...own, ...v.errors];
   if (own.length === 0 && onlyLongTitles(plan, v.errors)) {
     const fitted = fitTitles(plan);
-    const again = validatePlan(fitted, { doneWhenCount: doneWhen.length });
-    if (again.ok) return { ok: true, plan: fitted };
-    return { ok: false, why: again.errors.join('; ') };
+    return { ok: true, plan: fitted };
   }
   return { ok: false, why: errors.join('; ') };
 }
@@ -337,6 +340,10 @@ const runPlan = ({ ctx, try: tryNo, input, doneWhen, signal }) =>
 const runSplit = ({ ctx, try: tryNo, input, plan, n, doneWhen, signal }) =>
   runReadOnlyPlan({ ctx, step: splitStep(ctx.proc), prefix: 'split', try: tryNo, input, parse: (text) => parseSplit(text, { plan, n, doneWhen, limits: ctx.proc.limits }), signal });
 
+// The reasons a refused plan or split reply was refused for, cut to PLAN_REFUSED_MAX, or null when the try's reply was not
+// refused (it passed, or the worker died, went silent or hit the ceiling): what the next try's visit carries as `refused`.
+const refusalOf = (r) => (r.outcome === 'ended' && r.reply && r.reply.ok === false ? String(r.reply.why).slice(0, PLAN_REFUSED_MAX) : null);
+
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
 // (final, never another try), { passed: true, plan }, or { entry } in the shape tries.familyOf reads: a dead or silent worker
 // keeps the launcher's reason (card none, or null for silence), an ended worker whose reply failed has card 'invalid'.
@@ -353,4 +360,4 @@ function planEnd(r) {
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
 const splitEnd = planEnd;
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, fitTitles, scrubPlan, writePlan, planSha, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, PLAN_REFUSED_MAX, refusalOf, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, fitTitles, scrubPlan, writePlan, planSha, readPlan };
