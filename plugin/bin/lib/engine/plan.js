@@ -165,8 +165,13 @@ function splitInput({ proc, brief, plan, n, doneWhen, files, refused }) {
 function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing, refused }) {
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${planStep(proc).brief}.md`), 'utf8');
   const doneWhen = doneWhenLines(issue);
-  const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing, refused });
-  return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
+  const build = (reasons) => {
+    const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing, refused: reasons });
+    return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
+  };
+  const v = build(refused);
+  // A refused try's reasons never cost the try: a visit too large with them is sent without them.
+  return !v.fits && refused ? build(undefined) : v;
 }
 
 // The split visit as both callers build it (#7022): the plan brief, task `n`'s files read from `workDir` (for their sizes), splitInput's text and
@@ -175,8 +180,13 @@ function splitVisit({ proc, plan, n, doneWhen, workDir, refused }) {
   const task = plan.tasks.find((t) => t.n === n);
   if (task === undefined) throw new Error(`the plan has no task ${n} to split`);
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${splitStep(proc).brief}.md`), 'utf8');
-  const input = splitInput({ proc, brief, plan, n, doneWhen, files: keyFileTexts(workDir, task.files), refused });
-  return { input, ...sizePlanVisit({ proc, parts: input.parts, step: SPLIT_STEP }) };
+  const files = keyFileTexts(workDir, task.files);
+  const build = (reasons) => {
+    const input = splitInput({ proc, brief, plan, n, doneWhen, files, refused: reasons });
+    return { input, ...sizePlanVisit({ proc, parts: input.parts, step: SPLIT_STEP }) };
+  };
+  const v = build(refused);
+  return !v.fits && refused ? build(undefined) : v;
 }
 
 // -> { fits, size } with `size` as the checkpoint's planSize: tokens, what the visit may be, and each part's tokens, a
@@ -202,10 +212,19 @@ function parsePlan(text, { doneWhen, limits }) {
   if (own.length === 0 && v.ok) return { ok: true, plan };
   const errors = [...own, ...v.errors];
   if (own.length === 0 && onlyLongTitles(plan, v.errors)) {
-    const fitted = fitTitles(plan);
-    return { ok: true, plan: fitted };
+    // The limit was measured on the reply as written; the fitted plan, titleFull included, is checked without it.
+    const r = fitAndRevalidate(plan, v.errors, { doneWhenCount: doneWhen.length });
+    return r.ok ? r : { ok: false, why: r.errors.join('; ') };
   }
   return { ok: false, why: errors.join('; ') };
+}
+
+// Shortens the over-long titles and validates the fitted plan again. -> { ok: true, plan } | { ok: false, errors } (the
+// errors that sent it to the fit, then the re-validation's).
+function fitAndRevalidate(plan, errors, opts) {
+  const fitted = fitTitles(plan);
+  const again = validatePlan(fitted, opts);
+  return again.ok ? { ok: true, plan: fitted } : { ok: false, errors: [...errors, ...again.errors] };
 }
 
 // A reply task never carries titleFull: the engine writes it when it shortens a title.
@@ -266,14 +285,12 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
   const own = engineFieldErrors(reply);
   let changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
   const opts = { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan };
-  let v = validatePlan(changed, opts);
+  const v = validatePlan(changed, opts);
+  let errors = [...own, ...(v.ok ? [] : v.errors)];
   if (own.length === 0 && !v.ok && onlyLongTitles(changed, v.errors)) {
-    const fitted = fitTitles(changed);
-    const again = validatePlan(fitted, opts);
-    v = again;
-    if (again.ok) changed = fitted;
+    const r = fitAndRevalidate(changed, v.errors, opts);
+    if (r.ok) { changed = r.plan; errors = []; } else errors = r.errors;
   }
-  const errors = [...own, ...(v.ok ? [] : v.errors)];
   return errors.length === 0 ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${errors.join('; ')}` };
 }
 
@@ -342,7 +359,8 @@ const runSplit = ({ ctx, try: tryNo, input, plan, n, doneWhen, signal }) =>
 
 // The reasons a refused plan or split reply was refused for, cut to PLAN_REFUSED_MAX, or null when the try's reply was not
 // refused (it passed, or the worker died, went silent or hit the ceiling): what the next try's visit carries as `refused`.
-const refusalOf = (r) => (r.outcome === 'ended' && r.reply && r.reply.ok === false ? String(r.reply.why).slice(0, PLAN_REFUSED_MAX) : null);
+const NO_REASON = 'the reply was refused with no reason given';
+const refusalOf = (r) => (r.outcome === 'ended' && r.reply && r.reply.ok === false ? (typeof r.reply.why === 'string' && r.reply.why !== '' ? r.reply.why : NO_REASON).slice(0, PLAN_REFUSED_MAX) : null);
 
 // What a plan try's end was, the one decision both callers use. -> { early } (a fault or a stop: launchEnd's), { ceiling: true }
 // (final, never another try), { passed: true, plan }, or { entry } in the shape tries.familyOf reads: a dead or silent worker

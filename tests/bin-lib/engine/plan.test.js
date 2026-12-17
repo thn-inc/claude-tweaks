@@ -169,6 +169,9 @@ test('refusalOf reads a refused reply\'s why cut to PLAN_REFUSED_MAX, and null f
   for (const r of [{ outcome: 'ended', reply: { ok: true, plan: aPlan() } }, { outcome: 'ended', reply: null }, { outcome: 'died', reply: null }, { outcome: 'interrupted', reply: null }, { outcome: 'ceiling' }]) {
     assert.strictEqual(plan.refusalOf(r), null);
   }
+  for (const why of [undefined, '', 42]) {
+    assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why } }), 'the reply was refused with no reason given');
+  }
 });
 
 test("splitInput: parts are brief, done-when, plan, task, then the task's files as a list of paths and sizes, never their text", () => {
@@ -273,6 +276,38 @@ test('planVisit and splitVisit with refused size the visit with the refused part
   const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: 'some reason' });
   assert.strictEqual(sv.input.parts.at(-1).kind, 'refused');
   assert.strictEqual(sv.size.parts.at(-1).kind, 'refused');
+});
+
+// The largest done-when text that still fits without the reasons; the 2000-character reasons then push the visit over.
+const edgeText = (fitsWith) => {
+  let lo = 0;
+  let hi = 400000;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fitsWith('w'.repeat(mid))) lo = mid; else hi = mid - 1;
+  }
+  return 'w'.repeat(lo);
+};
+
+test('planVisit and splitVisit: reasons that make the visit too large are dropped and the visit is sent without them; reasons that fit stay', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const reasons = 'r'.repeat(plan.PLAN_REFUSED_MAX);
+  const issueOf = (w) => `## Acceptance Criteria\n\n- ${w}\n`;
+  const pw = edgeText((w) => plan.planVisit({ proc, issue: issueOf(w), workDir: work, keyFiles: ['a.js'], conventions: [] }).fits);
+  const pv = plan.planVisit({ proc, issue: issueOf(pw), workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(pv.fits, true);
+  assert.ok(!pv.input.parts.some((x) => x.kind === 'refused') && !pv.input.text.includes(reasons));
+  assert.ok(!pv.size.parts.some((x) => x.kind === 'refused'));
+  const sw = edgeText((w) => plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: w }], workDir: work }).fits);
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: sw }], workDir: work, refused: reasons });
+  assert.strictEqual(sv.fits, true);
+  assert.ok(!sv.input.parts.some((x) => x.kind === 'refused') && !sv.input.text.includes(reasons));
+  const kept = plan.planVisit({ proc, issue: issueOf('one'), workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(kept.input.parts.at(-1).kind, 'refused');
+  const keptSplit = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: reasons });
+  assert.strictEqual(keptSplit.input.parts.at(-1).kind, 'refused');
 });
 
 test('sizePlanVisit names the large part and says whether the visit fits', () => {
@@ -390,6 +425,7 @@ test('parseSplit: a plan that fits only until titleFull is added is refused and 
   const r = plan.parseSplit(reply, { plan: aPlan(2), n: 1, doneWhen: DW1, limits });
   assert.strictEqual(r.ok, false);
   assert.match(r.why, /plan is longer than/);
+  assert.match(r.why, /tasks\[0\]\.title must be/);
 });
 
 test('AC2.1: parseSplit accepts replacement tasks whose only fault is an over-long title', () => {

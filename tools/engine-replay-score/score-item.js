@@ -690,7 +690,9 @@ function silencesInARow(ends) {
 // step's `tries`. A reply that is not a plan, a dead worker or
 // a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card); a ceiling is final, never
 // another try; a fault or a stop is never tried again. The visit's size is checked before the first launch and again whenever a
-// refused try's reasons change it: a visit too large to send starts nothing and ends at `too-large`. A passed plan is scrubbed, then written to plan.json in the item's folder.
+// refused try's reasons change it: a visit too
+// large to send starts nothing (a refused try's reasons that would not fit are sent without them; planVisit does that) and ends
+// at `too-large`. A passed plan is scrubbed, then written to plan.json in the item's folder.
 // `ctx` carries the write tier's model and effort; `keyFiles` are the paths the issue names, read from `workDir`.
 // -> { planState: 'written' | 'ceiling' | 'too-large' | null, held, reason?, tokens }: `held` with `planState` null is no valid
 // plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.

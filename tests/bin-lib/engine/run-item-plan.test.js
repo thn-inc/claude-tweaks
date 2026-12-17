@@ -113,7 +113,7 @@ test('AC4.1 AC4.3: a refused plan reply\'s reasons reach the second plan try; th
   assert.ok(second.includes('tasks[0].doneWhen'), second);
   // AC5.1: the passed plan leaves no refused key
   const material = checkpointMod.readMaterial(w.itemDir);
-  assert.ok(material === null || !('refused' in material), JSON.stringify(material));
+  assert.ok(material !== null && !('refused' in material), JSON.stringify(material));
 });
 
 test('AC1.1 run: a reply whose only fault is a long title is written on the first try, the full title kept', async (t) => {
@@ -713,7 +713,7 @@ test('AC4.2 AC4.3 AC5.2: a refused split reply\'s reasons reach the second split
   assert.ok(w.launches[2].input.split('## Why your last reply was refused')[1].trim().length > 0, 'the heading is followed by the reason');
   assert.ok(!w.launches[0].input.includes('## Why your last reply was refused'), 'a plan try never holds a split reason');
   const material = checkpointMod.readMaterial(w.itemDir);
-  assert.ok(material === null || !('splitRefused' in material), JSON.stringify(material));
+  assert.ok(material !== null && !('splitRefused' in material), JSON.stringify(material));
 });
 
 test('AC10.2: two invalid split replies hold the item no-valid-card at plan · split and no build.task visit starts', async (t) => {
@@ -868,7 +868,7 @@ test('a change answer to the no-valid-card hold at plan · split runs the planne
   assert.ok(!w.launches[3].input.includes('## Why your last reply was refused'), 'a split reason never reaches a plan · write visit');
   // AC5.1 AC5.2: no refusal key reaches Build, and the run reached the task phase
   const material = checkpointMod.readMaterial(w.itemDir);
-  assert.ok(material === null || !('refused' in material || 'splitRefused' in material), JSON.stringify(material));
+  assert.ok(material !== null && !('refused' in material || 'splitRefused' in material), JSON.stringify(material));
   const cp = w.cp();
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
   assert.deepStrictEqual([cp.splitting, cp.planEnds, cp.held, cp.question, cp.roundTrips], [undefined, undefined, null, null, 0]);
