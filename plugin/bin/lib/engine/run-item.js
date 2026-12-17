@@ -344,9 +344,10 @@ async function planPhase(s, cp) {
   const material = checkpoint.readMaterial(s.itemDir);
   const note = material === null ? undefined : material.note;
   const missing = material === null ? undefined : material.missing;
+  const refused = material === null ? undefined : material.refused; // the last try's refused reasons, dropped once a plan passes (judgePlan)
   let visit;
   try {
-    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note, missing });
+    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note, missing, refused });
   } catch (err) {
     // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
@@ -476,9 +477,11 @@ async function splitPhase(s, cp) {
     s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${line}`);
     return giveBack.giveBack(s, cp, { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), route: cp.route });
   };
+  const material = checkpoint.readMaterial(s.itemDir);
+  const refused = material === null ? undefined : material.splitRefused; // the last split try's refused reasons, dropped once a split passes (judgeSplit)
   let visit;
   try {
-    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir });
+    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir, refused });
   } catch (err) {
     // the plan over plan.split's material limit: the visit cannot start, and no later run makes it smaller (any other throw is a fault)
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge(messageOf(err));
@@ -695,6 +698,13 @@ function judgeReview(s, cp, r, ends) {
   return { entry, patch };
 }
 
+// A refused try's reasons go in material.json under `key`, before the closing move, for the next try's visit (planPhase, splitPhase).
+// A reply that was not refused (a dead process, no reply) leaves the key as it was.
+function keepRefusal(s, key, refused) {
+  if (refused === null) return;
+  checkpoint.writeMaterial(s.itemDir, { ...(checkpoint.readMaterial(s.itemDir) || {}), [key]: refused });
+}
+
 // The planner's end (plan.js planEnd): `ends` are the visit's plan ends. A passed plan is written to plan.json, scrubbed,
 // here, before the closing move: a stop between the two leaves planState unset, and the visit is repeated and overwrites it.
 // A ceiling is final (no other try); its finished event keeps the launcher's outcome.
@@ -704,12 +714,14 @@ function judgePlan(s, cp, r, ends) {
   if (end.ceiling) return { final: true, patch: { planState: 'ceiling' } };
   if (end.passed) {
     planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
-    // what the last plan missed was this visit's material, not the next one's
+    // what the last plan missed and what the last tries were refused for were those visits' material, not the next one's
     const material = checkpoint.readMaterial(s.itemDir);
-    if (material !== null && 'missing' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['missing']));
+    const stale = ['missing', 'refused', 'splitRefused'];
+    if (material !== null && stale.some((k) => k in material)) checkpoint.writeMaterial(s.itemDir, without(material, stale));
     return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
   }
   const { entry } = end;
+  keepRefusal(s, 'refused', planMod.refusalOf(r));
   const keep = without(cp.restarts, [keyOf(PLAN_WRITE), 'silences']);
   const next = [...ends, entry];
   return { entry, patch: { ends: next, last: { ...PLAN_WRITE, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep } };
@@ -725,9 +737,12 @@ function judgeSplit(s, cp, r, ends) {
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
+    const material = checkpoint.readMaterial(s.itemDir);
+    if (material !== null && 'splitRefused' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['splitRefused']));
     return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
   }
   const { entry } = end;
+  keepRefusal(s, 'splitRefused', planMod.refusalOf(r));
   const keep = without(cp.restarts, [keyOf(PLAN_SPLIT), 'silences']);
   const next = [...ends, entry];
   return { entry, patch: { ends: next, last: { ...PLAN_SPLIT, try: next.length }, restarts: entry.reason === 'silence' ? { ...keep, silences: (cp.restarts.silences || 0) + 1 } : keep } };

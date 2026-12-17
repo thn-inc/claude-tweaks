@@ -96,6 +96,36 @@ test('AC4: the planner is launched with Read, Grep and Glob and no test command'
   assert.ok(w.launches[0].input.includes('## Done-when lines\n1. one\n2. two\n3. three\n4. four'), w.launches[0].input);
 });
 
+const longTitle = 'x'.repeat(150);
+const longTitled = () => { const p = aPlan(); p.tasks[0] = aTask(1, { title: longTitle }); return p; };
+
+test('AC4.1 AC4.3: a refused plan reply\'s reasons reach the second plan try; the first try has none', async (t) => {
+  const w = await mediumAt(t);
+  const bad = aPlan();
+  bad.tasks[0] = aTask(1, { title: longTitle, doneWhen: [9] });
+  w.queue.push(reply(bad), reply());
+  endedAtTask(await go(w));
+  assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'plan']);
+  assert.ok(!w.launches[0].input.includes('## Why your last reply was refused'));
+  const second = w.launches[1].input;
+  assert.ok(second.includes('## Why your last reply was refused'), second);
+  assert.ok(second.includes('tasks[0].title must be'), second);
+  assert.ok(second.includes('tasks[0].doneWhen'), second);
+  // AC5.1: the passed plan leaves no refused key
+  const material = checkpointMod.readMaterial(w.itemDir);
+  assert.ok(material === null || !('refused' in material), JSON.stringify(material));
+});
+
+test('AC1.1 run: a reply whose only fault is a long title is written on the first try, the full title kept', async (t) => {
+  const w = await mediumAt(t);
+  w.queue.push(reply(longTitled()));
+  endedAtTask(await go(w));
+  assert.strictEqual(w.launches.length, 1);
+  const task = JSON.parse(fs.readFileSync(planFile(w), 'utf8')).tasks[0];
+  assert.ok(task.title.length <= 120, task.title.length);
+  assert.ok(task.titleFull, 'the full title is kept');
+});
+
 test('AC5: an invalid reply uses a try and the second try writes the plan; two invalid replies hold the item with no-valid-card at plan', async (t) => {
   const w = await mediumAt(t);
   w.queue.push({ reply: 'not json' }, reply());
@@ -344,7 +374,8 @@ test('a change answer to the no-valid-card hold at plan · write starts the plan
   assert.deepStrictEqual(restarted.ends, []);
   assert.strictEqual(w.launches.length, 3);
   assert.deepStrictEqual(w.launches.map((l) => l.name), ['plan-7-1', 'plan-7-2', 'plan-7-3']);
-  assert.ok(w.launches[2].input.endsWith("\n\n## The maintainer's note\nplan the parser first"), w.launches[2].input);
+  // the refused part is last, after the note: the hold's last refusal still rides into the visit the change answer starts
+  assert.ok(w.launches[2].input.includes("\n\n## The maintainer's note\nplan the parser first\n\n## Why your last reply was refused\n"), w.launches[2].input);
   assert.ok(!w.launches[0].input.includes("## The maintainer's note"));
   assert.ok(!w.events().some((e) => e.station === 'build'), 'no event at Build');
   const sent = w.events().filter((e) => e.kind === 'sent-back');
@@ -669,6 +700,21 @@ test('AC10.1: a split reply that is not JSON, then one that is: two plan.split l
   assert.deepStrictEqual(w.cp().ends, [], "the split's failed try is not carried into the task phase");
 });
 
+test('AC4.2 AC4.3 AC5.2: a refused split reply\'s reasons reach the second split try, never a plan try, and a passed split leaves no splitRefused', async (t) => {
+  tooBigUntil(t, [2]);
+  const w = await mediumAt(t);
+  w.queue.push(reply(), { reply: 'not json' }, twoOf2());
+  endedAtTask(await go(w));
+  const names = w.launches.map((l) => l.name.split('-')[0]);
+  assert.deepStrictEqual(names, ['plan', 'split', 'split']);
+  assert.ok(!w.launches[1].input.includes('## Why your last reply was refused'), 'the first split try has nothing refused yet');
+  assert.ok(w.launches[2].input.includes('## Why your last reply was refused'), w.launches[2].input);
+  assert.ok(w.launches[2].input.split('## Why your last reply was refused')[1].trim().length > 0, 'the heading is followed by the reason');
+  assert.ok(!w.launches[0].input.includes('## Why your last reply was refused'), 'a plan try never holds a split reason');
+  const material = checkpointMod.readMaterial(w.itemDir);
+  assert.ok(material === null || !('splitRefused' in material), JSON.stringify(material));
+});
+
 test('AC10.2: two invalid split replies hold the item no-valid-card at plan · split and no build.task visit starts', async (t) => {
   tooBigUntil(t, [2]);
   const w = await mediumAt(t);
@@ -818,6 +864,9 @@ test('a change answer to the no-valid-card hold at plan · split runs the planne
   assert.deepStrictEqual(decided.map((e) => [e.station, e.step, e.decision]), [['plan', 'split', 'change']]);
   for (const e of [...sent, ...decided]) assert.deepStrictEqual(shapes.validateEvent(e), { ok: true, errors: [] }, JSON.stringify(e));
   assert.ok(w.launches[3].input.includes('make task 2 smaller'), 'the planner is handed the note');
+  // AC5.1 AC5.2: no refusal key reaches Build, and the run reached the task phase
+  const material = checkpointMod.readMaterial(w.itemDir);
+  assert.ok(material === null || !('refused' in material || 'splitRefused' in material), JSON.stringify(material));
   const cp = w.cp();
   assert.deepStrictEqual(cp.last, { station: 'plan', step: 'check', try: 1 });
   assert.deepStrictEqual([cp.splitting, cp.planEnds, cp.held, cp.question, cp.roundTrips], [undefined, undefined, null, null, 0]);
