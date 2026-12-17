@@ -344,10 +344,10 @@ async function planPhase(s, cp) {
   const material = checkpoint.readMaterial(s.itemDir);
   const note = material === null ? undefined : material.note;
   const missing = material === null ? undefined : material.missing;
-  const refused = material === null ? undefined : material.refused; // the last try's refused reasons, dropped once a plan passes (judgePlan)
+  const lastRefused = material === null ? undefined : material.refused; // the last try's refused reasons, dropped once a plan passes (judgePlan)
   let visit;
   try {
-    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note, missing, refused });
+    visit = planMod.planVisit({ proc: s.proc, issue: admitted.issue.body, workDir: s.workDir, keyFiles: admitted.keyFiles || [], conventions, note, missing, refused: lastRefused });
   } catch (err) {
     // a convention over its limit is a setup wait (unscrubbed, as waitFor scrubs); any other throw is a fault, never a wait
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return waitSetup(s, messageOf(err), PLAN_WRITE);
@@ -478,10 +478,10 @@ async function splitPhase(s, cp) {
     return giveBack.giveBack(s, cp, { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), route: cp.route });
   };
   const material = checkpoint.readMaterial(s.itemDir);
-  const refused = material === null ? undefined : material.splitRefused; // the last split try's refused reasons, dropped once a split passes (judgeSplit)
+  const lastRefused = material === null ? undefined : material.splitRefused; // the last split try's refused reasons, dropped once a split passes (judgeSplit)
   let visit;
   try {
-    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir, refused });
+    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir, refused: lastRefused });
   } catch (err) {
     // the plan over plan.split's material limit: the visit cannot start, and no later run makes it smaller (any other throw is a fault)
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge(messageOf(err));
@@ -1911,6 +1911,9 @@ function finishSplit(s, cp, block) {
   const tryNo = cp.worker.try || cp.ends.length + 1;
   const tasks = writtenPlan(s).tasks.length;
   const account = cp.worker.account ? { account: cp.worker.account } : {};
+  // judgeSplit drops splitRefused after the plan write, so a kill between the two leaves it: the passed split drops it here
+  const material = checkpoint.readMaterial(s.itemDir);
+  if (material !== null && 'splitRefused' in material) checkpoint.writeMaterial(s.itemDir, without(material, ['splitRefused']));
   const event = block
     ? { kind: 'finished', ...PLAN_SPLIT, try: tryNo, outcome: 'passed', tasks, worker: block, ...account }
     : { kind: 'interrupted', ...PLAN_SPLIT, try: tryNo, reason: 'engine-restart', ...account };

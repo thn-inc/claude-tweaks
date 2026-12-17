@@ -422,6 +422,22 @@ test('AC1.3: a reply task carrying its own titleFull is refused, by parsePlan an
   assert.match(s.why, /tasks\[0\]\.titleFull is written by the engine/);
 });
 
+test('a title whose only whitespace is in its second half is cut hard to 119 characters, not at that space', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = 'x'.repeat(100) + ' ' + 'y'.repeat(99);
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.strictEqual(r.plan.tasks[0].title, 'x'.repeat(100) + ' ' + 'y'.repeat(18) + '…');
+});
+
+test('parseSplit numbers a replacement task carrying titleFull by its place in the changed plan, as the other errors do', () => {
+  const s = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(3), titleFull: 'x', doneWhen: [9] }] }), { plan: aPlan(3), n: 3, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(s.ok, false);
+  assert.match(s.why, /tasks\[2\]\.titleFull is written by the engine/);
+  assert.match(s.why, /tasks\[2\]\.doneWhen/);
+  assert.doesNotMatch(s.why, /tasks\[0\]/);
+});
+
 test('a title with only leading whitespace in its first half is cut hard, never to a bare ellipsis', () => {
   const p = aPlan(1);
   p.tasks[0].title = ' ' + 'x'.repeat(200);

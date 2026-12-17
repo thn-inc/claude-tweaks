@@ -165,8 +165,9 @@ function splitInput({ proc, brief, plan, n, doneWhen, files, refused }) {
 function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing, refused }) {
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${planStep(proc).brief}.md`), 'utf8');
   const doneWhen = doneWhenLines(issue);
+  const texts = keyFileTexts(workDir, keyFiles);
   const build = (reasons) => {
-    const input = planInput({ proc, brief, issue, doneWhen, keyFiles: keyFileTexts(workDir, keyFiles), conventions, note, missing, refused: reasons });
+    const input = planInput({ proc, brief, issue, doneWhen, keyFiles: texts, conventions, note, missing, refused: reasons });
     return { doneWhen, input, ...sizePlanVisit({ proc, parts: input.parts }) };
   };
   const v = build(refused);
@@ -227,9 +228,10 @@ function fitAndRevalidate(plan, errors, opts) {
   return again.ok ? { ok: true, plan: fitted } : { ok: false, errors: [...errors, ...again.errors] };
 }
 
-// A reply task never carries titleFull: the engine writes it when it shortens a title.
-const engineFieldErrors = (plan) => (plan && Array.isArray(plan.tasks) ? plan.tasks : [])
-  .flatMap((t, i) => (t !== null && typeof t === 'object' && 'titleFull' in t ? [`tasks[${i}].titleFull is written by the engine, not the planner`] : []));
+// A reply task never carries titleFull: the engine writes it when it shortens a title. `offset` is where the reply's tasks sit
+// in the plan validatePlan reads (parseSplit's changed plan), so every error of one reason numbers a task the same way.
+const engineFieldErrors = (plan, offset = 0) => (plan && Array.isArray(plan.tasks) ? plan.tasks : [])
+  .flatMap((t, i) => (t !== null && typeof t === 'object' && 'titleFull' in t ? [`tasks[${i + offset}].titleFull is written by the engine, not the planner`] : []));
 
 // True when every error is "title too long" for a task whose title is a non-empty string over the maximum.
 const TITLE_ERROR = new RegExp(`^tasks\\[(\\d+)\\]\\.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters$`);
@@ -243,7 +245,8 @@ function onlyLongTitles(plan, errors) {
 }
 
 // Shortens a title over PLAN_TITLE_MAX at a word boundary (a hard cut when it has no space in its first half), ends it with
-// an ellipsis, and keeps the original as titleFull. -> a copy of the plan.
+// an ellipsis, and keeps the original as titleFull. The first-half rule is #7203's (AC1, plan review Clarification 1): a word
+// cut is taken only where the title has a word boundary in its first half. -> a copy of the plan.
 function fitTitles(plan) {
   const fit = (title) => {
     const room = PLAN_TITLE_MAX - 1;
@@ -282,12 +285,14 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
     return x === n ? replacement : [x + k - 1];
   };
   const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
-  const own = engineFieldErrors(reply);
+  const own = engineFieldErrors(reply, at);
   let changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
   const opts = { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan };
   const v = validatePlan(changed, opts);
   let errors = [...own, ...(v.ok ? [] : v.errors)];
   if (own.length === 0 && !v.ok && onlyLongTitles(changed, v.errors)) {
+    // Unlike parsePlan, the plan limit applies to the fitted plan, titleFull included: the changed plan is what plan.json
+    // holds and the next split visit sends (#7203's plan review, Clarification 2).
     const r = fitAndRevalidate(changed, v.errors, opts);
     if (r.ok) { changed = r.plan; errors = []; } else errors = r.errors;
   }
@@ -296,6 +301,8 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
 
 // A copy of the plan whose titles and needs' words (the planner's own text, which leaves the machine on an event or a
 // comment) pass the path scrub, then redactOrWithhold, then a cut to the shape's maximum. `files` and `tests` stay as written.
+// A task's titleFull passes the same scrub and redaction but is never cut: it exists to keep the whole title the engine
+// shortened (#7203); only the plan limit, measured on the reply, bounds it.
 function scrubPlan(plan, scrub) {
   const clean = (t, max) => {
     const r = redactOrWithhold(scrub(t));

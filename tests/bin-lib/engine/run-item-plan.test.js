@@ -116,6 +116,19 @@ test('AC4.1 AC4.3: a refused plan reply\'s reasons reach the second plan try; th
   assert.ok(material !== null && !('refused' in material), JSON.stringify(material));
 });
 
+test('a silent try after a refused one leaves the refused reasons in material.json', async (t) => {
+  const w = await mediumAt(t);
+  const bad = aPlan();
+  bad.tasks[0] = aTask(1, { doneWhen: [9] });
+  w.queue.push(reply(bad), { outcome: 'interrupted', reason: 'silence' }, reply());
+  await go(w);
+  assert.strictEqual(w.launches.length, 2);
+  assert.ok(w.launches[1].input.includes('## Why your last reply was refused'), w.launches[1].input.slice(-300));
+  assert.deepStrictEqual(w.cp().ends.map((e) => e.reason), [null, 'silence']);
+  const material = checkpointMod.readMaterial(w.itemDir);
+  assert.strictEqual(material && material.refused, 'tasks[0].doneWhen[0] must be an integer from 1 to 4', JSON.stringify(material));
+});
+
 test('AC1.1 run: a reply whose only fault is a long title is written on the first try, the full title kept', async (t) => {
   const w = await mediumAt(t);
   w.queue.push(reply(longTitled()));
@@ -817,8 +830,11 @@ test('a kill between the split\'s plan write and its closing move does not split
   assert.strictEqual(killed.worker.step, 'plan.split', 'the split worker was still open');
   assert.strictEqual(killed.splitting, 2);
   assert.match(killed.splitFrom, /^[0-9a-f]{64}$/);
+  // a kill before judgeSplit's material write as well leaves the last split try's reasons: finishing the split drops them
+  checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), splitRefused: 'an earlier split try was refused' });
   secondEngine(w);
   endedAtTask(await go(w));
+  assert.ok(!('splitRefused' in checkpointMod.readMaterial(w.itemDir)), 'a finished split leaves no splitRefused');
   assert.deepStrictEqual(w.launches.map((l) => l.name.split('-')[0]), ['plan', 'split'], 'no second split');
   assert.deepStrictEqual(splitEvents(w).map(stationLine), ['started:split#1', 'finished:split#1=passed']);
   assert.strictEqual(splitEvents(w)[1].tasks, 5);
