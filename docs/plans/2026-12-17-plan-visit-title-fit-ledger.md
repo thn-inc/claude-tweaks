@@ -10,3 +10,4 @@
 | 6 | build | SDD ruling — Minor 4 (parsePlan does not re-validate after the fit): ratify or reverse at the Review Console (staged/sdd-ruling-5.md) | open | — |
 | 7 | build | SDD ruling — residual "reasons dropped silently when they would not fit": ratify or reverse at the Review Console (staged/sdd-ruling-6.md) | open | — |
 | 8 | build | SDD ruling (procedural) carried as audit, not staged: residual "no test for a retry still too large without its reasons" and "harness splitTries | observation | — |
+| 9 | build/skill | engine-replay-harness extends: planTries/splitTries now rebuild and re-size the visit each try once a refused try's reasons change its input (the skill's planTries line says the visit is built once) | open | — |
