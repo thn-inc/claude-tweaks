@@ -697,6 +697,8 @@ function silencesInARow(ends) {
 // plan in the step's tries, `reason` its words; `tokens` is every try's worker block summed.
 // `missing` (the plan check's replan) is what the last plan left, handed in the visit; `priorEnds` are the plan ends already spent
 // on this item (a replan's counts as one), so the step's tries are shared as the engine's `ends` share them. `ends` is returned.
+// A try whose reply was refused hands its reasons (plan.js's refusalOf, the engine's) to the next try's visit, rebuilt and sized
+// again with them as run-item's judgePlan and planPhase do; a dead or silent try leaves the last reasons as they were.
 async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, proc, signal, scrub, missing, priorEnds = [] }) {
   const stepDef = workerSteps(proc).get(planMod.PLAN_STEP);
   const blocks = [];
@@ -704,6 +706,7 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
   const done = (extra) => ({ held: false, ...extra, ends, tokens: sumTokens(...blocks) });
   let why = null;
   let visit = null;
+  let refused;
   for (;;) {
     // the hold before the visit, as the engine's planPhase decides it: tries used up are held whatever the visit's size
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
@@ -715,7 +718,7 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
     }
     if (visit === null) {
       try {
-        visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions, missing }); // the engine's own visit assembly, shared
+        visit = planMod.planVisit({ proc, issue, workDir, keyFiles, conventions, missing, refused }); // the engine's own visit assembly, shared
       } catch (err) {
         // a convention over its limit is the engine's setup wait, so not run here; any other throw is a fault and surfaces as one
         if (err && err.code === planMod.PLAN_MATERIAL_OVER) stop(`the Plan visit could not be built: ${firstLine(err)}`);
@@ -739,32 +742,39 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
     }
     why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
     ends.push(end.entry);
+    const next = planMod.refusalOf(r);
+    if (next !== null) { refused = next; visit = null; }
   }
 }
 
 // The split of task `n` as the engine runs it (run-item's splitPhase, the visit built by plan.js's splitVisit, each end read by
 // splitEnd): up to plan.split's `tries`; a visit too large to start, or a plan over its material, gives the item back as large
 // with no launch; a ceiling gives it back at once; two tries with no valid split hold it (no-valid-card). A passed split is
-// scrubbed and written to plan.json. -> { passed: true, tokens } | { givenBack: words, tokens } | { held: reason, tokens }
+// scrubbed and written to plan.json. A refused try's reasons (plan.js's refusalOf) go to the next try's visit, rebuilt and sized
+// again with them as run-item's judgeSplit and splitPhase do; a dead or silent try leaves the last reasons as they were.
+// -> { passed: true, tokens } | { givenBack: words, tokens } | { held: reason, tokens }
 async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, signal, scrub }) {
   const stepDef = planMod.splitStep(proc);
   const blocks = [];
   const out = (extra) => ({ ...extra, tokens: sumTokens(...blocks) });
   const tooLarge = () => out({ givenBack: 'the split visit is too large to start' });
-  let visit;
-  try {
-    visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir });
-  } catch (err) {
-    if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge();
-    throw err;
-  }
-  if (!visit.fits) return tooLarge();
   const ends = [];
   let why = null;
+  let visit = null;
+  let refused;
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
     if (verdict.kind === 'fault') stop('the split worker printed nothing in two tries in a row');
     if (verdict.kind !== 'next') return out({ held: `no usable split in ${ends.length} tries (${why})` });
+    if (visit === null) {
+      try {
+        visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir, refused });
+      } catch (err) {
+        if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge();
+        throw err;
+      }
+      if (!visit.fits) return tooLarge();
+    }
     const r = await step('Plan', () => planMod.runSplit({ ctx, try: ends.length + 1, input: visit.input.text, plan, n, doneWhen, signal }));
     if (r.setupFault) stop(`the split step could not start: ${r.detail}`);
     const end = planMod.splitEnd(r);
@@ -780,6 +790,8 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
     }
     why = r.outcome === 'ended' ? (r.reply ? r.reply.why : 'no reply') : `${r.outcome}${r.reason ? ` (${r.reason})` : ''}`;
     ends.push(end.entry);
+    const next = planMod.refusalOf(r);
+    if (next !== null) { refused = next; visit = null; }
   }
 }
 
