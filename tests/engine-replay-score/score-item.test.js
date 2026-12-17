@@ -1527,6 +1527,15 @@ test('the planner split: two invalid replies hold the item no-valid-card; a ceil
   assert.strictEqual(builds(ceil).length, 0);
 });
 
+test('the planner split: a split visit that does not fit gives the item back as large with no split launch', async (t) => {
+  t.mock.method(planMod, 'splitVisit', () => ({ fits: false, size: { tokens: 1, may: 0, parts: [] } }));
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(splitsOf(l).length, 0);
+  assert.strictEqual(builds(l).length, 0);
+});
+
 test('AC6.1: the harness sends the second split try the first split try\'s refusal reasons', async () => {
   const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), splitReply: (n) => (n === 1 ? 'not json' : JSON.stringify({ v: 1, tasks: [task(1, ['src/a.js', 'src/b.js', 'src/c.js'])] })) });
   await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });

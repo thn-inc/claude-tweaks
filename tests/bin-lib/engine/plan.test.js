@@ -310,6 +310,20 @@ test('planVisit and splitVisit: reasons that make the visit too large are droppe
   assert.strictEqual(keptSplit.input.parts.at(-1).kind, 'refused');
 });
 
+test('planVisit and splitVisit: a visit too large even without the reasons comes back not fitting', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const reasons = 'r'.repeat(plan.PLAN_REFUSED_MAX);
+  const big = 'w'.repeat(400000);
+  const pv = plan.planVisit({ proc, issue: `## Acceptance Criteria\n\n- ${big}\n`, workDir: work, keyFiles: ['a.js'], conventions: [], refused: reasons });
+  assert.strictEqual(pv.fits, false);
+  assert.ok(!pv.input.parts.some((x) => x.kind === 'refused'));
+  const sv = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: big }], workDir: work, refused: reasons });
+  assert.strictEqual(sv.fits, false);
+  assert.ok(!sv.input.parts.some((x) => x.kind === 'refused'));
+});
+
 test('sizePlanVisit names the large part and says whether the visit fits', () => {
   const big = plan.sizePlanVisit({ proc, parts: [{ kind: 'brief', chars: 3 }, { kind: 'key-file', name: 'big.js', chars: 300000 }] });
   assert.strictEqual(big.fits, false);
