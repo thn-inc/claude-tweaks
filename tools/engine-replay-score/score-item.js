@@ -678,6 +678,10 @@ async function reviewTries({ reviewCtx, material: given, openIds, workDir, signa
   }
 }
 
+// Whether the last of the used-up tries replied (ended, or reached a ceiling): then the hold is a measurement, as buildTries
+// holds. A dead or silent last worker is an outage the harness could not run through, so the item is not run (#7210).
+const replied = (ends) => ends.length > 0 && ['ended', 'ceiling'].includes(ends[ends.length - 1].outcome);
+
 // The silent ends at the end of `ends`, as the engine's `restarts.silences` counts them.
 function silencesInARow(ends) {
   let k = 0;
@@ -688,7 +692,8 @@ function silencesInARow(ends) {
 // The plan station as the engine runs it (run-item's planPhase; the visit built by plan.js's planVisit, as the engine builds it,
 // and each end read by plan.js's planEnd, the one decision both callers use, which run-item's judgePlan also calls): up to the
 // step's `tries`. A reply that is not a plan, a dead worker or
-// a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card); a ceiling is final, never
+// a silence uses a try and the next starts fresh; two tries with no plan hold the item (no-valid-card) when the last of them
+// replied, as buildTries holds only a last end that ended; a dead or silent last worker is not run (#7210); a ceiling is final, never
 // another try; a fault or a stop is never tried again. The visit's size is checked before the first launch and again whenever a
 // refused try's reasons change it: a visit too large to send starts nothing (a refused try's reasons that would not fit are sent
 // without them; planVisit does that) and ends at `too-large`. A passed plan is scrubbed, then written to plan.json in the item's folder.
@@ -714,7 +719,9 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
     if (verdict.kind !== 'next') {
       // a hold with no launch here (a replan's end used the last try) names the last end's reason
       const last = why !== null ? why : (ends.length ? ends[ends.length - 1].reason : null);
-      return done({ planState: null, held: true, reason: `no usable plan in ${ends.length} tries${last === null ? '' : ` (${last})`}` });
+      const words = `no usable plan in ${ends.length} tries${last === null ? '' : ` (${last})`}`;
+      if (!replied(ends)) stop(`the Plan worker had ${words}`);
+      return done({ planState: null, held: true, reason: words });
     }
     if (visit === null) {
       try {
@@ -765,7 +772,10 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
   for (;;) {
     const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepDef.tries });
     if (verdict.kind === 'fault') stop('the split worker printed nothing in two tries in a row');
-    if (verdict.kind !== 'next') return out({ held: `no usable split in ${ends.length} tries (${why})` });
+    if (verdict.kind !== 'next') {
+      if (!replied(ends)) stop(`the split worker had no usable split in ${ends.length} tries (${why})`);
+      return out({ held: `no usable split in ${ends.length} tries (${why})` });
+    }
     if (visit === null) {
       try {
         visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir, refused });

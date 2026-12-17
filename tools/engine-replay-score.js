@@ -32,7 +32,7 @@
 // cannot be read, an empty issue.md, a base that is no full commit id, a merged.diff that names no file); a clone that
 // fails, a base not in this checkout, or a base project card with no usable tests.affected; a Build worker that could
 // not start (a material kind other than the issue over its limit included), was stopped, or printed nothing twice in a row, or whose tries ran out on a dead or stopped worker or a stream
-// cut short; a tree that cannot be staged; a convention document a trip back cannot hand over (not in this checkout, or
+// cut short; a planner or split worker whose tries ran out on a dead or silent last worker (#7210); a tree that cannot be staged; a convention document a trip back cannot hand over (not in this checkout, or
 // over the convention limit); a local commit that fails, or a test command that could not run or was stopped; a diff
 // over the review material limit, or a git diff that fails; a Review worker that gave no usable reply (it could not
 // start, was stopped, or none of its tries replied validly) or printed nothing twice in a row; and any other throw, named
