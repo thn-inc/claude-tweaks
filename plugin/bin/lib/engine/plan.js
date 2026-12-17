@@ -198,7 +198,9 @@ function parsePlan(text, { doneWhen, limits }) {
   const errors = [...own, ...v.errors];
   if (own.length === 0 && onlyLongTitles(plan, v.errors)) {
     const fitted = fitTitles(plan);
-    if (validatePlan(fitted, { doneWhenCount: doneWhen.length }).ok) return { ok: true, plan: fitted };
+    const again = validatePlan(fitted, { doneWhenCount: doneWhen.length });
+    if (again.ok) return { ok: true, plan: fitted };
+    return { ok: false, why: again.errors.join('; ') };
   }
   return { ok: false, why: errors.join('; ') };
 }
@@ -226,8 +228,8 @@ function fitTitles(plan) {
     const spaceInFirstHalf = /\s/.test(title.slice(0, Math.ceil(title.length / 2)));
     let cut = -1;
     if (spaceInFirstHalf) for (let i = room; i >= 0; i--) if (/\s/.test(title[i])) { cut = i; break; }
-    const head = cut >= 0 ? title.slice(0, cut).trimEnd() : title.slice(0, room);
-    return `${head}…`;
+    const word = cut >= 0 ? title.slice(0, cut).trimEnd() : '';
+    return `${word === '' ? title.slice(0, room) : word}…`;
   };
   const copy = JSON.parse(JSON.stringify(plan));
   for (const t of copy.tasks) {
@@ -265,7 +267,8 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
   if (own.length === 0 && !v.ok && onlyLongTitles(changed, v.errors)) {
     const fitted = fitTitles(changed);
     const again = validatePlan(fitted, opts);
-    if (again.ok) { changed = fitted; v = again; }
+    v = again;
+    if (again.ok) changed = fitted;
   }
   const errors = [...own, ...(v.ok ? [] : v.errors)];
   return errors.length === 0 ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${errors.join('; ')}` };
