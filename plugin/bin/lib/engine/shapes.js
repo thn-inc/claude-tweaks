@@ -1136,6 +1136,8 @@ function validateFindings(obj) {
 const PLAN_TITLE_MAX = 120;
 const PLAN_WORDS_MAX = 300;
 const PLAN_TASK_KEYS = Object.freeze(['n', 'title', 'files', 'doneWhen', 'tests', 'after', 'needs']);
+// titleFull is the engine's own, written when it shortens a title over PLAN_TITLE_MAX (plan.js fitTitles); the planner never sends it
+const PLAN_TASK_OPTIONAL = Object.freeze(['titleFull']);
 const PLAN_KEYS = Object.freeze(['v', 'tasks']);
 const PLAN_NEED_KEYS = Object.freeze(['word', 'words', 'doneWhen']);
 
@@ -1161,7 +1163,8 @@ function validatePlan(plan, { doneWhenCount, planLimit } = {}) {
     const at = `tasks[${i}]`;
     if (!isObject(t)) { errors.push(`${at} must be an object`); return; }
     for (const key of PLAN_TASK_KEYS) if (!(key in t)) errors.push(`${at}.${key} is required`);
-    for (const key of Object.keys(t)) if (!PLAN_TASK_KEYS.includes(key)) errors.push(`${at}.${key} is not a task field`);
+    for (const key of Object.keys(t)) if (!PLAN_TASK_KEYS.includes(key) && !PLAN_TASK_OPTIONAL.includes(key)) errors.push(`${at}.${key} is not a task field`);
+    if ('titleFull' in t && !isNonEmptyString(t.titleFull)) errors.push(`${at}.titleFull must be a non-empty string`);
     if ('n' in t && t.n !== i + 1) errors.push(`${at}.n must be ${i + 1}, the task's position`);
     if ('title' in t && !(isNonEmptyString(t.title) && t.title.length <= PLAN_TITLE_MAX)) errors.push(`${at}.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters`);
     if ('files' in t) {
@@ -1538,7 +1541,7 @@ module.exports = {
   typeErrors, validateReadings, validateEvent, validateCheckpoint, parseEventLines,
   CARD_LABELS, CARD_STATUSES, validateHandoffCard, cardNeed, cardOpenReading,
   FINDING_STATES, FINDINGS_REQUIRED, FINDING_REQUIRED, WEIGHTS_REQUIRED, MODEL_WEIGHT_REQUIRED,
-  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validatePlan, PLAN_TITLE_MAX, PLAN_WORDS_MAX, validateWeights, validateAllowance,
+  WEIGHT_MODELS, ALLOWANCE_REQUIRED, RESERVE_REQUIRED, validateFindings, validatePlan, PLAN_TITLE_MAX, PLAN_TASK_OPTIONAL, PLAN_WORDS_MAX, validateWeights, validateAllowance,
   GITHUB_IDENTITY_SOURCES, GITHUB_IDENTITY_REQUIRED, validateGithubIdentity, validateRepositories,
   TOKEN_FILE_REQUIRED, PERMISSION_LEVELS, ENGINE_PERMISSIONS, validateGithubToken, permissionsBeyond, permissionsMissing,
   REPORT_MACHINE, REPORT_LIST, REPORT_STATES, TOKEN_REPORT_REQUIRED, REPORT_ENTRY_REQUIRED, REFUSED_ENTRY_REQUIRED,

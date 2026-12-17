@@ -192,8 +192,48 @@ function parsePlan(text, { doneWhen, limits }) {
   } catch (err) {
     return { ok: false, why: err.message };
   }
+  const own = engineFieldErrors(plan);
   const v = validatePlan(plan, { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan });
-  return v.ok ? { ok: true, plan } : { ok: false, why: v.errors.join('; ') };
+  if (own.length === 0 && v.ok) return { ok: true, plan };
+  const errors = [...own, ...v.errors];
+  if (own.length === 0 && onlyLongTitles(plan, v.errors)) {
+    const fitted = fitTitles(plan);
+    if (validatePlan(fitted, { doneWhenCount: doneWhen.length }).ok) return { ok: true, plan: fitted };
+  }
+  return { ok: false, why: errors.join('; ') };
+}
+
+// A reply task never carries titleFull: the engine writes it when it shortens a title.
+const engineFieldErrors = (plan) => (plan && Array.isArray(plan.tasks) ? plan.tasks : [])
+  .flatMap((t, i) => (t !== null && typeof t === 'object' && 'titleFull' in t ? [`tasks[${i}].titleFull is written by the engine, not the planner`] : []));
+
+// True when every error is "title too long" for a task whose title is a non-empty string over the maximum.
+const TITLE_ERROR = new RegExp(`^tasks\\[(\\d+)\\]\\.title must be a non-empty string of at most ${PLAN_TITLE_MAX} characters$`);
+function onlyLongTitles(plan, errors) {
+  if (errors.length === 0) return false;
+  return errors.every((e) => {
+    const m = TITLE_ERROR.exec(e);
+    const t = m && plan.tasks[Number(m[1])];
+    return Boolean(t) && typeof t.title === 'string' && t.title.length > PLAN_TITLE_MAX;
+  });
+}
+
+// Shortens a title over PLAN_TITLE_MAX at a word boundary (a hard cut when it has no space in its first half), ends it with
+// an ellipsis, and keeps the original as titleFull. -> a copy of the plan.
+function fitTitles(plan) {
+  const fit = (title) => {
+    const room = PLAN_TITLE_MAX - 1;
+    const spaceInFirstHalf = /\s/.test(title.slice(0, Math.ceil(title.length / 2)));
+    let cut = -1;
+    if (spaceInFirstHalf) for (let i = room; i >= 0; i--) if (/\s/.test(title[i])) { cut = i; break; }
+    const head = cut >= 0 ? title.slice(0, cut).trimEnd() : title.slice(0, room);
+    return `${head}…`;
+  };
+  const copy = JSON.parse(JSON.stringify(plan));
+  for (const t of copy.tasks) {
+    if (typeof t.title === 'string' && t.title.length > PLAN_TITLE_MAX) { t.titleFull = t.title; t.title = fit(t.title); }
+  }
+  return copy;
 }
 
 // The split visit's reply (#7022): bare JSON { v: 1, tasks }, the tasks that replace task `n`, numbered from `n` up, their `after`
@@ -218,9 +258,17 @@ function parseSplit(text, { plan, n, doneWhen, limits }) {
     return x === n ? replacement : [x + k - 1];
   };
   const later = plan.tasks.slice(at + 1).map((t) => ({ ...t, n: t.n + k - 1, after: t.after.flatMap(moved) }));
-  const changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
-  const v = validatePlan(changed, { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan });
-  return v.ok ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${v.errors.join('; ')}` };
+  const own = engineFieldErrors(reply);
+  let changed = { v: 1, tasks: [...plan.tasks.slice(0, at), ...reply.tasks, ...later] };
+  const opts = { doneWhenCount: doneWhen.length, planLimit: limits[ROUTE].plan };
+  let v = validatePlan(changed, opts);
+  if (own.length === 0 && !v.ok && onlyLongTitles(changed, v.errors)) {
+    const fitted = fitTitles(changed);
+    const again = validatePlan(fitted, opts);
+    if (again.ok) { changed = fitted; v = again; }
+  }
+  const errors = [...own, ...(v.ok ? [] : v.errors)];
+  return errors.length === 0 ? { ok: true, plan: changed } : { ok: false, why: `the changed plan is not valid: ${errors.join('; ')}` };
 }
 
 // A copy of the plan whose titles and needs' words (the planner's own text, which leaves the machine on an event or a
@@ -230,9 +278,14 @@ function scrubPlan(plan, scrub) {
     const r = redactOrWithhold(scrub(t));
     return r.text === WITHHELD_TEXT ? CANNOT_SHOW : r.text.slice(0, max);
   };
+  const redactNoCut = (t) => {
+    const r = redactOrWithhold(scrub(t));
+    return r.text === WITHHELD_TEXT ? CANNOT_SHOW : r.text;
+  };
   const copy = JSON.parse(JSON.stringify(plan));
   for (const task of copy.tasks) {
     task.title = clean(task.title, PLAN_TITLE_MAX);
+    if (task.titleFull !== undefined) task.titleFull = redactNoCut(task.titleFull);
     for (const need of task.needs) need.words = clean(need.words, PLAN_WORDS_MAX);
   }
   return copy;
@@ -297,4 +350,4 @@ function planEnd(r) {
 // What a split try's end was: the same decision as a plan try's, with `plan` the changed plan.
 const splitEnd = planEnd;
 
-module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, scrubPlan, writePlan, planSha, readPlan };
+module.exports = { runPlan, planEnd, planStep, PLAN_STEP, SPLIT_STEP, splitStep, splitInput, splitVisit, runSplit, splitEnd, PLAN_MATERIAL_OVER, CANNOT_SHOW, doneWhenLines, keyFileTexts, planInput, sizePlanVisit, planVisit, parsePlan, parseSplit, fitTitles, scrubPlan, writePlan, planSha, readPlan };

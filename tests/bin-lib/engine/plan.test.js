@@ -276,6 +276,116 @@ test('AC12: scrubPlan scrubs, redacts and cuts each title and need, and leaves f
   assert.strictEqual(plan.scrubPlan(long, (t) => t).tasks[0].title.length, 120);
 });
 
+const LONG = 'word '.repeat(30).trimEnd();
+const limitsOf = () => proc.limits;
+const DW1 = [{ n: 1, text: 'x' }];
+
+test('AC1.1 AC1.2 AC1.3: parsePlan accepts a reply whose only faults are over-long titles, shortening each at a word boundary and keeping titleFull', () => {
+  const p = aPlan(2);
+  p.tasks[0].title = LONG;
+  p.tasks[1].title = 'short';
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  const t = r.plan.tasks[0];
+  assert.ok(t.title.length <= 120);
+  assert.ok(t.title.endsWith('…'));
+  const head = t.title.slice(0, -1);
+  assert.ok(LONG.startsWith(head));
+  assert.strictEqual(LONG[head.length], ' ');
+  assert.strictEqual(t.titleFull, LONG);
+  assert.ok(!('titleFull' in r.plan.tasks[1]));
+});
+
+test('Review Focus 1: a title of exactly 120 characters is kept as is, with no titleFull', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = 'a'.repeat(120);
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.plan.tasks[0].title, 'a'.repeat(120));
+  assert.ok(!('titleFull' in r.plan.tasks[0]));
+});
+
+test('Review Focus 2: a title with no whitespace in its first half is cut hard to 119 characters and …', () => {
+  for (const [title, want] of [['x'.repeat(200), 'x'.repeat(119) + '…'], ['x'.repeat(30) + ' ' + 'y'.repeat(169), 'x'.repeat(30) + '…']]) {
+    const p = aPlan(1);
+    p.tasks[0].title = title;
+    const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.plan.tasks[0].title, want);
+  }
+});
+
+test('AC1.3: a reply task carrying its own titleFull is refused, by parsePlan and by parseSplit replacement tasks', () => {
+  const p = aPlan(1);
+  p.tasks[0].titleFull = 'planner wrote this';
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /tasks\[0\]\.titleFull/);
+  const s = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(1), titleFull: 'x' }] }), { plan: aPlan(2), n: 1, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(s.ok, false);
+  assert.match(s.why, /tasks\[0\]\.titleFull/);
+});
+
+test('AC2.1: parseSplit accepts replacement tasks whose only fault is an over-long title', () => {
+  const r = plan.parseSplit(JSON.stringify({ v: 1, tasks: [{ ...aTask(1), title: LONG }] }), { plan: aPlan(2), n: 1, doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.ok(r.plan.tasks[0].title.length <= 120);
+  assert.strictEqual(r.plan.tasks[0].titleFull, LONG);
+});
+
+test('AC3.1 Review Focus 3: a long title beside another fault is refused and why names both', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = LONG;
+  p.tasks[0].doneWhen = [9];
+  const r = plan.parsePlan(JSON.stringify(p), { doneWhen: DW1, limits: limitsOf() });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /tasks\[0\]\.title must be/);
+  assert.match(r.why, /tasks\[0\]\.doneWhen/);
+  const e = aPlan(1);
+  e.tasks[0].title = '';
+  assert.strictEqual(plan.parsePlan(JSON.stringify(e), { doneWhen: DW1, limits: limitsOf() }).ok, false);
+});
+
+test('Review Focus 4: a reply over the plan\'s character limit with a long title is refused', () => {
+  const p = aPlan(1);
+  p.tasks[0].title = LONG;
+  const text = JSON.stringify(p);
+  const limits = { ...proc.limits, medium: { ...proc.limits.medium, plan: text.length - 1 } };
+  const r = plan.parsePlan(text, { doneWhen: DW1, limits });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.why, /plan is longer than/);
+});
+
+test('AC7.1 AC7.2: validatePlan accepts a non-empty string titleFull and refuses an empty or non-string one; readPlan reads it', (t) => {
+  const withFull = (v) => ({ ...aPlan(1), tasks: [{ ...aTask(1), titleFull: v }] });
+  assert.strictEqual(shapes.validatePlan(withFull('full text'), { doneWhenCount: 1 }).ok, true);
+  for (const bad of ['', 3]) {
+    const v = shapes.validatePlan(withFull(bad), { doneWhenCount: 1 });
+    assert.strictEqual(v.ok, false);
+    assert.match(v.errors.join(';'), /tasks\[0\]\.titleFull/);
+  }
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  plan.writePlan(dir, withFull('full text'));
+  assert.deepStrictEqual(plan.readPlan(dir, { doneWhenCount: 1 }), withFull('full text'));
+});
+
+test('AC8.1: scrubPlan scrubs and redacts titleFull and does not cut it', () => {
+  const p = aPlan(1);
+  p.tasks[0].titleFull = 'edit /HOME/x ' + 'z'.repeat(300);
+  const out = plan.scrubPlan(p, (t) => t.split('/HOME').join('~'));
+  assert.ok(out.tasks[0].titleFull.startsWith('edit ~/x '));
+  assert.ok(out.tasks[0].titleFull.length > 120);
+  p.tasks[0].titleFull = 'password="two words';
+  assert.strictEqual(plan.scrubPlan(p, (t) => t).tasks[0].titleFull, plan.CANNOT_SHOW);
+});
+
+test('AC9.1: the plan brief says a title over its limit is shortened and any other broken limit refuses the reply', () => {
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  assert.ok(brief.includes('A title over its limit is shortened'));
+  assert.ok(brief.includes('any other limit is refused and uses a try'));
+});
+
 test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
   const dir = tmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
