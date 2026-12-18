@@ -813,9 +813,9 @@ test('AC1.1: a failing first test then a passing one makes one trip back and pas
   assert.strictEqual(handed.review.length, 1, 'the visit whose tests failed goes back before Review');
 });
 
-test("a failing Test whose base fails too, with a failure the base does not have, holds the item with the engine's text, takes no trip and builds once", async () => {
+test("a failing Test on a red base that names no failing test holds the item with the engine's text, takes no trip and builds once", async () => {
   const fx = fixture();
-  const runner = withBase(fakeRunner(FAILED), { outcome: 'failed', reason: null, output: 'not ok 1 - the base is wrong elsewhere\n' });
+  const runner = withBase(fakeRunner({ outcome: 'failed', reason: null, output: 'the runner crashed before any test\n' }), { outcome: 'failed', reason: null, output: 'not ok 1 - the base is wrong elsewhere\n' });
   const launcher = fakeLauncher();
   const { r } = await score({ fx, runner, launcher });
   assert.strictEqual(r.notRun, undefined, r.notRun);
@@ -846,13 +846,26 @@ test('a failing Test whose every failing test also fails on the base is excused:
   assert.strictEqual(launcher.calls.filter((c) => c.name.startsWith('build-')).length, 1, 'no second Build');
 });
 
-test('a failure the item introduced is never excused, even beside one the base has: the item is held and no test is named', async () => {
-  const runner = withBase(fakeRunner(failingOf('AC2.1 reads the env', 'the item broke this')), failingOf('AC2.1 reads the env'));
-  const fx = fixture();
-  const { r } = await score({ fx, runner });
+test('a failure the item introduced is never excused: beside one the base has, it takes the trip a green base gives, the output handed on (#7212)', async () => {
+  // Test 1: the base's setup failure and the item's own; Test 2, after the trip: only the base's
+  const runner = withBase(fakeRunner((n) => (n === 1 ? failingOf('AC2.1 reads the env', 'the item broke this') : failingOf('AC2.1 reads the env'))), failingOf('AC2.1 reads the env'));
+  const { r, handed } = await withHanded(() => score({ runner }));
   assert.strictEqual(r.notRun, undefined, r.notRun);
-  assert.match(r.line.held, /^the base \w+ fails on this machine too/);
-  assert.strictEqual(r.line.excusedTests, undefined);
+  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(r.line.trips, 1, 'one tests-failed trip, as on a green base');
+  assert.strictEqual(handed.build.length, 2);
+  assert.match(handed.build[1]['failing-output'], /the item broke this/);
+  assert.deepStrictEqual(r.line.excusedTests, ['AC2.1 reads the env']);
+  assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.testsLastTime, true);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test('an item failure that stays after its trips is held past roundTrips as on a green base, never excused (#7212)', async () => {
+  const runner = withBase(fakeRunner(failingOf('AC2.1 reads the env', 'the item broke this')), failingOf('AC2.1 reads the env'));
+  const { r } = await score({ runner, proc: { ...PROC, roundTrips: 1 } });
+  assert.strictEqual(r.line.trips, 1);
+  assert.strictEqual(r.line.held, 'a third trip back to build would be needed (tests-failed)');
   assert.strictEqual(r.line.pass, false);
 });
 
@@ -1692,6 +1705,21 @@ test("a task's failing Test on a green base goes back to that task; the whole ch
   assert.match(tasksOfName(l)[1].input, /### failing-output\n/);
   assert.strictEqual(r.line.trips, 2);
   assert.strictEqual(r.line.testsFirstTime, false);
+  assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
+});
+
+test("a medium task's own failure on a red base goes back to that task, the base's failure set aside (#7212)", async () => {
+  const l = taskLauncher();
+  const both = { outcome: 'failed', output: 'test at src/a.js:1:1\n✖ broken (1ms)\n✖ AC2.1 reads the env (0.4ms)\n' };
+  const baseOnly = { outcome: 'failed', output: '✖ AC2.1 reads the env (0.4ms)\n' };
+  const runner = withBase(fakeRunner((k) => (k === 1 ? both : baseOnly)), baseOnly);
+  const { r } = await score({ fx: threeFixture(), launcher: l, runner, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-2', 'task-42-3']);
+  assert.match(tasksOfName(l)[1].input, /### failing-output\n/);
+  assert.strictEqual(r.line.held, undefined);
+  assert.strictEqual(r.line.trips, 1);
+  assert.deepStrictEqual(r.line.excusedTests, ['AC2.1 reads the env']);
   assert.strictEqual(r.line.pass, true, JSON.stringify(r.line));
 });
 
