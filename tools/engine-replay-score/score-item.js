@@ -299,10 +299,11 @@ async function buildVisits({ ctx, itemDir, workDir, github, base, material: firs
 // and a base run that was stopped or could not run is not run. The harness has no branch to put the copy back from, so the
 // copy's commit is the base (ensureCopy finds HEAD where the base run left it and only the tree is put back), and HEAD goes
 // back to `commit` after.
-// The harness's one departure from testPhase, its backstop: on a red base, a Test whose every failing test (base-verdict's
-// testIdOf, over failingLinesWithText) also fails on the unchanged base is excused, and reads as a passed Test; each excused
-// test joins `excused`. A failure the item introduced is never excused: any failing test the base does not fail, or a failed
-// run that names no failing test, holds the item as the engine does.
+// The harness's one departure from testPhase, its backstop: on a red base, the failing tests (base-verdict's testIdOf, over
+// failingLinesWithText) the unchanged base fails too are set aside, and each joins `excused`. With none left the Test reads as
+// passed; with a failure the item introduced left, the item takes the tests-failed trip a green base gives (#7212), since the
+// engine runs on bases without the replay set's setup failure. A failure is never excused; a failed run that names no
+// failing test holds the item as the engine does, for it cannot be told apart from the setup.
 // -> { more } (the trip's material) | { held } | { excused } (the ids excused here)
 async function failedTest({ name, tested, tree, commit, changed, base, github, workDir, itemDir, scratch, testCtx, projectCard, signal, deps, excused }) {
   let refusal = null;
@@ -332,9 +333,11 @@ async function failedTest({ name, tested, tree, commit, changed, base, github, w
   if (c.verdict === 'green') return { more: { 'failing-output': tested.output } };
   const onBase = new Set(baseFailing({ scratch, base, command, c }));
   const failing = idSet(baseTest.failingLinesWithText(tested.output));
-  if (failing.length > 0 && failing.every((id) => onBase.has(id))) {
-    for (const id of failing) excused.add(id);
-    return { excused: failing };
+  if (failing.length > 0) {
+    const setAside = failing.filter((id) => onBase.has(id));
+    for (const id of setAside) excused.add(id);
+    if (setAside.length === failing.length) return { excused: failing };
+    return { more: { 'failing-output': tested.output } };
   }
   return { held: `the base ${base.slice(0, 7)} fails on this machine too, so the failure is the setup's, not the item's; no trip was counted` };
 }
