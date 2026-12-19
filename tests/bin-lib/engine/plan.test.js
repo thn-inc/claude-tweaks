@@ -347,6 +347,27 @@ test('splitVisit passes workLeft through, and sends the split without it when th
   assert.deepStrictEqual(v.input, none.input);
 });
 
+test('splitVisit drops refused before workLeft: refused alone dropped keeps the work-left part; both dropped when that is still too large', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const left = 'k'.repeat(plan.splitStep(proc).material['work-left']);
+  const reasons = 'r'.repeat(plan.PLAN_REFUSED_MAX);
+  const run = (w, refused, workLeft) => plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: w }], workDir: work, refused, workLeft });
+  // (a) fits with workLeft but not with refused on top: refused goes, workLeft stays
+  const wa = edgeText((w) => { const r = run(w, undefined, left); return r.fits && r.input.parts.some((p) => p.kind === 'work-left'); });
+  const a = run(wa, reasons, left);
+  assert.strictEqual(a.fits, true);
+  assert.ok(!a.input.parts.some((p) => p.kind === 'refused'));
+  assert.ok(a.input.parts.some((p) => p.kind === 'work-left') && a.input.text.includes(left));
+  // (b) fits only with neither: both go
+  const wb = edgeText((w) => run(w, undefined, undefined).fits);
+  const b = run(wb, reasons, left);
+  assert.strictEqual(b.fits, true);
+  assert.ok(!b.input.parts.some((p) => p.kind === 'refused' || p.kind === 'work-left'));
+  assert.deepStrictEqual(b.input, run(wb, undefined, undefined).input);
+});
+
 test('planVisit and splitVisit: a visit too large even without the reasons comes back not fitting', (t) => {
   const work = tmp();
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));

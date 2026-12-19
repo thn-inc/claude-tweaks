@@ -143,7 +143,8 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 // their text would make the split as large). `files` is keyFileTexts' output for task `n`'s files; a file the working copy does
 // not hold is listed as not in it. `workLeft`, when a non-empty string, is the Open: text of the task's last partial card (#7216),
 // a guide to where to cut, sent after the files and before the refused reasons. The plan, the list and workLeft are refused over
-// plan.split's material limits (PLAN_MATERIAL_OVER).
+// plan.split's material limits (PLAN_MATERIAL_OVER); callers cut workLeft to judge-try's WORK_LEFT_MAX, since an over-limit
+// workLeft throws before splitVisit's fallback (refused dropped first, then workLeft) can drop it.
 function splitInput({ proc, brief, plan, n, doneWhen, files, refused, workLeft }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
