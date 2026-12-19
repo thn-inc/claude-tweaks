@@ -94,9 +94,15 @@ test('AC10.1: the committed plugin/engine/scored.json reads through readStamps',
   }
 });
 
-test('AC11.1: routeVerdict gives none for the medium route on the committed stamp', () => {
+test('AC11.1: routeVerdict on the committed stamp: none for a route with no stamp, else a verdict of that stamp', () => {
   const s = readStamps(COMMITTED);
-  assert.equal(routeVerdict(s, BAR, 'medium').verdict, 'none');
+  // the maintainer's next score rewrites the file, so this holds for a committed medium stamp and for none
+  const medium = routeVerdict(s, BAR, 'medium');
+  if (s.routes.medium === undefined) assert.equal(medium.verdict, 'none');
+  else {
+    assert.ok(['met', 'under its bar', 'incomplete'].includes(medium.verdict), medium.verdict);
+    assert.equal(medium.short, s.routes.medium.hash.slice(0, 7));
+  }
   const small = routeVerdict(s, BAR, 'small');
   assert.equal(small.verdict, null);
   const raw = JSON.parse(COMMITTED);

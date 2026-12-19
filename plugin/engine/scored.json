@@ -32,8 +32,100 @@
           "ceilings": 0,
           "cache": 88,
           "pass": []
+        },
+        {
+          "date": "2026-12-15",
+          "items": "medium",
+          "of": 12,
+          "passes": 0,
+          "points": 0,
+          "median": 0,
+          "merged": 0,
+          "ceilings": 0,
+          "cache": 0,
+          "pass": []
+        },
+        {
+          "date": "2026-12-16",
+          "items": "small",
+          "of": 17,
+          "passes": 0,
+          "points": 0.45,
+          "median": 0.02,
+          "merged": 0,
+          "ceilings": 0,
+          "cache": 87,
+          "pass": []
         }
       ]
+    },
+    "medium": {
+      "hash": "2c0249ab419ec4e9988c34bbc90aa77c4d7c73b216c81aa3ad4a6ab117ea3bff",
+      "scored": [
+        "plugin/engine/briefs/plan.md",
+        "plugin/engine/briefs/task.md",
+        "plugin/engine/process.json"
+      ],
+      "files": {
+        "plugin/engine/briefs/plan.md": "6b8a6e1310b6e5f18ec75f37a6d289244c4c8e1e852f49af54ad4f6283cfd070",
+        "plugin/engine/briefs/task.md": "7d304116c31cd547d8acac3f237de2f0fcd42f89d2bd61bbbde7becf930582ac",
+        "process.json#medium": "bc9fecef6f074b3ecb072f5960607e5c29d2086f6c83ed14d94604ae281d267e"
+      },
+      "runs": [
+        {
+          "date": "2026-12-18",
+          "items": "medium",
+          "of": 12,
+          "passes": 7,
+          "points": 1.71,
+          "median": 0.19,
+          "merged": 0,
+          "ceilings": 1,
+          "cache": 91,
+          "pass": [
+            "6561",
+            "6627",
+            "6808",
+            "6809",
+            "6810",
+            "6864",
+            "6865"
+          ]
+        },
+        {
+          "date": "2026-12-18",
+          "items": "medium",
+          "of": 12,
+          "passes": 7,
+          "points": 2.07,
+          "median": 0.18,
+          "merged": 0,
+          "ceilings": 0,
+          "cache": 92,
+          "pass": [
+            "6561",
+            "6626",
+            "6627",
+            "6809",
+            "6810",
+            "6864",
+            "6865"
+          ]
+        }
+      ],
+      "attempt": 1,
+      "against": {
+        "route": "small",
+        "hash": "e470ed64379c4445127c7b339a7fbd3048bb19d6f1c38b9eee3b18461c4be780",
+        "passes": 0,
+        "date": "2026-12-15",
+        "of": 12,
+        "points": 0,
+        "median": 0,
+        "ceilings": 0
+      },
+      "verdict": "under its bar",
+      "spread": 0
     }
   },
   "history": {
@@ -92,6 +184,7 @@
           }
         ]
       }
-    ]
+    ],
+    "medium": []
   }
 }
