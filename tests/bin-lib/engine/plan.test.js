@@ -576,6 +576,14 @@ test('AC9.1: the plan brief says a title over its limit is shortened and any oth
   assert.ok(brief.includes('any other limit is refused and uses a try'));
 });
 
+test('the plan brief says what a need is for and names the paths no worker writes', () => {
+  const brief = readText(path.join(shapes.BRIEFS_DIR, 'plan.md'));
+  assert.ok(brief.includes('a need gives the whole item back'));
+  assert.ok(brief.includes('A path guarded at Merge is written by a worker and is no need'));
+  for (const p of ['.claude/skills', '.claude/hooks', '.claude/agents', '.claude/commands', '.git']) assert.ok(brief.includes(p), p);
+  assert.ok(brief.length <= proc.fit.briefs.plan * proc.fit.charsPerToken, `${brief.length} characters`);
+});
+
 test('readPlan is null when absent, refuses an invalid file, and round-trips a valid plan', (t) => {
   const dir = tmp();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

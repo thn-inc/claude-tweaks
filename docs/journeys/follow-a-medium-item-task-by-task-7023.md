@@ -31,7 +31,7 @@ files:
   - A medium item at Build reads `  acme/widgets #7   build · task 2 of 5   try 1   started 10:12, due by 10:42` while its worker runs, and `  acme/widgets #7   build · task 2 of 5   at its checkpoint` between visits. The same `build · task n of m` covers the task's checks, its commit and its own Test.
   - `n` is the task in hand, or else the next task not built; `m` is the number of tasks in `plan.json`. A plan that is missing or unreadable leaves `build · task` with no count; the read writes nothing.
   - When every task is built, the whole change is tested once and the line reads `test · affected`, then Review as on any item.
-  - The run's own lines say how each task went: `test · affected      task 2 of 5 passed · {minutes}` after the task's Test, and `test · affected      tests-failed → back to task 3 (trip 1 of 2 for the task, 1 of 6 for the item)` when it did not.
+  - The run's own lines say how each task went: `test · affected      task 2 of 5 passed · {minutes}` after the task's Test, and `test · affected      tests-failed → back to task 3 (trip 1 of 2 for the task, 1 of 8 for the item)` when it did not.
   - A small item is unchanged: it still reads `build · implement`.
 - **Red flags:**
   - A medium item that reads `build · implement`.
@@ -43,8 +43,8 @@ files:
 - **Action:** read the question, then answer in a comment whose first line is `/answer change {note}` or `/answer stop`.
 - **Should feel:** like a precise report, not an alarm. The hold names the one task that is stuck and what is safe, so the answer is about that task and nothing wider.
 - **Should understand:**
-  - The heading reads `Held at Test · {repository name} #{n} · the tests still fail after the trips back the route allows`. A task gets at most 2 trips back and the item at most 6; the hold comes past either.
-  - Four lines name the case: `task 3 of 5, from the plan: "the summary line" · done-when line 4`; `2 trips back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items`; `tasks 1 and 2 are built and their tests pass`; `so far: 8 workers · 0.41 points`. The trips line reads `6 trips back for this item, of at most 6` only when the task still had trips left and the item's limit was reached. When no weights file can be read the last line says `points not known`.
+  - The heading reads `Held at Test · {repository name} #{n} · the tests still fail after the trips back the route allows`. A task gets at most 2 trips back and the item at most 8; the hold comes past either.
+  - Four lines name the case: `task 3 of 5, from the plan: "the summary line" · done-when line 4`; `2 trips back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items`; `tasks 1 and 2 are built and their tests pass`; `so far: 8 workers · 0.41 points`. The trips line reads `8 trips back for this item, of at most 8` only when the task still had trips left and the item's limit was reached. When no weights file can be read the last line says `points not known`.
   - The checked line reads `Checked by code: the engine's Test step, 3 runs for task 3`.
   - The rule reads `change with a note when you can see what the builder missed; stop when the item is wrong.` Where the trips came from failing tests, `/answer run-again` is offered first, as on any such hold.
   - `/answer change <note>` reads `task 3 is tried again with your note; tasks 1 and 2 are kept.` The built tasks are not built again, and the task's trips and the item's start again at 0, so one more failure is a trip, not a new hold.

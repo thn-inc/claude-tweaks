@@ -13,11 +13,11 @@ One JSON object, the plan, and nothing else: no code fence, no prose around it. 
 A task is a JSON object with the keys n, title, files, doneWhen, tests, after and needs, each as follows.
 - n: its number, from 1, in order.
 - title: one line saying what the task does, at most {titleMax} characters.
-- files: the files the task touches, each a path relative to the repository root, never absolute.
+- files: the files the task touches, each a path relative to the repository root, never absolute. No worker writes under .claude/skills, .claude/hooks, .claude/agents, .claude/commands or .git: leave such a file out unless a done-when line needs the edit.
 - doneWhen: the numbers of the done-when lines the task satisfies.
 - tests: the tests that show the task works.
 - after: the numbers of the lower-numbered tasks it builds on. An empty list when none.
-- needs: only for something no engine worker may do. An empty list when none. Each need is an object with the keys word, words and doneWhen: word is one of github, sandbox, protected, network, tool, remove, rename, other; words is your own words on what is needed, at most {wordsMax} characters; doneWhen is the numbers of the done-when lines it blocks.
+- needs: an empty list, unless a done-when line cannot be met by a worker that edits files here and runs the tests: a need gives the whole item back. A path guarded at Merge is written by a worker and is no need. Each need is an object with the keys word, words and doneWhen: word is one of github, sandbox, protected, network, tool, remove, rename, other; words is your own words on what is needed, at most {wordsMax} characters; doneWhen is the numbers of the done-when lines it blocks.
 
 The whole plan is at most {planChars} characters. A title over its limit is shortened for you, its full text kept. A reply that breaks any other limit is refused and uses a try, and the next try is told why.
 

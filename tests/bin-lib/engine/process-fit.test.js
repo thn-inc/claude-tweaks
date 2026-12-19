@@ -306,4 +306,4 @@ test('AC13.1 (shipped half): limits.medium holds no charsPerToken; fit.charsPerT
 });
 
 test('limits.medium values', () => assert.deepStrictEqual(loadProcess().limits.medium,
-  { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 6, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000, keyFileWhole: 3000, keyFileOutline: 3000 }));
+  { sendShare: 0.5, tasks: 8, tripsPerTask: 2, tripsPerItem: 8, splits: 2, reviewReads: 1, fixReads: 1, plan: 16000, card: 4000, keyFileWhole: 3000, keyFileOutline: 3000 }));

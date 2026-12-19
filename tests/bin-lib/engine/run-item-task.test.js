@@ -175,36 +175,37 @@ test('AC4.1: task 3 failing three times — two trips, then held at Test with th
   validAll(w);
 });
 
-// Six trips over tasks 1 to 4, none past two: 1 and 2 two each, 3 and 4 one each.
-const sixTrips = (bad) => [bad, bad, pass(), bad, bad, pass(), bad, pass(), bad, pass()];
+// The item's whole allowance over tasks 1 to 4, none past two: two trips each.
+const itemTrips = (bad) => [bad, bad, pass(), bad, bad, pass(), bad, bad, pass(), bad, bad, pass()];
 
-test('AC5.1: six trips spread over tasks with none past 2 — the sixth is the item\'s last', async (t) => {
+test('AC5.1: the item\'s trips spread over tasks with none past 2 — the eighth is the item\'s last', async (t) => {
+  assert.strictEqual(tripsPerItem, 8);
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(11));
+  w.queue.push(...edits(5 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  w.testQueue.push(...sixTrips(bad));
+  w.testQueue.push(...itemTrips(bad));
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'tested', 'task 5 passes at once: the item ends tested');
   const sent = w.events().filter((e) => e.kind === 'sent-back');
   assert.strictEqual(sent.length, tripsPerItem);
-  assert.deepStrictEqual(sent.map((e) => e.task.n), [1, 1, 2, 2, 3, 4]);
+  assert.deepStrictEqual(sent.map((e) => e.task.n), [1, 1, 2, 2, 3, 3, 4, 4]);
   const cp = w.cp();
-  assert.strictEqual(cp.tasks.itemTrips, 6);
-  assert.deepStrictEqual(cp.tasks.trips, { 1: 2, 2: 2, 3: 1, 4: 1 });
+  assert.strictEqual(cp.tasks.itemTrips, 8);
+  assert.deepStrictEqual(cp.tasks.trips, { 1: 2, 2: 2, 3: 2, 4: 2 });
 });
 
-test('AC5.2: the seventh failure holds at Test (for this item, of at most 6), the failing task having a trip left', async (t) => {
+test('AC5.2: the ninth failure holds at Test (for this item, of at most 8), the failing task having a trip left', async (t) => {
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(11));
+  w.queue.push(...edits(5 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  w.testQueue.push(...sixTrips(bad), bad);
+  w.testQueue.push(...itemTrips(bad), bad);
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'held');
-  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 6);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, tripsPerItem);
   assert.strictEqual(taskLaunches(w, 5).length, 1);
   const body = String(heldComment(w).body);
   assert.ok(body.includes('task 5 of 5, from the plan'), body);
-  assert.ok(body.includes(`6 trips back for this item, of at most ${tripsPerItem}`), body);
+  assert.ok(body.includes(`${tripsPerItem} trips back for this item, of at most ${tripsPerItem}`), body);
 });
 
 test('a task at 2 trips when the item is also at 6 reads the task line', async (t) => {

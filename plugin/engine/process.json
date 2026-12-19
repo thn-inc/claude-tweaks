@@ -11,7 +11,7 @@
   "handoffCard": 4000,
   "fit": { "fixedLoad": 10063, "trialRewrittenShare": 0, "charsPerToken": 3, "briefs": { "implement": 900, "review": 900, "needs": 400, "plan": 900, "task": 900 } },
   "limits": {
-    "medium": { "sendShare": 0.5, "tasks": 8, "tripsPerTask": 2, "tripsPerItem": 6, "splits": 2, "reviewReads": 1, "fixReads": 1, "plan": 16000, "card": 4000, "keyFileWhole": 3000, "keyFileOutline": 3000 }
+    "medium": { "sendShare": 0.5, "tasks": 8, "tripsPerTask": 2, "tripsPerItem": 8, "splits": 2, "reviewReads": 1, "fixReads": 1, "plan": 16000, "card": 4000, "keyFileWhole": 3000, "keyFileOutline": 3000 }
   },
   "stations": {
     "schedule": [
