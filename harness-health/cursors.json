@@ -394,5 +394,9 @@
   "skill:.claude/skills/engine-door-marks/SKILL.md": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1797317774543
+  },
+  "skill:health-sweep-addition": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1797657243099
   }
 }
