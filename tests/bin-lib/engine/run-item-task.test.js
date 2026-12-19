@@ -748,16 +748,127 @@ test('AC8.1: a task that ran out of turns, was tried again, then failed its test
   assert.strictEqual(cp.tasks.itemTrips, 1);
 });
 
-test('AC12.1: a partial card after its turns ran out — one more try of the same task, then held at Build naming the task', async (t) => {
+const partialOpen = (open, tag = 'p') => edit(tag, cardText('partial', { open }));
+// fakeSplit that also reads what material.json held while the split ran
+function watchedSplit(w, calls, seen) {
+  const inner = fakeSplit(w, calls);
+  return (s, cp, n) => { seen.push({ material: checkpointMod.readMaterial(w.itemDir), split: checkpointMod.tasksOf(cp).split }); return inner(s, cp, n); };
+}
+
+test('AC1: two partial ends of a task with a split left reach splitTask once with the Open text in material, and write no hold', async (t) => {
   const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.strictEqual(seen.length, 1);
+  assert.ok(String(seen[0].material['work-left']).includes('tests for AC14 left'), JSON.stringify(seen[0].material));
+  assert.deepStrictEqual(seen[0].split, { n: 2, of: 5 });
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  assert.strictEqual(heldComment(w), undefined);
+  assert.strictEqual(w.cp().splits, 1);
+  validAll(w);
+});
+
+test('AC2: a turns ceiling then a partial card goes to the split, the last end being the partial card', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), ceilingAt('turns'), partialOpen('the error path is left'), ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.ok(String(seen[0].material['work-left']).includes('the error path is left'));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+});
+
+test('AC3: with no split left, a turns ceiling then a partial card holds at Build naming the task, as before', async (t) => {
+  const w = await mediumAtCheck(t, { patch: { splits: 2 } });
   w.queue.push(edit('v1'), ceilingAt('turns'), edit('p', cardText('partial')));
-  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('a turns ceiling is not split') } });
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('no split is left') } });
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
   assert.strictEqual(taskLaunches(w, 2).length, 2);
   const held = w.events().find((e) => e.kind === 'held');
   assert.deepStrictEqual([held.station, held.step, held.reason], ['build', 'task', 'ceiling']);
   const body = String(heldComment(w).body);
   assert.ok(body.includes('task 2 of 5, from the plan: "the step 2"'), body);
+  validAll(w);
+});
+
+test('AC3: two partial ends with no split left hold with reason ceiling, the found lines as before', async (t) => {
+  const w = await mediumAtCheck(t, { patch: { splits: 2 } });
+  w.queue.push(edit('v1'), partialOpen('left over', 'p1'), partialOpen('left over', 'p2'));
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('no split is left') } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const body = String(heldComment(w).body);
+  assert.ok(body.includes('build · task used both tries, each ending at a ceiling or with a partial card'), body);
+  assert.ok(body.includes('task 2 of 5, from the plan: "the step 2"'), body);
+  assert.ok(!('work-left' in (checkpointMod.readMaterial(w.itemDir) || {})), 'nothing recorded for a split that was not made');
+});
+
+test('AC4: a partial then a turns ceiling holds as today; two no-valid-card ends hold as today', async (t) => {
+  const a = await mediumAtCheck(t);
+  a.queue.push(edit('v1'), partialOpen('left', 'p1'), ceilingAt('turns'));
+  const ra = await runToTest(a, { deps: { splitTask: () => assert.fail('a last end at a turns ceiling holds') } });
+  assert.deepStrictEqual([ra.end, ra.reason], ['held', 'ceiling']);
+  const b = await mediumAtCheck(t);
+  b.queue.push(edit('v1'), { card: 'no card at all\n' }, { card: 'still none\n' });
+  const rb = await runToTest(b, { deps: { splitTask: () => assert.fail('no valid card holds') } });
+  assert.deepStrictEqual([rb.end, rb.reason], ['held', 'no-valid-card']);
+});
+
+// the real split worker's reply rides the result line, as run-item-plan.test.js's mediumAt does it
+function withReplies(w) {
+  const base = w.launch;
+  w.launch = async (o) => {
+    const b = w.queue[0] || {};
+    const out = await base(o);
+    if (b.reply !== undefined) fs.appendFileSync(out.outputFile, `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: b.reply })}\n`);
+    return out;
+  };
+}
+
+test('a task ended twice on a partial card is split by the planner, whose input carries the Open text under its heading, and a passed split leaves no work-left in material.json', async (t) => {
+  const w = await mediumAtCheck(t);
+  withReplies(w);
+  const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
+  // the material as the plan check finds it, right after the split passed: the next task's own material would hide a leftover
+  let afterSplit;
+  const look = (s, cp) => { if (afterSplit === undefined && cp.splits === 1 && cp.last.station === 'plan') afterSplit = checkpointMod.readMaterial(w.itemDir); return null; };
+  const r = await runToTest(w, { deps: { beforeStep: (s, cp) => look(s, cp) || afterTest(s, cp) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.ok(afterSplit !== undefined && !('work-left' in (afterSplit || {})), `work-left after the passed split: ${JSON.stringify(afterSplit)}`);
+  const split = w.launches.find((l) => /^split-/.test(l.name));
+  assert.ok(split, w.launches.map((l) => l.name).join(' '));
+  assert.ok(split.input.includes('## What the build visits left undone'), split.input);
+  assert.ok(split.input.includes('tests for AC14 left'), split.input);
+  assert.strictEqual(w.cp().splits, 1);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+});
+
+test('AC6: a kill after the work-left write and before splitTask\'s move: a second engine splits once with the same text, never holds', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
+  const first = await runToTest(w, { deps: { splitTask: () => { throw new Error('killed'); } } });
+  assert.strictEqual(first.end, 'faulted');
+  const at = w.cp();
+  assert.ok(String(checkpointMod.readMaterial(w.itemDir)['work-left']).includes('half of AC3 left'), 'the text is on disk');
+  assert.deepStrictEqual([at.last.station, at.last.step], ['build', 'task'], 'the split has not begun');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  const launched = w.launches.length;
+  secondEngine(w);
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.ok(String(seen[0].material['work-left']).includes('half of AC3 left'));
+  assert.strictEqual(w.launches.slice(launched)[0].name, 'task-7-2-4', 'task 2 is built again from the split, not tried a third time');
+  assert.strictEqual(w.cp().splits, 1, 'one split');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
   validAll(w);
 });
 
