@@ -134,10 +134,13 @@ function sumTokens(...blocks) {
 // `launch` (the medium route's task visit, taskBuilds) launches each try in place of build.runBuild: it is handed the try's
 // material and the recorded start's card, and returns runBuild's result, or `{ split: true }` for a visit that does not fit;
 // with it, taskPhase's order holds: a try that ended at the context ceiling is never sent again, and the visit ends `split`.
+// A `split` ends the visit by two causes: a context ceiling or a visit that does not fit, and (#7216, taskPhase's hold branch)
+// a hold on a ceiling whose deciding end is a partial card (judge-try's partialSplitEnd), when `canSplit()` says a split is
+// left: the visit then carries `workLeft`, the card's Open text, for the split visit. With no split left it holds as ever.
 // -> { built, tree, blocks, ceilings, held?, empty?, givenBack?, split?, start? }: the passing, held or given-back try, the tree it
 // left (none when given back or split), every try's worker block, and how many of its tries ended at a ceiling (the last
 // included); a split carries the recorded start it was at, from which the engine's next task visit starts, and its last try.
-async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {}, launch = null }) {
+async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {}, launch = null, canSplit = null }) {
   const ends = [];
   const blocks = [];
   let start = from || { tree: git(['-C', workDir, 'rev-parse', `${base}^{tree}`]), card: null }; // the recorded start, until a try is continued
@@ -183,6 +186,10 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
       if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
       if (verdict.kind !== 'next') {
+        if (launch && canSplit && verdict.kind === 'hold' && verdict.reason === 'ceiling' && canSplit()) {
+          const p = judgeTry.partialSplitEnd(ends);
+          if (p) return { split: true, start, built: last, blocks, ceilings: ceilingsOf(), workLeft: p.open };
+        }
         const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
         const said = `no usable end in ${ends.length} tries`;
         const empty = `${said} (${why.endsWith('no change') ? why : `${why} with no change`})`;
@@ -460,11 +467,12 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     start = { tree, card: elsewhere ? null : checkpoint.readCard(itemDir) };
     return null;
   };
-  // run-item's splitPath, splitTask, splitPhase and planCheckPhase, then taskPhase's renumbering: -> null to go on, else the end
-  const splitPath = async (n) => {
+  // run-item's splitPath, splitTask, splitPhase and planCheckPhase, then taskPhase's renumbering: -> null to go on, else the end.
+  // Reached by a context ceiling, a visit that does not fit, or (#7216) two partial ends with a split left, `workLeft` being that card's Open text
+  const splitPath = async (n, workLeft) => {
     if (planCheck.noSplitLeft(splits, proc)) return { givenBack: 'large' };
     const of = plan.tasks.length;
-    const sp = await splitTries({ ctx: planStation.splitCtx, itemDir, workDir, plan, n, doneWhen: planStation.doneWhen, proc, signal, scrub: planStation.scrub });
+    const sp = await splitTries({ ctx: planStation.splitCtx, itemDir, workDir, plan, n, doneWhen: planStation.doneWhen, proc, signal, scrub: planStation.scrub, workLeft });
     splitBlocks.push({ tokens: sp.tokens });
     if (sp.givenBack) return { givenBack: 'large' };
     if (sp.held) return { held: sp.held };
@@ -549,11 +557,11 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
         if (!taskMod.sizeTaskVisit({ proc, input }).fits) return { split: true };
         return taskMod.runTask({ ctx: launchCtx, input, task: n, signal: sig });
       };
-      const visit = await buildTries({ ctx, itemDir, workDir, github, base: from, material: handed, signal, stepTries: taskStep.tries, start, streams, deps, launch });
+      const visit = await buildTries({ ctx, itemDir, workDir, github, base: from, material: handed, signal, stepTries: taskStep.tries, start, streams, deps, launch, canSplit: () => !planCheck.noSplitLeft(splits, proc) });
       blocks.push(...visit.blocks);
       ceilings += visit.ceilings;
       if (visit.split) {
-        const end = await splitPath(n);
+        const end = await splitPath(n, visit.workLeft);
         if (end && end.held) {
           // a split or its plan check that holds: scored on the tree the split left, as a held visit is
           const changed = changedFromBase(visit.start.tree);
@@ -761,9 +769,9 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
 // splitEnd): up to plan.split's `tries`; a visit too large to start, or a plan over its material, gives the item back as large
 // with no launch; a ceiling gives it back at once; two tries with no valid split hold it (no-valid-card). A passed split is
 // scrubbed and written to plan.json. A refused try's reasons (plan.js's refusalOf) go to the next try's visit, rebuilt and sized
-// again with them as run-item's judgeSplit and splitPhase do; a dead or silent try leaves the last reasons as they were.
+// again with them as run-item's judgeSplit and splitPhase do; a partial card's Open text (`workLeft`, #7216) goes to every visit; a dead or silent try leaves the last reasons as they were.
 // -> { passed: true, tokens } | { givenBack: words, tokens } | { held: reason, tokens }
-async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, signal, scrub }) {
+async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, signal, scrub, workLeft }) {
   const stepDef = planMod.splitStep(proc);
   const blocks = [];
   const out = (extra) => ({ ...extra, tokens: sumTokens(...blocks) });
@@ -781,7 +789,7 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
     }
     if (visit === null) {
       try {
-        visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir, refused });
+        visit = planMod.splitVisit({ proc, plan, n, doneWhen, workDir, refused, workLeft });
       } catch (err) {
         if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge();
         throw err;
