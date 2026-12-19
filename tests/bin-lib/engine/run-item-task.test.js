@@ -208,17 +208,17 @@ test('AC5.2: the ninth failure holds at Test (for this item, of at most 8), the 
   assert.ok(body.includes(`${tripsPerItem} trips back for this item, of at most ${tripsPerItem}`), body);
 });
 
-test('a task at 2 trips when the item is also at 6 reads the task line', async (t) => {
+test('a task at its trip limit when the item is also at its limit reads the task line', async (t) => {
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(9));
+  w.queue.push(...edits(4 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  // 1 and 2 two trips each, then task 3 two trips: the item's sixth is task 3's second; its third failure holds
-  w.testQueue.push(bad, bad, pass(), bad, bad, pass(), bad, bad, bad);
+  // tasks 1 to 3 two trips each, then task 4 two trips: the item's eighth is task 4's second; its third failure holds
+  w.testQueue.push(bad, bad, pass(), bad, bad, pass(), bad, bad, pass(), bad, bad, bad);
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'held');
-  assert.strictEqual(w.cp().tasks.itemTrips, 6);
+  assert.strictEqual(w.cp().tasks.itemTrips, tripsPerItem);
   const body = String(heldComment(w).body);
-  assert.ok(body.includes('task 3 of 5'), body);
+  assert.ok(body.includes('task 4 of 5'), body);
   assert.ok(body.includes(`2 trips back for this task, of at most ${tripsPerTask}`), body);
   assert.ok(!body.includes('for this item'), body);
 });

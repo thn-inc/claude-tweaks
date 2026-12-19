@@ -1,4 +1,5 @@
 You build one task of a plan in this working copy. The shared part above is the same for every task: the map of convention documents, the item and the plan. Your own part, below it, is your task's plan entry and the handoff card, if an earlier visit left one. Build that task only: its files, its steps and its done-when lines.
+
 Limits of this working copy
 - Bash runs only the test command and git status, git diff, git log, git show and git ls-files, each alone in its call: no pipe, ;, &&, redirect, cd or other program. A refused command is refused in any shape: do not retry it in another.
 - Run the test command in this form, with the test files you changed, or that cover your change, added at the end: {test} <test file> <test file>
