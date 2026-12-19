@@ -25,6 +25,12 @@ function familyOf(end) {
   return 'no-valid-card';
 }
 
+// The end a hold is decided by: the last that is not a silence, else the last (#7216: judge-try's partialSplitEnd reads the
+// same end). -> undefined for no ends
+function decidingEnd(ends) {
+  return [...ends].reverse().find((e) => familyOf(e) !== 'silence') || ends[ends.length - 1];
+}
+
 // -> { kind: 'next', continued } | { kind: 'hold', reason } | { kind: 'gap', end } | { kind: 'fault' }
 // `silences` is the checkpoint's count of silent ends in a row; two are a fault of the setup, whatever else the ends say.
 function afterEnds({ ends, silences = 0, tries }) {
@@ -33,7 +39,7 @@ function afterEnds({ ends, silences = 0, tries }) {
   if (!last) return { kind: 'next', continued: false };
   if (familyOf(last) === 'gap') return { kind: 'gap', end: last };
   if (ends.length >= tries) {
-    const decisive = [...ends].reverse().find((e) => familyOf(e) !== 'silence') || last;
+    const decisive = decidingEnd(ends);
     return { kind: 'hold', reason: familyOf(decisive) };
   }
   return { kind: 'next', continued: familyOf(last) === 'ceiling' };
@@ -64,4 +70,4 @@ function accountOf({ outputFile, workDir, outcome, reason, card, block }) {
   return text.length > ACCOUNT_MAX ? `${text.slice(0, ACCOUNT_MAX - 3)}...` : text;
 }
 
-module.exports = { ACCOUNT_MAX, familyOf, afterEnds, accountOf };
+module.exports = { ACCOUNT_MAX, familyOf, decidingEnd, afterEnds, accountOf };

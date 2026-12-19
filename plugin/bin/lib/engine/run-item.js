@@ -1000,8 +1000,9 @@ async function taskPhase(s, cp) {
     return hold(s, { reason: 'gap', where: TASK, found: [...gapFound(verdict.end), named], checked: "the worker's card says STATUS: gap", extra: { question: s.scrub(verdict.end.question || '') } });
   }
   if (verdict.kind === 'hold') {
-    // both tries ended on a partial card (the last non-silence end is one) and a split is left: the card's Open text is the split's
-    // work-left, and the planner splits the task as it does one that does not fit. Otherwise the hold is as it always was.
+    // the deciding end (tries.decidingEnd) is a partial card, which afterEnds counts in the ceiling family: two partial ends, or a
+    // turns ceiling then a partial one. With a split left, the card's Open text is the split's work-left, and the planner splits
+    // the task as it does one that does not fit. Otherwise the hold is as it always was.
     if (verdict.reason === 'ceiling' && !planCheck.noSplitLeft(cp.splits, s.proc)) {
       const p = judgeTry.partialSplitEnd(cp.ends);
       if (p) {

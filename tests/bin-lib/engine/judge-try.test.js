@@ -87,6 +87,12 @@ test('buildEnd cuts the Open: text at WORK_LEFT_MAX', () => {
   assert.equal(entry.open.length, judgeTry.WORK_LEFT_MAX);
 });
 
+test("WORK_LEFT_MAX is plan.split's work-left material limit, so a cut Open text never throws in splitInput", () => {
+  const { splitStep } = require('../../../plugin/bin/lib/engine/plan');
+  const { loadProcess } = require('../../../plugin/bin/lib/engine/shapes');
+  assert.equal(judgeTry.WORK_LEFT_MAX, splitStep(loadProcess()).material['work-left']);
+});
+
 test('a partial card with no Open text gets no open key', () => {
   assert.equal('open' in partialEntry({ open: '' }), false);
 });

@@ -22,7 +22,8 @@ function launchEnd(r) {
   return null;
 }
 
-// What a partial card's `Open:` text may keep on an end, in characters.
+// What a partial card's `Open:` text may keep on an end, in characters: plan.split's `work-left` material limit in process.json,
+// which judge-try.test.js holds equal (an Open text over that limit throws in splitInput before splitVisit can drop it).
 const WORK_LEFT_MAX = 2000;
 
 // A card's `Open:` section as text: lines joined, trimmed, cut at WORK_LEFT_MAX. -> '' when it has none.
@@ -103,12 +104,11 @@ function givesBackAtBuild(r, { wider } = {}) {
   return { need, words, built };
 }
 
-// Whether a task's tries ended on a partial card (#7216): the deciding end is the last one that is not a silence, else the last.
-// -> that end when it is an ended try with a partial card, else null (an empty `ends` too)
+// Whether a task's tries ended on a partial card (#7216): tries.decidingEnd, the end afterEnds decides its hold by, is an ended
+// try with a partial card. -> that end, else null (an empty `ends` too)
 function partialSplitEnd(ends) {
   if (!Array.isArray(ends) || !ends.length) return null;
-  const nonSilence = ends.filter((e) => tries.familyOf(e) !== 'silence');
-  const last = nonSilence.length ? nonSilence[nonSilence.length - 1] : ends[ends.length - 1];
+  const last = tries.decidingEnd(ends);
   return last && last.outcome === 'ended' && last.card === 'partial' ? last : null;
 }
 

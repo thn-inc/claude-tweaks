@@ -204,7 +204,7 @@ test('runTask under an aborted signal starts nothing and counts nothing', async 
 });
 
 test('the task brief says a handed partial card\'s Open: lines are the worker\'s work and a second partial end splits or holds', () => {
-  assert.ok(BRIEF.includes('Open: lines on a card you were handed are your work'));
+  assert.ok(BRIEF.includes('Open: lines on a partial card you were handed are your work'));
   assert.ok(BRIEF.includes('A second partial end splits the task or holds the item'));
   assert.ok(BRIEF.length <= PROC.fit.briefs.task * PROC.fit.charsPerToken, `${BRIEF.length} characters`);
 });

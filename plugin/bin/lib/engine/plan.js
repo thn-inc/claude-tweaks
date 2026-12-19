@@ -159,7 +159,7 @@ function splitInput({ proc, brief, plan, n, doneWhen, files, refused, workLeft }
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
     ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),
-    ...(hasLeft ? [{ kind: 'work-left', text: `\n\n## What the build visits left undone\nThe task's build tries ended twice on a partial card. Its Open: lines, a guide to where to cut; your tasks still cover the whole task:\n${workLeft}` }] : []),
+    ...(hasLeft ? [{ kind: 'work-left', text: `\n\n## What the build visits left undone\nThe task's build tries ended twice on a partial card. Their edits are not kept: each new task starts from the last commit, not from the files as the working copy holds them now. The card's Open: lines, a guide to where to cut; your tasks still cover the whole task:\n${workLeft}` }] : []),
     ...refusedPieces(refused),
   ]);
 }

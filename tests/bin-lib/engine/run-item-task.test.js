@@ -850,7 +850,7 @@ test('a task ended twice on a partial card is split by the planner, whose input 
   assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
 });
 
-test('a split reached without a partial card carries no work-left: a stale one in material.json is dropped at splitPath', async (t) => {
+test('a split reached by a context ceiling carries no work-left: a stale one in material.json is dropped at splitPath', async (t) => {
   const w = await mediumAtCheck(t);
   const stale = { act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'a stale text' }); }, card: cardText('partial'), outcome: 'ceiling', reason: 'context' };
   w.queue.push(edit('v1'), stale, ...edits(5));
