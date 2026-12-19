@@ -53,6 +53,19 @@ Three conventions follow from how this repo works, and all are visible below:
 
 <!-- release-please boundary: `## v6.128.0`, directly below, and everything below it predate the 2026-09-21 migration to release-please and keep their `## vX.Y.Z — {summary}` heading form; every entry release-please generates is inserted directly below this comment, above `## v6.128.0`. -->
 
+## [6.200.0](https://github.com/thn-inc/claude-tweaks/compare/v6.199.0...v6.200.0) (2026-12-19)
+
+
+### Features
+
+* Plan visit: an over-long task title costs no try ([#7203](https://github.com/thn-inc/claude-tweaks/issues/7203)) ([b16886a](https://github.com/thn-inc/claude-tweaks/commit/b16886af3fb13649895fffd30fbec8d058e4e09f))
+
+
+### Bug Fixes
+
+* Replay: a Plan try whose worker died is not run, not held ([#7210](https://github.com/thn-inc/claude-tweaks/issues/7210)) ([68e253e](https://github.com/thn-inc/claude-tweaks/commit/68e253e222cdf443fa47e625cbd536756e7e2d96))
+* Replay: an item failure on a red base takes the trip a green base gives ([#7212](https://github.com/thn-inc/claude-tweaks/issues/7212)) ([bc7b344](https://github.com/thn-inc/claude-tweaks/commit/bc7b3444cdbd4f683506755ac9716bd98462b3e7))
+
 ## [6.199.0](https://github.com/thn-inc/claude-tweaks/compare/v6.198.0...v6.199.0) (2026-12-16)
 
 
