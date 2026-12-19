@@ -721,7 +721,7 @@ function judgePlan(s, cp, r, ends) {
   if (end.passed) {
     planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
     // what the last plan missed and what the last tries were refused for were those visits' material, not the next one's
-    dropMaterial(s, ['missing', 'refused', 'splitRefused']);
+    dropMaterial(s, ['missing', 'refused', 'splitRefused', 'work-left']);
     return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
   }
   const { entry } = end;

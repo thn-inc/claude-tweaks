@@ -909,6 +909,36 @@ test('AC6: a kill after the work-left write and before splitTask\'s move: a seco
 });
 
 
+test('AC6: a kill between the work-left write and the put of tasks.split: a second engine splits once with the same text, never holds', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
+  // one-shot: the first checkpoint write that carries tasks.split throws, after splitPath wrote the text and before the put lands
+  const real = checkpointMod.writeCheckpoint;
+  let killed = false;
+  t.mock.method(checkpointMod, 'writeCheckpoint', (dir, cp, at) => {
+    if (!killed && cp.tasks && cp.tasks.split !== undefined) { killed = true; throw new Error('killed'); }
+    return real(dir, cp, at);
+  });
+  const first = await runToTest(w, { deps: { splitTask: () => assert.fail('the kill is before splitTask') } });
+  assert.ok(killed, 'the put of tasks.split was reached');
+  assert.strictEqual(first.end, 'faulted');
+  assert.ok(String(checkpointMod.readMaterial(w.itemDir)['work-left']).includes('half of AC3 left'), 'the text is on disk');
+  assert.strictEqual(w.cp().tasks.split, undefined, 'the put never landed');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  secondEngine(w);
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.strictEqual(seen.length, 1);
+  assert.ok(String(seen[0].material['work-left']).includes('half of AC3 left'));
+  assert.strictEqual(w.cp().splits, 1, 'one split');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  validAll(w);
+});
+
+
 // ---- the final review's fix wave (#7023): every way back to Build on the medium route reaches a task ----
 
 test('a changed process version at Review after every task is built runs the whole change\'s Test again, never a task', async (t) => {
