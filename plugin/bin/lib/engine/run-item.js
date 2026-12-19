@@ -1069,13 +1069,13 @@ async function taskPhase(s, cp) {
 // planner splits the task (plan-check.js splitTask), `tasks.split` kept so the next task visit renumbers to the split plan. With
 // no split left, the item is given back as large at Build, naming the tasks built; no hold. A split is not a trip.
 // A partial card's Open text (`workLeft`) is written to material.json first, cut to WORK_LEFT_MAX: a kill before splitTask's move
-// reruns into this same split with the same text, and splitPhase hands it to the planner.
+// reruns into this same split with the same text, and splitPhase hands it to the planner. Without `workLeft` any left in material.json is dropped.
 async function splitPath(s, cp, n, { workLeft } = {}) {
   const plan = writtenPlan(s);
   const tasks = checkpoint.tasksOf(cp);
   if (typeof workLeft === 'string' && workLeft !== '') {
     checkpoint.writeMaterial(s.itemDir, { ...(checkpoint.readMaterial(s.itemDir) || baseMaterial(s)), 'work-left': workLeft.slice(0, judgeTry.WORK_LEFT_MAX) });
-  }
+  } else dropMaterial(s, ['work-left']); // a split that is not for a partial card carries none: the invariant is kept here, not by the callers
   put(s, { tasks: { ...tasks, split: { n, of: plan.tasks.length } } });
   const verdict = (s.deps.splitTask || planCheck.splitTask)(s, checkpoint.readCheckpoint(s.itemDir), n);
   if (verdict === null) return null;

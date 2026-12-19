@@ -849,6 +849,40 @@ test('a task ended twice on a partial card is split by the planner, whose input 
   assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
 });
 
+test('a split reached without a partial card carries no work-left: a stale one in material.json is dropped at splitPath', async (t) => {
+  const w = await mediumAtCheck(t);
+  const stale = { act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'a stale text' }); }, card: cardText('partial'), outcome: 'ceiling', reason: 'context' };
+  w.queue.push(edit('v1'), stale, ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(seen.length, 1);
+  assert.ok(!('work-left' in seen[0].material), JSON.stringify(seen[0].material));
+});
+
+test('a kill between judgeSplit\'s plan write and its closing move, after two partial ends: the finished split leaves no work-left', async (t) => {
+  const w = await mediumAtCheck(t);
+  withReplies(w);
+  const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
+  // the kill: the first clock read after the changed plan is on disk, which is the split's closing move's
+  const changed = () => { try { return fs.readFileSync(planFile(w), 'utf8').includes('first half'); } catch { return false; } };
+  const now = () => { if (changed()) throw new Error('killed here'); return new Date(w.now); };
+  const first = await runToTest(w, { ctx: { now } });
+  assert.strictEqual(first.end, 'faulted');
+  assert.strictEqual(w.cp().worker.step, 'plan.split', 'the split worker was still open');
+  // the kill took place before judgeSplit's drop would have landed too: the text is still there for recovery to drop
+  checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'tests for AC14 left' });
+  secondEngine(w);
+  let afterRecovery;
+  const look = (s, cp) => { if (afterRecovery === undefined && cp.splits === 1 && cp.last.station === 'plan') afterRecovery = checkpointMod.readMaterial(w.itemDir); return null; };
+  const r = await runToTest(w, { deps: { beforeStep: (s, cp) => look(s, cp) || afterTest(s, cp) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.strictEqual(w.launches.filter((l) => /^split-/.test(l.name)).length, 1, 'no second split');
+  assert.ok(afterRecovery !== undefined && !('work-left' in afterRecovery), `work-left after the finished split: ${JSON.stringify(afterRecovery)}`);
+});
+
 test('AC6: a kill after the work-left write and before splitTask\'s move: a second engine splits once with the same text, never holds', async (t) => {
   const w = await mediumAtCheck(t);
   w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
