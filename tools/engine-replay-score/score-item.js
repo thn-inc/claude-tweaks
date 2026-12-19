@@ -769,7 +769,8 @@ async function planTries({ ctx, itemDir, workDir, issue, keyFiles, conventions, 
 // splitEnd): up to plan.split's `tries`; a visit too large to start, or a plan over its material, gives the item back as large
 // with no launch; a ceiling gives it back at once; two tries with no valid split hold it (no-valid-card). A passed split is
 // scrubbed and written to plan.json. A refused try's reasons (plan.js's refusalOf) go to the next try's visit, rebuilt and sized
-// again with them as run-item's judgeSplit and splitPhase do; a partial card's Open text (`workLeft`, #7216) goes to every visit; a dead or silent try leaves the last reasons as they were.
+// again with them as run-item's judgeSplit and splitPhase do; a dead or silent try leaves the last reasons as they were. A partial
+// card's Open text (`workLeft`, #7216) goes to every visit, the rebuilt one included.
 // -> { passed: true, tokens } | { givenBack: words, tokens } | { held: reason, tokens }
 async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, signal, scrub, workLeft }) {
   const stepDef = planMod.splitStep(proc);

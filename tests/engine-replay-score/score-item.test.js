@@ -1786,6 +1786,19 @@ test("a medium task whose two tries end on a partial card is split by the planne
   assert.deepStrictEqual(tasksOfName(l).map((c) => c.name.replace(/-\d+$/, '')), ['task-42-1', 'task-42-1', 'task-42-1', 'task-42-2'], 'two partial tries, then the split tasks');
 });
 
+test('the Open text reaches the second split visit too, rebuilt after a refused first split try (#7216)', async () => {
+  const split = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/a.js'])] };
+  const l = taskLauncher({ plan: PLAN, splitReply: (k) => (k === 1 ? 'not json' : JSON.stringify(split)), taskEnd: (n, k) => (n === 1 && k <= 2 ? { card: 'partial', open: 'tests for AC14 left' } : {}) });
+  const { r } = await score({ launcher: l, route: 'medium', models: MEDIUM_MODELS });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 2);
+  for (const c of splitsOf(l)) {
+    assert.match(c.input, /## What the build visits left undone/);
+    assert.ok(c.input.includes('tests for AC14 left'));
+  }
+  assert.match(splitsOf(l)[1].input, /## Why your last reply was refused/);
+});
+
 test('with no split left, two partial ends hold as before (#7216)', async () => {
   const proc = JSON.parse(JSON.stringify(PROC));
   proc.limits.medium.splits = 0;
