@@ -908,7 +908,6 @@ test('AC6: a kill after the work-left write and before splitTask\'s move: a seco
   validAll(w);
 });
 
-
 test('AC6: a kill between the work-left write and the put of tasks.split: a second engine splits once with the same text, never holds', async (t) => {
   const w = await mediumAtCheck(t);
   w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
@@ -937,7 +936,6 @@ test('AC6: a kill between the work-left write and the put of tasks.split: a seco
   assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
   validAll(w);
 });
-
 
 // ---- the final review's fix wave (#7023): every way back to Build on the medium route reaches a task ----
 
