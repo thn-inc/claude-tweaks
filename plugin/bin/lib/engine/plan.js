@@ -141,12 +141,15 @@ function planInput({ proc, brief, issue, doneWhen, keyFiles, conventions, note, 
 // that task's files as a list, one line each: its repository-relative path and its size in characters, never its text (the
 // planner reads what it needs with Read; a task too large for a build visit is so mostly because of its files, and sending
 // their text would make the split as large). `files` is keyFileTexts' output for task `n`'s files; a file the working copy does
-// not hold is listed as not in it. The plan and the list are refused over plan.split's material limits (PLAN_MATERIAL_OVER).
-function splitInput({ proc, brief, plan, n, doneWhen, files, refused }) {
+// not hold is listed as not in it. `workLeft`, when a non-empty string, is the Open: text of the task's last partial card (#7216),
+// a guide to where to cut, sent after the files and before the refused reasons. The plan, the list and workLeft are refused over
+// plan.split's material limits (PLAN_MATERIAL_OVER).
+function splitInput({ proc, brief, plan, n, doneWhen, files, refused, workLeft }) {
   const step = splitStep(proc);
   const planText = JSON.stringify(plan);
   const list = keyFileLines(files.map((f) => ({ path: f.path, chars: f.text === null ? null : f.text.length })));
-  const verdict = checkLimits({ plan: planText, 'task-files': list }, step.material);
+  const hasLeft = typeof workLeft === 'string' && workLeft !== '';
+  const verdict = checkLimits({ plan: planText, 'task-files': list, ...(hasLeft ? { 'work-left': workLeft } : {}) }, step.material);
   if (!verdict.ok) refuseOver(verdict);
   const doneWhenText = doneWhen.map((d) => `${d.n}. ${d.text}`).join('\n');
   return asVisit([
@@ -155,6 +158,7 @@ function splitInput({ proc, brief, plan, n, doneWhen, files, refused }) {
     { kind: 'plan', text: `\n\n## The plan\n${planText}` },
     { kind: 'task', text: `\n\n## The task to split\nTask ${n}` },
     ...(files.length === 0 ? [] : [{ kind: 'task-files', text: `\n\n## The task's files\n${list}` }]),
+    ...(hasLeft ? [{ kind: 'work-left', text: `\n\n## What the build visits left undone\nThe task's build tries ended twice on a partial card. Its Open: lines, a guide to where to cut; your tasks still cover the whole task:\n${workLeft}` }] : []),
     ...refusedPieces(refused),
   ]);
 }
@@ -177,17 +181,20 @@ function planVisit({ proc, issue, workDir, keyFiles, conventions, note, missing,
 
 // The split visit as both callers build it (#7022): the plan brief, task `n`'s files read from `workDir` (for their sizes), splitInput's text and
 // its size, `size` shaped as sizePlanVisit's. Throws what splitInput throws, and for a task the plan does not hold. -> { input, fits, size }
-function splitVisit({ proc, plan, n, doneWhen, workDir, refused }) {
+function splitVisit({ proc, plan, n, doneWhen, workDir, refused, workLeft }) {
   const task = plan.tasks.find((t) => t.n === n);
   if (task === undefined) throw new Error(`the plan has no task ${n} to split`);
   const brief = fs.readFileSync(path.join(BRIEFS_DIR, `${splitStep(proc).brief}.md`), 'utf8');
   const files = keyFileTexts(workDir, task.files);
-  const build = (reasons) => {
-    const input = splitInput({ proc, brief, plan, n, doneWhen, files, refused: reasons });
+  const build = (reasons, left) => {
+    const input = splitInput({ proc, brief, plan, n, doneWhen, files, refused: reasons, workLeft: left });
     return { input, ...sizePlanVisit({ proc, parts: input.parts, step: SPLIT_STEP }) };
   };
-  const v = build(refused);
-  return !v.fits && refused ? build(undefined) : v;
+  // A visit too large is sent with less: without the refused reasons first, then without the work left (#7216).
+  let v = build(refused, workLeft);
+  if (!v.fits && refused) v = build(undefined, workLeft);
+  if (!v.fits && workLeft) v = build(undefined, undefined);
+  return v;
 }
 
 // -> { fits, size } with `size` as the checkpoint's planSize: tokens, what the visit may be, and each part's tokens, a

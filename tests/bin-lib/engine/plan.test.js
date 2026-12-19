@@ -162,6 +162,26 @@ test('AC4.2: splitInput with refused adds the same last part', () => {
   assert.ok(!plan.splitInput(base).parts.some((x) => x.kind === 'refused'));
 });
 
+test('splitInput with workLeft adds a work-left part after the task\'s files; without it the parts are unchanged', () => {
+  const base = { proc, brief: 'B', plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], files: [{ path: 'a.js', text: 'AAA' }] };
+  const r = plan.splitInput({ ...base, workLeft: 'finish the parser' });
+  assert.deepStrictEqual(r.parts.map((p) => p.kind), ['brief', 'done-when', 'plan', 'task', 'task-files', 'work-left']);
+  assert.ok(r.text.includes('## What the build visits left undone'), r.text);
+  assert.ok(r.text.endsWith('finish the parser'), r.text);
+  for (const none of [undefined, '']) {
+    assert.deepStrictEqual(plan.splitInput({ ...base, workLeft: none }), plan.splitInput(base));
+  }
+  assert.deepStrictEqual(plan.splitInput(base).parts.map((p) => p.kind), ['brief', 'done-when', 'plan', 'task', 'task-files']);
+});
+
+test("a workLeft over plan.split's work-left material is refused", () => {
+  const base = { proc, brief: 'B', plan: aPlan(2), n: 1, doneWhen: [], files: [] };
+  const limit = plan.splitStep(proc).material['work-left'];
+  assert.strictEqual(limit, 2000);
+  assert.throws(() => plan.splitInput({ ...base, workLeft: 'x'.repeat(limit + 1) }), { code: plan.PLAN_MATERIAL_OVER });
+  assert.doesNotThrow(() => plan.splitInput({ ...base, workLeft: 'x'.repeat(limit) }));
+});
+
 test('refusalOf reads a refused reply\'s why cut to PLAN_REFUSED_MAX, and null for a passed reply, a dead or silent worker, or a ceiling', () => {
   assert.strictEqual(plan.PLAN_REFUSED_MAX, 2000);
   assert.strictEqual(plan.refusalOf({ outcome: 'ended', reply: { ok: false, why: 'short' } }), 'short');
@@ -308,6 +328,23 @@ test('planVisit and splitVisit: reasons that make the visit too large are droppe
   assert.strictEqual(kept.input.parts.at(-1).kind, 'refused');
   const keptSplit = plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: 'one' }], workDir: work, refused: reasons });
   assert.strictEqual(keptSplit.input.parts.at(-1).kind, 'refused');
+});
+
+test('splitVisit passes workLeft through, and sends the split without it when the visit does not fit with it', (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(work, 'a.js'), 'AAA');
+  const left = 'k'.repeat(plan.splitStep(proc).material['work-left']);
+  const run = (w, workLeft) => plan.splitVisit({ proc, plan: aPlan(2), n: 1, doneWhen: [{ n: 1, text: w }], workDir: work, workLeft });
+  const passed = run('one', 'Open: the parser');
+  assert.ok(passed.input.text.includes('Open: the parser'));
+  assert.strictEqual(passed.input.parts.some((p) => p.kind === 'work-left'), true);
+  const sw = edgeText((w) => run(w, undefined).fits);
+  const v = run(sw, left);
+  assert.strictEqual(v.fits, true);
+  assert.ok(!v.input.parts.some((p) => p.kind === 'work-left') && !v.input.text.includes(left));
+  const none = run(sw, undefined);
+  assert.deepStrictEqual(v.input, none.input);
 });
 
 test('planVisit and splitVisit: a visit too large even without the reasons comes back not fitting', (t) => {
