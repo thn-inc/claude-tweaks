@@ -820,6 +820,9 @@ test('AC4: a partial then a turns ceiling holds as today; two no-valid-card ends
   assert.deepStrictEqual([rb.end, rb.reason], ['held', 'no-valid-card']);
 });
 
+// the planner's reply for a task split into two halves
+const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
+
 // the real split worker's reply rides the result line, as run-item-plan.test.js's mediumAt does it
 function withReplies(w) {
   const base = w.launch;
@@ -834,7 +837,6 @@ function withReplies(w) {
 test('a task ended twice on a partial card is split by the planner, whose input carries the Open text under its heading, and a passed split leaves no work-left in material.json', async (t) => {
   const w = await mediumAtCheck(t);
   withReplies(w);
-  const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
   w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
   // the material as the plan check finds it, right after the split passed: the next task's own material would hide a leftover
   let afterSplit;
@@ -865,7 +867,6 @@ test('a split reached by a context ceiling carries no work-left: a stale one in 
 test('a kill between judgeSplit\'s plan write and its closing move, after two partial ends: the finished split leaves no work-left', async (t) => {
   const w = await mediumAtCheck(t);
   withReplies(w);
-  const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
   w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
   // the kill: the first clock read after the changed plan is on disk, which is the split's closing move's
   const changed = () => { try { return fs.readFileSync(planFile(w), 'utf8').includes('first half'); } catch { return false; } };
