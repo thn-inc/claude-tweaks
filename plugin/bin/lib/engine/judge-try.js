@@ -22,10 +22,6 @@ function launchEnd(r) {
   return null;
 }
 
-// A Build try's end, after launchEnd found neither. `stage()` is asked only for a done card: it returns build.builtTree's
-// result, and the try passed when that is a whole stream with a change. `emptyDone` (a task visit of the medium route, #7023):
-// a done card over a whole stream with no change passes too, as a task whose done-when was already met; its own Test decides.
-// -> { passed: true, built } | { entry, built? } (`built` when stage was asked)
 // What a partial card's `Open:` text may keep on an end, in characters.
 const WORK_LEFT_MAX = 2000;
 
@@ -36,6 +32,10 @@ function openText(card) {
   return read ? read.section.join('\n').trim().slice(0, WORK_LEFT_MAX) : '';
 }
 
+// A Build try's end, after launchEnd found neither. `stage()` is asked only for a done card: it returns build.builtTree's
+// result, and the try passed when that is a whole stream with a change. `emptyDone` (a task visit of the medium route, #7023):
+// a done card over a whole stream with no change passes too, as a task whose done-when was already met; its own Test decides.
+// -> { passed: true, built } | { entry, built? } (`built` when stage was asked)
 function buildEnd(r, stage, { emptyDone = false } = {}) {
   const card = r.card || { status: 'none' };
   if (r.outcome === 'interrupted') return { entry: { outcome: 'interrupted', reason: 'silence', card: null } };

@@ -97,7 +97,8 @@ const SIL = { outcome: 'interrupted', reason: 'silence', card: null };
 
 test('partialSplitEnd: the deciding end is the last non-silence end, and it must be a partial card', () => {
   assert.equal(judgeTry.partialSplitEnd([CEIL, P]), P);
-  assert.equal(judgeTry.partialSplitEnd([P, P]), P);
+  const P2 = { ...P, open: 'right' };
+  assert.equal(judgeTry.partialSplitEnd([P, P2]), P2);
   assert.equal(judgeTry.partialSplitEnd([P, CEIL]), null);
   assert.equal(judgeTry.partialSplitEnd([P, { outcome: 'ended', card: 'none' }]), null);
   assert.equal(judgeTry.partialSplitEnd([P, SIL]), P);
