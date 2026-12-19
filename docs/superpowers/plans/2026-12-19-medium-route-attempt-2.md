@@ -34,6 +34,8 @@
 
 ### Task 1: The shared decision in judge-try.js
 
+**Review risk:** high
+
 **Files:**
 - Modify: `plugin/bin/lib/engine/judge-try.js` (`buildEnd`, new `partialSplitEnd`, `WORK_LEFT_MAX`, exports)
 - Test: `tests/bin-lib/engine/judge-try.test.js`
@@ -72,18 +74,22 @@
   - When `workLeft` is a non-empty string, a part `{ kind: 'work-left', text: '\n\n## What the build visits left undone\nThe task's build tries ended twice on a partial card. Its Open: lines, a guide to where to cut; your tasks still cover the whole task:\n' + workLeft }` sits after `task-files` (or after `task` when there are no files) and before the refused pieces.
   - `checkLimits` gets `'work-left': workLeft` only when present, so an over-limit value throws `PLAN_MATERIAL_OVER` like the other kinds.
   - With `workLeft` undefined or `''`, the parts are exactly as today.
+  - `splitVisit` drops `workLeft` when the visit does not fit with it, as it already drops `refused` (spec's Plan Review Clarifications). The fallback order: drop `refused` first, then `workLeft`. A visit that still does not fit is `fits: false`, as today.
 
 - [ ] **Step 1: Write the failing tests** in `plan.test.js`:
   - `splitInput with workLeft adds a work-left part after the task's files`: parts' kinds equal `['brief','done-when','plan','task','task-files','work-left']`, and the text includes `'## What the build visits left undone'` and the workLeft string.
   - `splitInput without workLeft is unchanged`: kinds equal the existing five.
   - `a workLeft over plan.split's work-left material is refused`: `'x'.repeat(plan.splitStep(proc).material['work-left'] + 1)` throws with `code === plan.PLAN_MATERIAL_OVER`.
   - `splitVisit passes workLeft through`: `v.input.text` includes it.
+  - `splitVisit sends the split without workLeft when the visit does not fit with it`: a proc copy whose `plan.split` context is lowered until the visit fits without the work-left part but not with it. Assert `v.fits === true` and `!v.input.parts.some((p) => p.kind === 'work-left')`.
 - [ ] **Step 2: Run** `node --test tests/bin-lib/engine/plan.test.js`. Expected: FAIL (no work-left part; `material['work-left']` undefined).
 - [ ] **Step 3: Implement** the two signatures and the `process.json` material key (2-space JSON style as in the file, key after `"task-files"`). Update `splitInput`'s header comment.
 - [ ] **Step 4: Run** `node --test tests/bin-lib/engine/plan.test.js tests/bin-lib/engine/process-fit.test.js tests/bin-lib/engine/scored-stamp.test.js`. Expected: plan and process-fit pass. In scored-stamp, AC10.1 may fail for the **medium** route only. Confirm its message names `process.json` and `the medium route`, and no small-route line. Every other scored-stamp test passes.
 - [ ] **Step 5: Commit** `plugin/bin/lib/engine/plan.js plugin/engine/process.json tests/bin-lib/engine/plan.test.js`, message `Send a split the work its task's tries left — work-left material (#7216)`.
 
 ### Task 3: The engine splits on a repeated partial card
+
+**Review risk:** high
 
 **Files:**
 - Modify: `plugin/bin/lib/engine/run-item.js`:
@@ -107,7 +113,8 @@
       - `calls` deep-equals `[{ n: 2, split: { n: 2, of: 5 } }]`;
       - no `held` event;
       - while the fake split ran, material.json's `work-left` included `'tests for AC14 left'` (capture it inside the fake: wrap `fakeSplit` to read `checkpointMod.readMaterial(w.itemDir)`);
-      - `r.end === 'tested'`.
+      - `r.end === 'tested'`;
+      - inside the fake split, `checkpoint.tasksOf(cp).split` deep-equals `{ n: 2, of: 5 }`; after the run, `w.cp().splits === 1`.
     - **Replace** `AC12.1` (ceiling turns, then partial). With a split left it now splits: rename it `AC2: a turns ceiling then a partial card goes to the split`, assert `calls` has one entry for task 2, and keep the original hold assertions in a new test `AC3: with no split left, a turns ceiling then a partial card holds at Build naming the task, as before`. That one writes `splits: 2` into the checkpoint before the run (`checkpointMod.bump`, as other tests do), and uses `deps.splitTask: () => assert.fail()`.
     - `AC3: two partial ends with no split left hold with reason ceiling` (same setup with `splits: 2`).
     - `AC4: a partial then a turns ceiling holds as today; two no-valid-card ends hold as today` (`splitTask` asserting fail).
@@ -119,6 +126,8 @@
 - [ ] **Step 5: Commit**, message `Split a medium task whose tries end twice on a partial card — run-item taskPhase (#7216)`.
 
 ### Task 4: The replay harness mirrors the split
+
+**Review risk:** high
 
 **Files:**
 - Modify: `tools/engine-replay-score/score-item.js`:
@@ -158,7 +167,7 @@
   - Drop the sentence ` The other tasks have their own visits.`
   - `- The whole suite is not yours to prove. Some tests fail inside your sandbox with or without your change; the Test step runs the command as the card gives it and is the judge.` → `- The whole suite is not yours to prove: some tests fail in your sandbox anyway, and the Test step is the judge.`
   - `do not run the test command again: the Test step will` → `do not run it again: the Test step will`
-  - `STATUS: partial, with what is left in Open:, only for work left undone.` → `STATUS: partial, with what is left in Open:, only for work you cannot do now. Open: lines on a card you were handed are your work: do not end on partial while you can still do them. A second partial end splits the task or holds the item.`
+  - `STATUS: partial, with what is left in Open:, only for work left undone.` → `STATUS: partial, with what is left in Open:, only for work you cannot do now. Open: lines on a card you were handed are your work: do not end on partial while you can still do them. A second partial end splits the task or holds the item.` (this wording is AC8 as clarified at plan review)
   - Result: 2,696 characters (measured on this plan's draft); must be ≤ 2,700.
 - plan.md:
   - `- needs: only for something no engine worker may do. An empty list when none.` → `- needs: an empty list, unless a done-when line cannot be met by a worker that edits files here and runs the tests: a need gives the whole item back. A path guarded at Merge is written by a worker and is no need.` (the rest of that line unchanged)
