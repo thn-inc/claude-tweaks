@@ -872,7 +872,8 @@ test('a kill between judgeSplit\'s plan write and its closing move, after two pa
   const first = await runToTest(w, { ctx: { now } });
   assert.strictEqual(first.end, 'faulted');
   assert.strictEqual(w.cp().worker.step, 'plan.split', 'the split worker was still open');
-  // the kill took place before judgeSplit's drop would have landed too: the text is still there for recovery to drop
+  // the clock kill lands after judgeSplit's drop (the closing move's clock read comes later), so the text is planted again: what a kill
+  // between judgeSplit's writePlan and its dropMaterial leaves, for finishSplit to drop
   checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'tests for AC14 left' });
   secondEngine(w);
   let afterRecovery;
