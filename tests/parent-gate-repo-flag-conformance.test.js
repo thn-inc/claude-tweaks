@@ -8,7 +8,8 @@
 // Why a literal `{parent-repo}` placeholder behind a pinned stop rule, not a shell-variable guard
 // (`--repo "${PARENT_REPO:?…}"`): every Bash call starts a fresh shell, so a prefix assignment expands
 // too late and a separate assignment makes the call compound, which the worktree guard refuses. The
-// rationale and the gh probes are in docs/superpowers/plans/2026-11-01-parent-gate-repo-flag.md.
+// rationale and the gh probes are in docs/superpowers/plans/2026-11-01-parent-gate-repo-flag.md
+// (deleted `dc0ebc32d4`).
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
