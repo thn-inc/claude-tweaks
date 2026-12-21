@@ -265,5 +265,8 @@
   },
   "doc:test-container": {
     "lastAuditedMs": 1796521028173
+  },
+  "doc:decisions/0028-write-gate-recognises-shapes-and-denies-the-unreadable": {
+    "lastAuditedMs": 1797833596762
   }
 }
