@@ -70,3 +70,44 @@ test('built is the Did and Changed sections whole, whitespace collapsed; null wh
   const empty = cardWith({ did: 'Did:', changed: 'Changed:' });
   assert.equal(judgeTry.givesBackAtBuild(endedWith(empty), { wider: true }).built, null);
 });
+
+// ---- #7216: a partial card's Open: text, and the shared split decision ----
+
+const partialEntry = (opts) => judgeTry.buildEnd(endedWith(cardWith({ status: 'partial', needs: '', ...opts })), () => ({})).entry;
+
+test("buildEnd keeps a partial card's Open: text on its entry", () => {
+  const entry = partialEntry({ open: 'AC2 merge variant untested.\nAC14 a/b not tested.' });
+  assert.equal(entry.card, 'partial');
+  assert.equal(entry.open, 'AC2 merge variant untested.\nAC14 a/b not tested.');
+});
+
+test('buildEnd cuts the Open: text at WORK_LEFT_MAX', () => {
+  const entry = partialEntry({ open: 'x'.repeat(3000) }); // the whole card must stay under cardResult's 4000
+  assert.equal(judgeTry.WORK_LEFT_MAX, 2000);
+  assert.equal(entry.open.length, judgeTry.WORK_LEFT_MAX);
+});
+
+test("WORK_LEFT_MAX is plan.split's work-left material limit, so a cut Open text never throws in splitInput", () => {
+  const { splitStep } = require('../../../plugin/bin/lib/engine/plan');
+  const { loadProcess } = require('../../../plugin/bin/lib/engine/shapes');
+  assert.equal(judgeTry.WORK_LEFT_MAX, splitStep(loadProcess()).material['work-left']);
+});
+
+test('a partial card with no Open text gets no open key', () => {
+  assert.equal('open' in partialEntry({ open: '' }), false);
+});
+
+const P = { outcome: 'ended', reason: null, card: 'partial', open: 'left' };
+const CEIL = { outcome: 'ceiling', reason: 'turns', card: 'none' };
+const SIL = { outcome: 'interrupted', reason: 'silence', card: null };
+
+test('partialSplitEnd: the deciding end is the last non-silence end, and it must be a partial card', () => {
+  assert.equal(judgeTry.partialSplitEnd([CEIL, P]), P);
+  const P2 = { ...P, open: 'right' };
+  assert.equal(judgeTry.partialSplitEnd([P, P2]), P2);
+  assert.equal(judgeTry.partialSplitEnd([P, CEIL]), null);
+  assert.equal(judgeTry.partialSplitEnd([P, { outcome: 'ended', card: 'none' }]), null);
+  assert.equal(judgeTry.partialSplitEnd([P, SIL]), P);
+  assert.equal(judgeTry.partialSplitEnd([]), null);
+  assert.equal(judgeTry.partialSplitEnd([{ outcome: 'died', reason: 'x', card: null }, { outcome: 'died', reason: 'x', card: null }]), null);
+});

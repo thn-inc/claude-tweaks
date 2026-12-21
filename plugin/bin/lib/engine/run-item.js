@@ -481,7 +481,7 @@ async function splitPhase(s, cp) {
   const lastRefused = material === null ? undefined : material.splitRefused; // the last split try's refused reasons, dropped once a split passes (judgeSplit)
   let visit;
   try {
-    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir, refused: lastRefused });
+    visit = planMod.splitVisit({ proc: s.proc, plan, n, doneWhen, workDir: s.workDir, refused: lastRefused, workLeft: material === null ? undefined : material['work-left'] });
   } catch (err) {
     // the plan over plan.split's material limit: the visit cannot start, and no later run makes it smaller (any other throw is a fault)
     if (err && err.code === planMod.PLAN_MATERIAL_OVER) return tooLarge(messageOf(err));
@@ -721,7 +721,7 @@ function judgePlan(s, cp, r, ends) {
   if (end.passed) {
     planMod.writePlan(s.itemDir, planMod.scrubPlan(end.plan, s.scrub));
     // what the last plan missed and what the last tries were refused for were those visits' material, not the next one's
-    dropMaterial(s, ['missing', 'refused', 'splitRefused']);
+    dropMaterial(s, ['missing', 'refused', 'splitRefused', 'work-left']);
     return { passed: true, patch: { planState: 'written' }, closing: { outcome: 'passed', tasks: end.plan.tasks.length } };
   }
   const { entry } = end;
@@ -741,7 +741,7 @@ function judgeSplit(s, cp, r, ends) {
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
-    dropMaterial(s, ['splitRefused']);
+    dropMaterial(s, ['splitRefused', 'work-left']);
     return { passed: true, patch: { splits: (cp.splits || 0) + 1, splitting: undefined, splitFrom: undefined }, closing: { outcome: 'passed', tasks: changed.tasks.length } };
   }
   const { entry } = end;
@@ -1000,6 +1000,16 @@ async function taskPhase(s, cp) {
     return hold(s, { reason: 'gap', where: TASK, found: [...gapFound(verdict.end), named], checked: "the worker's card says STATUS: gap", extra: { question: s.scrub(verdict.end.question || '') } });
   }
   if (verdict.kind === 'hold') {
+    // the deciding end (tries.decidingEnd) is a partial card, which afterEnds counts in the ceiling family: two partial ends, or a
+    // turns ceiling then a partial one. With a split left, the card's Open text is the split's work-left, and the planner splits
+    // the task as it does one that does not fit. Otherwise the hold is as it always was.
+    if (verdict.reason === 'ceiling' && !planCheck.noSplitLeft(cp.splits, s.proc)) {
+      const p = judgeTry.partialSplitEnd(cp.ends);
+      if (p) {
+        s.say(`${stepColumn(TASK)}partial card twice → task ${n} goes to the planner's split`);
+        return splitPath(s, cp, n, { workLeft: p.open });
+      }
+    }
     return hold(s, {
       reason: verdict.reason, where: TASK, checked: 'both tries of build · task ended',
       found: [`build · task used both tries, each ending ${verdict.reason === 'ceiling' ? 'at a ceiling or with a partial card' : 'with no valid card or a dead process'}`, named],
@@ -1056,12 +1066,17 @@ async function taskPhase(s, cp) {
   return afterWorker(s, cp, r, { tryNo, startedAt, name, where: TASK, account: pick && pick.account, task: { n, of } });
 }
 
-// A task visit that does not fit, or whose worker ended at the context ceiling, is never sent again on the same input: the
+// A task visit that does not fit, whose worker ended at the context ceiling, or whose tries ended twice on a partial card, is never sent again on the same input: the
 // planner splits the task (plan-check.js splitTask), `tasks.split` kept so the next task visit renumbers to the split plan. With
 // no split left, the item is given back as large at Build, naming the tasks built; no hold. A split is not a trip.
-async function splitPath(s, cp, n) {
+// A partial card's Open text (`workLeft`) is written to material.json first, cut to WORK_LEFT_MAX: a kill before splitTask's move
+// reruns into this same split with the same text, and splitPhase hands it to the planner. Without `workLeft` any left in material.json is dropped.
+async function splitPath(s, cp, n, { workLeft } = {}) {
   const plan = writtenPlan(s);
   const tasks = checkpoint.tasksOf(cp);
+  if (typeof workLeft === 'string' && workLeft !== '') {
+    checkpoint.writeMaterial(s.itemDir, { ...(checkpoint.readMaterial(s.itemDir) || baseMaterial(s)), 'work-left': workLeft.slice(0, judgeTry.WORK_LEFT_MAX) });
+  } else dropMaterial(s, ['work-left']); // a split that is not for a partial card carries none: the invariant is kept here, not by the callers
   put(s, { tasks: { ...tasks, split: { n, of: plan.tasks.length } } });
   const verdict = (s.deps.splitTask || planCheck.splitTask)(s, checkpoint.readCheckpoint(s.itemDir), n);
   if (verdict === null) return null;
@@ -1915,7 +1930,7 @@ function finishSplit(s, cp, block) {
   const tasks = writtenPlan(s).tasks.length;
   const account = cp.worker.account ? { account: cp.worker.account } : {};
   // judgeSplit drops splitRefused after the plan write, so a kill between the two leaves it: the passed split drops it here
-  dropMaterial(s, ['splitRefused']);
+  dropMaterial(s, ['splitRefused', 'work-left']);
   const event = block
     ? { kind: 'finished', ...PLAN_SPLIT, try: tryNo, outcome: 'passed', tasks, worker: block, ...account }
     : { kind: 'interrupted', ...PLAN_SPLIT, try: tryNo, reason: 'engine-restart', ...account };

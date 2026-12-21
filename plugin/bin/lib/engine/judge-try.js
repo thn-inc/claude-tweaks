@@ -5,8 +5,10 @@
 // patch, a hold, a not-run reason) stays with each caller. An end's `entry` is the shape tries.js reads.
 // givesBackAtBuild (#7018) is the one decision of whether a Build try's card gives the item back on a Needs line: run-item's
 // afterWorker (before judge) and the replay harness (after launchEnd) both call it.
+// partialSplitEnd (#7216) is the one decision of whether a medium task's tries ended on a partial card, so the task splits
+// rather than holds: buildEnd keeps a partial card's `Open:` text on its entry (`open`, cut at WORK_LEFT_MAX) for the split.
 const tries = require('./tries');
-const { CARD_LABELS, GIVEN_BACK_NEEDS } = require('./shapes');
+const { CARD_LABELS, GIVEN_BACK_NEEDS, cardOpenReading } = require('./shapes');
 
 // What a launch's end says before any card or reply is read: a fault of the setup (an over-limit material, a worker that could
 // not log in, a launch error), or a stop. -> null when neither.
@@ -18,6 +20,17 @@ function launchEnd(r) {
   if (r.outcome === 'died' && r.reason === 'launch-error') return { fault: r.detail || 'the worker could not be started' };
   if (r.outcome === 'interrupted' && r.reason !== 'silence') return { interrupted: r.reason };
   return null;
+}
+
+// What a partial card's `Open:` text may keep on an end, in characters: plan.split's `work-left` material limit in process.json,
+// which judge-try.test.js holds equal (an Open text over that limit throws in splitInput before splitVisit can drop it).
+const WORK_LEFT_MAX = 2000;
+
+// A card's `Open:` section as text: lines joined, trimmed, cut at WORK_LEFT_MAX. -> '' when it has none.
+function openText(card) {
+  if (!card || typeof card.text !== 'string') return '';
+  const read = cardOpenReading(card.text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n'));
+  return read ? read.section.join('\n').trim().slice(0, WORK_LEFT_MAX) : '';
 }
 
 // A Build try's end, after launchEnd found neither. `stage()` is asked only for a done card: it returns build.builtTree's
@@ -34,6 +47,10 @@ function buildEnd(r, stage, { emptyDone = false } = {}) {
     const built = stage();
     if (!built.incompleteStream && (!built.noChange || emptyDone)) return { passed: true, built };
     return { entry: { outcome: 'ended', reason: null, card: 'none' }, built };
+  }
+  if (card.status === 'partial') {
+    const open = openText(card);
+    return { entry: { outcome: 'ended', reason: null, card: 'partial', ...(open ? { open } : {}) } };
   }
   return { entry: { outcome: 'ended', reason: null, card: card.status } };
 }
@@ -87,4 +104,12 @@ function givesBackAtBuild(r, { wider } = {}) {
   return { need, words, built };
 }
 
-module.exports = { launchEnd, buildEnd, reviewEnd, continueEnd, givesBackAtBuild };
+// Whether a task's tries ended on a partial card (#7216): tries.decidingEnd, the end afterEnds decides its hold by, is an ended
+// try with a partial card. -> that end, else null (an empty `ends` too)
+function partialSplitEnd(ends) {
+  if (!Array.isArray(ends) || !ends.length) return null;
+  const last = tries.decidingEnd(ends);
+  return last && last.outcome === 'ended' && last.card === 'partial' ? last : null;
+}
+
+module.exports = { launchEnd, buildEnd, reviewEnd, continueEnd, givesBackAtBuild, partialSplitEnd, WORK_LEFT_MAX };

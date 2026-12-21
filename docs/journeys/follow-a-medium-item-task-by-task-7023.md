@@ -1,6 +1,7 @@
 ---
 files:
   - plugin/bin/lib/engine/run-item.js
+  - plugin/bin/lib/engine/judge-try.js
   - plugin/bin/lib/engine/status.js
   - plugin/bin/lib/engine/holds.js
   - plugin/bin/lib/engine/end.js
@@ -31,7 +32,7 @@ files:
   - A medium item at Build reads `  acme/widgets #7   build · task 2 of 5   try 1   started 10:12, due by 10:42` while its worker runs, and `  acme/widgets #7   build · task 2 of 5   at its checkpoint` between visits. The same `build · task n of m` covers the task's checks, its commit and its own Test.
   - `n` is the task in hand, or else the next task not built; `m` is the number of tasks in `plan.json`. A plan that is missing or unreadable leaves `build · task` with no count; the read writes nothing.
   - When every task is built, the whole change is tested once and the line reads `test · affected`, then Review as on any item.
-  - The run's own lines say how each task went: `test · affected      task 2 of 5 passed · {minutes}` after the task's Test, and `test · affected      tests-failed → back to task 3 (trip 1 of 2 for the task, 1 of 6 for the item)` when it did not.
+  - The run's own lines say how each task went: `test · affected      task 2 of 5 passed · {minutes}` after the task's Test, and `test · affected      tests-failed → back to task 3 (trip 1 of 2 for the task, 1 of 8 for the item)` when it did not.
   - A small item is unchanged: it still reads `build · implement`.
 - **Red flags:**
   - A medium item that reads `build · implement`.
@@ -43,8 +44,8 @@ files:
 - **Action:** read the question, then answer in a comment whose first line is `/answer change {note}` or `/answer stop`.
 - **Should feel:** like a precise report, not an alarm. The hold names the one task that is stuck and what is safe, so the answer is about that task and nothing wider.
 - **Should understand:**
-  - The heading reads `Held at Test · {repository name} #{n} · the tests still fail after the trips back the route allows`. A task gets at most 2 trips back and the item at most 6; the hold comes past either.
-  - Four lines name the case: `task 3 of 5, from the plan: "the summary line" · done-when line 4`; `2 trips back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items`; `tasks 1 and 2 are built and their tests pass`; `so far: 8 workers · 0.41 points`. The trips line reads `6 trips back for this item, of at most 6` only when the task still had trips left and the item's limit was reached. When no weights file can be read the last line says `points not known`.
+  - The heading reads `Held at Test · {repository name} #{n} · the tests still fail after the trips back the route allows`. A task gets at most 2 trips back and the item at most 8; the hold comes past either.
+  - Four lines name the case: `task 3 of 5, from the plan: "the summary line" · done-when line 4`; `2 trips back for this task, of at most 2 · failing: tests/report-summary.test.js › a week with no items`; `tasks 1 and 2 are built and their tests pass`; `so far: 8 workers · 0.41 points`. The trips line reads `8 trips back for this item, of at most 8` only when the task still had trips left and the item's limit was reached. When no weights file can be read the last line says `points not known`.
   - The checked line reads `Checked by code: the engine's Test step, 3 runs for task 3`.
   - The rule reads `change with a note when you can see what the builder missed; stop when the item is wrong.` Where the trips came from failing tests, `/answer run-again` is offered first, as on any such hold.
   - `/answer change <note>` reads `task 3 is tried again with your note; tasks 1 and 2 are kept.` The built tasks are not built again, and the task's trips and the item's start again at 0, so one more failure is a trip, not a new hold.
@@ -64,13 +65,15 @@ files:
 - **Should feel:** like the engine refusing to repeat a visit it already knows will not fit. A task that does not fit before it starts, or whose visit ended at the context ceiling, is never sent again on the same input. It costs no trip.
 - **Should understand:**
   - The planner splits that task. The status line shows `plan · split` for a while, then `build · task` again with a larger count: task 2 of 5 split in two leaves task 1 built, and the next visit is `build · task 2 of 6`. The item's trips are unchanged and a split uses one of the item's splits.
-  - A visit that ran out of turns, or ended with a partial card, is not a ceiling: it gets one more try, then the item is held at Build for that task (step 2).
+  - A visit that ran out of turns, or ended with a partial card, is not a context ceiling: it gets one more try, continued from its card. When that second try also ends with a partial card and the item has a split left, the run's line reads `build · task        partial card twice → task {n} goes to the planner's split`. The planner splits that task as above, and its split visit is handed the card's `Open:` lines under `## What the build visits left undone`, as a guide to where to cut; the new tasks still cover the whole task. A last try that ran out of turns, or a partial end with no split left, holds the item at Build for that task (step 2).
   - With no split left the item is given back, with no question and no hold. The comment's first line reads `The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.`; its second line names what was built, `Built, in the builder's words and not checked: task 1 ("{title}"); task 2 ("{title}")`, or `Nothing was built.` when no task was built; then `Spent {points} points. The engine has released its claim.`
   - `engine status` lists it as given back: `#N  at Build · proved large · {points} points`, and the run's own line reads `given back at Build: proved large`. The item keeps `ready` and its grant, and the session lane takes it from main at its next pull; `/claude-tweaks:dispatch #N` builds it at once.
   - A Build-time split whose plan check then replans, or splits a task the split did not make, while tasks are built is not renumbered: the item is given back as large at Build the same way. Give-backs during a Build-time split with tasks built always go at Build, not at Plan.
 - **Red flags:**
   - A second launch of a task on the same input after a context ceiling.
-  - A hold written for a ceiling: the medium route has none.
+  - A hold written for a context ceiling: the medium route has none.
+  - A hold at Build after two partial ends while the item still has a split left.
+  - A later split visit, for another task, that is still handed the earlier task's `Open:` lines.
   - A give-back as large that says `Nothing was built.` when tasks were built, or one filed `at Plan` after a Build visit.
 
 ### 4. Stop a held item and see its branch go
@@ -126,4 +129,5 @@ files:
 - Created during the build of #7023 (run `2026-12-14T100426-spec-7023`): the medium route builds one plan task per worker visit, with a Test after each task and one of the whole change, task-level holds, a split of a task that does not fit, a give-back as large at Build, and a stop that removes a medium item's branch.
 - Step 5 added during the build of #7024 (run `2026-12-14T124118-spec-7024`): the medium route's review read sized in tokens and cut at whole files, each review note made a task, one read for each fix, and the acceptance comment's Review line.
 - Step 6 added during the build of #7203 (run `2026-12-17T133426-spec-7203`): an over-long plan task title is fitted in code with `titleFull` keeping the whole title, and a refused plan or split try's reasons are handed to the next try, in the engine and the replay harness.
+- Step 3 extended during the build of #7216 (run `2026-12-19T192149-spec-7216`): two partial ends of a task with a split left go to the planner's split, the card's `Open:` lines handed to the split visit, and the item allows 8 trips back.
 - Related specs: #7022 (Plan check and the planner split, whose `splitTask` step 3 reads), #7017 (the give-back act), #7015 (the `set-aside` label).

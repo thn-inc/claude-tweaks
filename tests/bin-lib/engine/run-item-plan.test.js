@@ -890,6 +890,21 @@ test('a change answer to the no-valid-card hold at plan · split runs the planne
   assert.deepStrictEqual([cp.splitting, cp.planEnds, cp.held, cp.question, cp.roundTrips], [undefined, undefined, null, null, 0]);
 });
 
+test('a work-left kept by a partial-card split held at plan · split is dropped by the plan a change answer then passes', async (t) => {
+  t.mock.method(planCheckMod, 'sizeOfTaskFor', () => (task) => ({ fits: task.title !== 'big' }));
+  const w = await mediumAt(t);
+  w.queue.push(reply(withTask2({ title: 'big' })), { reply: 'not json' }, { reply: 'not json' });
+  assert.strictEqual((await go(w)).end, 'held');
+  // what splitPath wrote for a partial card before the split visits that were refused twice
+  checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'tests for AC3 left' });
+  w.permissions.boss = 'admin';
+  w.comments.push({ number: 7, id: 9000, login: 'boss', type: 'User', body: '/answer change make task 2 smaller' });
+  w.queue.push(reply());
+  endedAtTask(await go(w));
+  const material = checkpointMod.readMaterial(w.itemDir);
+  assert.ok(material !== null && !('work-left' in material), JSON.stringify(material));
+});
+
 test('a change at a plan · split hold whose decided event a kill took writes it before the planner starts again', async (t) => {
   const question = { id: 1, kind: 'no-valid-card', offers: ['change', 'stop'], where: { station: 'plan', step: 'split' } };
   // the state planAgain leaves: plan · write at try 0, the hold cleared, the question kept until the decided move

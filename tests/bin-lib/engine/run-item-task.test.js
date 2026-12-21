@@ -175,49 +175,50 @@ test('AC4.1: task 3 failing three times — two trips, then held at Test with th
   validAll(w);
 });
 
-// Six trips over tasks 1 to 4, none past two: 1 and 2 two each, 3 and 4 one each.
-const sixTrips = (bad) => [bad, bad, pass(), bad, bad, pass(), bad, pass(), bad, pass()];
+// The item's whole allowance over tasks 1 to 4, none past two: two trips each.
+const itemTrips = (bad) => [bad, bad, pass(), bad, bad, pass(), bad, bad, pass(), bad, bad, pass()];
 
-test('AC5.1: six trips spread over tasks with none past 2 — the sixth is the item\'s last', async (t) => {
+test('AC5.1: the item\'s trips spread over tasks with none past 2 — the eighth is the item\'s last', async (t) => {
+  assert.strictEqual(tripsPerItem, 8);
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(11));
+  w.queue.push(...edits(5 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  w.testQueue.push(...sixTrips(bad));
+  w.testQueue.push(...itemTrips(bad));
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'tested', 'task 5 passes at once: the item ends tested');
   const sent = w.events().filter((e) => e.kind === 'sent-back');
   assert.strictEqual(sent.length, tripsPerItem);
-  assert.deepStrictEqual(sent.map((e) => e.task.n), [1, 1, 2, 2, 3, 4]);
+  assert.deepStrictEqual(sent.map((e) => e.task.n), [1, 1, 2, 2, 3, 3, 4, 4]);
   const cp = w.cp();
-  assert.strictEqual(cp.tasks.itemTrips, 6);
-  assert.deepStrictEqual(cp.tasks.trips, { 1: 2, 2: 2, 3: 1, 4: 1 });
+  assert.strictEqual(cp.tasks.itemTrips, 8);
+  assert.deepStrictEqual(cp.tasks.trips, { 1: 2, 2: 2, 3: 2, 4: 2 });
 });
 
-test('AC5.2: the seventh failure holds at Test (for this item, of at most 6), the failing task having a trip left', async (t) => {
+test('AC5.2: the ninth failure holds at Test (for this item, of at most 8), the failing task having a trip left', async (t) => {
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(11));
+  w.queue.push(...edits(5 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  w.testQueue.push(...sixTrips(bad), bad);
+  w.testQueue.push(...itemTrips(bad), bad);
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'held');
-  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, 6);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'sent-back').length, tripsPerItem);
   assert.strictEqual(taskLaunches(w, 5).length, 1);
   const body = String(heldComment(w).body);
   assert.ok(body.includes('task 5 of 5, from the plan'), body);
-  assert.ok(body.includes(`6 trips back for this item, of at most ${tripsPerItem}`), body);
+  assert.ok(body.includes(`${tripsPerItem} trips back for this item, of at most ${tripsPerItem}`), body);
 });
 
-test('a task at 2 trips when the item is also at 6 reads the task line', async (t) => {
+test('a task at its trip limit when the item is also at its limit reads the task line', async (t) => {
   const w = await mediumAtCheck(t);
-  w.queue.push(...edits(9));
+  w.queue.push(...edits(4 + tripsPerItem));
   const bad = failed(specFail('tests/a.test.js', 'one thing'));
-  // 1 and 2 two trips each, then task 3 two trips: the item's sixth is task 3's second; its third failure holds
-  w.testQueue.push(bad, bad, pass(), bad, bad, pass(), bad, bad, bad);
+  // tasks 1 to 3 two trips each, then task 4 two trips: the item's eighth is task 4's second; its third failure holds
+  w.testQueue.push(bad, bad, pass(), bad, bad, pass(), bad, bad, pass(), bad, bad, bad);
   const r = await runToTest(w);
   assert.strictEqual(r.end, 'held');
-  assert.strictEqual(w.cp().tasks.itemTrips, 6);
+  assert.strictEqual(w.cp().tasks.itemTrips, tripsPerItem);
   const body = String(heldComment(w).body);
-  assert.ok(body.includes('task 3 of 5'), body);
+  assert.ok(body.includes('task 4 of 5'), body);
   assert.ok(body.includes(`2 trips back for this task, of at most ${tripsPerTask}`), body);
   assert.ok(!body.includes('for this item'), body);
 });
@@ -748,10 +749,46 @@ test('AC8.1: a task that ran out of turns, was tried again, then failed its test
   assert.strictEqual(cp.tasks.itemTrips, 1);
 });
 
-test('AC12.1: a partial card after its turns ran out — one more try of the same task, then held at Build naming the task', async (t) => {
+const partialOpen = (open, tag = 'p') => edit(tag, cardText('partial', { open }));
+// fakeSplit that also reads what material.json held while the split ran
+function watchedSplit(w, calls, seen) {
+  const inner = fakeSplit(w, calls);
+  return (s, cp, n) => { seen.push({ material: checkpointMod.readMaterial(w.itemDir), split: checkpointMod.tasksOf(cp).split }); return inner(s, cp, n); };
+}
+
+test('AC1: two partial ends of a task with a split left reach splitTask once with the Open text in material, and write no hold', async (t) => {
   const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.strictEqual(seen.length, 1);
+  assert.ok(String(seen[0].material['work-left']).includes('tests for AC14 left'), JSON.stringify(seen[0].material));
+  assert.deepStrictEqual(seen[0].split, { n: 2, of: 5 });
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  assert.strictEqual(heldComment(w), undefined);
+  assert.strictEqual(w.cp().splits, 1);
+  validAll(w);
+});
+
+test('AC2: a turns ceiling then a partial card goes to the split, the last end being the partial card', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), ceilingAt('turns'), partialOpen('the error path is left'), ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.ok(String(seen[0].material['work-left']).includes('the error path is left'));
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+});
+
+test('AC3: with no split left, a turns ceiling then a partial card holds at Build naming the task, as before', async (t) => {
+  const w = await mediumAtCheck(t, { patch: { splits: 2 } });
   w.queue.push(edit('v1'), ceilingAt('turns'), edit('p', cardText('partial')));
-  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('a turns ceiling is not split') } });
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('no split is left') } });
   assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
   assert.strictEqual(taskLaunches(w, 2).length, 2);
   const held = w.events().find((e) => e.kind === 'held');
@@ -761,6 +798,145 @@ test('AC12.1: a partial card after its turns ran out — one more try of the sam
   validAll(w);
 });
 
+test('AC3: two partial ends with no split left hold with reason ceiling, the found lines as before', async (t) => {
+  const w = await mediumAtCheck(t, { patch: { splits: 2 } });
+  w.queue.push(edit('v1'), partialOpen('left over', 'p1'), partialOpen('left over', 'p2'));
+  const r = await runToTest(w, { deps: { splitTask: () => assert.fail('no split is left') } });
+  assert.deepStrictEqual([r.end, r.reason], ['held', 'ceiling']);
+  const body = String(heldComment(w).body);
+  assert.ok(body.includes('build · task used both tries, each ending at a ceiling or with a partial card'), body);
+  assert.ok(body.includes('task 2 of 5, from the plan: "the step 2"'), body);
+  assert.ok(!('work-left' in (checkpointMod.readMaterial(w.itemDir) || {})), 'nothing recorded for a split that was not made');
+});
+
+test('AC4: a partial then a turns ceiling holds as today; two no-valid-card ends hold as today', async (t) => {
+  const a = await mediumAtCheck(t);
+  a.queue.push(edit('v1'), partialOpen('left', 'p1'), ceilingAt('turns'));
+  const ra = await runToTest(a, { deps: { splitTask: () => assert.fail('a last end at a turns ceiling holds') } });
+  assert.deepStrictEqual([ra.end, ra.reason], ['held', 'ceiling']);
+  const b = await mediumAtCheck(t);
+  b.queue.push(edit('v1'), { card: 'no card at all\n' }, { card: 'still none\n' });
+  const rb = await runToTest(b, { deps: { splitTask: () => assert.fail('no valid card holds') } });
+  assert.deepStrictEqual([rb.end, rb.reason], ['held', 'no-valid-card']);
+});
+
+// the planner's reply for a task split into two halves
+const halves = { v: 1, tasks: [aTask(2, { title: 'the step 2, first half' }), aTask(3, { title: 'the step 2, second half', doneWhen: [2], after: [2] })] };
+
+// the real split worker's reply rides the result line, as run-item-plan.test.js's mediumAt does it
+function withReplies(w) {
+  const base = w.launch;
+  w.launch = async (o) => {
+    const b = w.queue[0] || {};
+    const out = await base(o);
+    if (b.reply !== undefined) fs.appendFileSync(out.outputFile, `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: b.reply })}\n`);
+    return out;
+  };
+}
+
+test('a task ended twice on a partial card is split by the planner, whose input carries the Open text under its heading, and a passed split leaves no work-left in material.json', async (t) => {
+  const w = await mediumAtCheck(t);
+  withReplies(w);
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
+  // the material as the plan check finds it, right after the split passed: the next task's own material would hide a leftover
+  let afterSplit;
+  const look = (s, cp) => { if (afterSplit === undefined && cp.splits === 1 && cp.last.station === 'plan') afterSplit = checkpointMod.readMaterial(w.itemDir); return null; };
+  const r = await runToTest(w, { deps: { beforeStep: (s, cp) => look(s, cp) || afterTest(s, cp) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.ok(afterSplit !== undefined && !('work-left' in (afterSplit || {})), `work-left after the passed split: ${JSON.stringify(afterSplit)}`);
+  const split = w.launches.find((l) => /^split-/.test(l.name));
+  assert.ok(split, w.launches.map((l) => l.name).join(' '));
+  assert.ok(split.input.includes('## What the build visits left undone'), split.input);
+  assert.ok(split.input.includes('tests for AC14 left'), split.input);
+  assert.strictEqual(w.cp().splits, 1);
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+});
+
+test('a split reached by a context ceiling carries no work-left: a stale one in material.json is dropped at splitPath', async (t) => {
+  const w = await mediumAtCheck(t);
+  const stale = { act: ({ workDir }) => { fs.appendFileSync(path.join(workDir, 'src', 'a.js'), '// c\n'); checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'a stale text' }); }, card: cardText('partial'), outcome: 'ceiling', reason: 'context' };
+  w.queue.push(edit('v1'), stale, ...edits(5));
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.strictEqual(seen.length, 1);
+  assert.ok(!('work-left' in seen[0].material), JSON.stringify(seen[0].material));
+});
+
+test('a kill between judgeSplit\'s plan write and its closing move, after two partial ends: the finished split leaves no work-left', async (t) => {
+  const w = await mediumAtCheck(t);
+  withReplies(w);
+  w.queue.push(edit('v1'), partialOpen('tests for AC14 left', 'p1'), partialOpen('tests for AC14 left', 'p2'), { reply: JSON.stringify(halves) }, ...edits(5));
+  // the kill: the first clock read after the changed plan is on disk, which is the split's closing move's
+  const changed = () => { try { return fs.readFileSync(planFile(w), 'utf8').includes('first half'); } catch { return false; } };
+  const now = () => { if (changed()) throw new Error('killed here'); return new Date(w.now); };
+  const first = await runToTest(w, { ctx: { now } });
+  assert.strictEqual(first.end, 'faulted');
+  assert.strictEqual(w.cp().worker.step, 'plan.split', 'the split worker was still open');
+  // the clock kill lands after judgeSplit's drop (the closing move's clock read comes later), so the text is planted again: what a kill
+  // between judgeSplit's writePlan and its dropMaterial leaves, for finishSplit to drop
+  checkpointMod.writeMaterial(w.itemDir, { ...checkpointMod.readMaterial(w.itemDir), 'work-left': 'tests for AC14 left' });
+  secondEngine(w);
+  let afterRecovery;
+  const look = (s, cp) => { if (afterRecovery === undefined && cp.splits === 1 && cp.last.station === 'plan') afterRecovery = checkpointMod.readMaterial(w.itemDir); return null; };
+  const r = await runToTest(w, { deps: { beforeStep: (s, cp) => look(s, cp) || afterTest(s, cp) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.strictEqual(w.launches.filter((l) => /^split-/.test(l.name)).length, 1, 'no second split');
+  assert.ok(afterRecovery !== undefined && !('work-left' in afterRecovery), `work-left after the finished split: ${JSON.stringify(afterRecovery)}`);
+});
+
+test('AC6: a kill after the work-left write and before splitTask\'s move: a second engine splits once with the same text, never holds', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
+  const first = await runToTest(w, { deps: { splitTask: () => { throw new Error('killed'); } } });
+  assert.strictEqual(first.end, 'faulted');
+  const at = w.cp();
+  assert.ok(String(checkpointMod.readMaterial(w.itemDir)['work-left']).includes('half of AC3 left'), 'the text is on disk');
+  assert.deepStrictEqual([at.last.station, at.last.step], ['build', 'task'], 'the split has not begun');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  const launched = w.launches.length;
+  secondEngine(w);
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested');
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.ok(String(seen[0].material['work-left']).includes('half of AC3 left'));
+  assert.strictEqual(w.launches.slice(launched)[0].name, 'task-7-2-4', 'task 2 is built again from the split, not tried a third time');
+  assert.strictEqual(w.cp().splits, 1, 'one split');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  validAll(w);
+});
+
+test('AC6: a kill between the work-left write and the put of tasks.split: a second engine splits once with the same text, never holds', async (t) => {
+  const w = await mediumAtCheck(t);
+  w.queue.push(edit('v1'), partialOpen('half of AC3 left', 'p1'), partialOpen('half of AC3 left', 'p2'), ...edits(5));
+  // one-shot: the first checkpoint write that carries tasks.split throws, after splitPath wrote the text and before the put lands
+  const real = checkpointMod.writeCheckpoint;
+  let killed = false;
+  t.mock.method(checkpointMod, 'writeCheckpoint', (dir, cp, at) => {
+    if (!killed && cp.tasks && cp.tasks.split !== undefined) { killed = true; throw new Error('killed'); }
+    return real(dir, cp, at);
+  });
+  const first = await runToTest(w, { deps: { splitTask: () => assert.fail('the kill is before splitTask') } });
+  assert.ok(killed, 'the put of tasks.split was reached');
+  assert.strictEqual(first.end, 'faulted');
+  assert.ok(String(checkpointMod.readMaterial(w.itemDir)['work-left']).includes('half of AC3 left'), 'the text is on disk');
+  assert.strictEqual(w.cp().tasks.split, undefined, 'the put never landed');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  secondEngine(w);
+  const calls = [];
+  const seen = [];
+  const r = await runToTest(w, { deps: { splitTask: watchedSplit(w, calls, seen) } });
+  assert.strictEqual(r.end, 'tested', JSON.stringify(r));
+  assert.deepStrictEqual(calls, [{ n: 2, split: { n: 2, of: 5 } }]);
+  assert.strictEqual(seen.length, 1);
+  assert.ok(String(seen[0].material['work-left']).includes('half of AC3 left'));
+  assert.strictEqual(w.cp().splits, 1, 'one split');
+  assert.strictEqual(w.events().filter((e) => e.kind === 'held').length, 0);
+  validAll(w);
+});
 
 // ---- the final review's fix wave (#7023): every way back to Build on the medium route reaches a task ----
 
