@@ -60,8 +60,8 @@ function givenBackComment({ where, need, words, built, points, route, repoName, 
       `  Spent ${spent} points. The engine has released its claim.`,
     ];
   } else if (large) {
-    head = [
-      'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.',
+    head = [ // the cause in the give-back's own words; an ending written before they were kept (null) reads as the old sentence
+      typeof words === 'string' ? `The engine gives this item back: ${shown(words)}.` : 'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.',
       nothingBuilt ? '  Nothing was built.' : `  Built, in the builder's words and not checked: ${shown(built)}`,
       `  Spent ${spent} points. The engine has released its claim.`,
     ];

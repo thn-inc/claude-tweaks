@@ -943,4 +943,5 @@ test('a change answer to a plan hold during a Build-time split with a task built
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back').map((e) => [e.where, e.need]), [['build', 'large']]);
   const body = givenComments(w)[0].body;
   assert.ok(body.includes('task 1 ("task 1")') && !body.includes('Nothing was built.'), body);
+  assert.strictEqual(body.split('\n')[0], `The engine gives this item back: ${planCheckMod.largeWords('no-renumber', proc, 'build')}.`);
 });

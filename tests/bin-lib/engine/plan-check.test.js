@@ -131,12 +131,27 @@ test('largeWords: no-split-left names the Plan sentence at plan and the Build se
   assert.strictEqual(largeWords('over-tasks', three, 'build'), 'the plan needs more than 3 tasks');
   assert.strictEqual(largeWords('plan-ceiling', proc, 'build'), 'the plan visit ended at the ceiling');
   assert.strictEqual(largeWords('plan-too-large', proc), 'the plan visit is too large to start');
-  assert.deepStrictEqual(Object.fromEntries(LARGE_CAUSES.map((c) => [c, largeWords(c, proc)])), {
+  assert.deepStrictEqual(Object.fromEntries(LARGE_CAUSES.map((c) => [c, largeWords(c, proc, c === 'no-renumber' ? 'build' : 'plan')])), {
     'over-tasks': 'the plan needs more than 10 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling',
     'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a task does not fit a visit and the planner has no split left',
+    'no-renumber': 'the plan would change around the tasks already built',
+    'split-ceiling': 'the split visit ended at the ceiling', 'split-too-large': 'the split visit is too large to start',
   });
   assert.throws(() => largeWords('huge', proc), { message: 'largeWords: huge is not a state the plan check knows; add it to the closed set' });
   assert.throws(() => largeWords('no-split-left', proc, 'merge'), { message: 'largeWords: merge is not a state the plan check knows; add it to the closed set' });
+});
+
+test('AC3.1: largeWords no-renumber names the built tasks, never no split left', () => {
+  assert.strictEqual(largeWords('no-renumber', proc, 'build'), 'the plan would change around the tasks already built');
+  assert.doesNotMatch(largeWords('no-renumber', proc, 'build'), /no split left/);
+  assert.ok(LARGE_CAUSES.includes('no-renumber'));
+  assert.throws(() => largeWords('no-renumber', proc, 'plan'), { message: 'largeWords: plan is not a state the plan check knows; add it to the closed set' });
+  assert.throws(() => largeWords('no-renumber', proc), { message: 'largeWords: plan is not a state the plan check knows; add it to the closed set' });
+  // the split visit's own ends read the same whatever station gives the item back
+  for (const where of [undefined, 'plan', 'build']) {
+    assert.strictEqual(largeWords('split-ceiling', proc, where), 'the split visit ended at the ceiling');
+    assert.strictEqual(largeWords('split-too-large', proc, where), 'the split visit is too large to start');
+  }
 });
 
 test('AC5.1: needs network gives back', () => {
