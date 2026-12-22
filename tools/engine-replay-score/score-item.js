@@ -130,14 +130,17 @@ function sumTokens(...blocks) {
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
 // A try whose card's Needs line gives the item back (judge-try's givesBackAtBuild, under --wider) ends the visit with
-// `givenBack` (the need) and no tree: the engine's give-back act commits nothing and runs no Test or Review.
+// `givenBack` (the need) and no tree: the engine's give-back act commits nothing and runs no Test or Review. A give-back by a split or the
+// plan check also carries `words`, the words the engine's give-back act is handed (the line's `givenBackWords`); a card's Needs line has none.
 // `launch` (the medium route's task visit, taskBuilds) launches each try in place of build.runBuild: it is handed the try's
 // material and the recorded start's card, and returns runBuild's result, or `{ split: true }` for a visit that does not fit;
 // with it, taskPhase's order holds: a try that ended at the context ceiling is never sent again, and the visit ends `split`.
 // A `split` ends the visit by two causes: a context ceiling or a visit that does not fit, and (#7216, taskPhase's hold branch)
 // a hold on a ceiling whose deciding end is a partial card (judge-try's partialSplitEnd), when `canSplit()` says a split is
 // left: the visit then carries `workLeft`, the card's Open text, for the split visit. With no split left it holds as ever.
-// -> { built, tree, blocks, ceilings, held?, empty?, givenBack?, split?, start? }: the passing, held or given-back try, the tree it
+// A `split` carries `trigger`, what asked it, as run-item's splitPath is handed it: 'ceiling' (the visit ended at the context ceiling),
+// 'fit' (a visit that does not fit) or 'partial' (two partial ends); a give-back with no split left words itself by it.
+// -> { built, tree, blocks, ceilings, held?, empty?, givenBack?, split?, trigger?, start? }: the passing, held or given-back try, the tree it
 // left (none when given back or split), every try's worker block, and how many of its tries ended at a ceiling (the last
 // included); a split carries the recorded start it was at, from which the engine's next task visit starts, and its last try.
 async function buildTries({ ctx, itemDir, workDir, github, base, material, signal, stepTries, start: from = null, streams, deps = {}, launch = null, canSplit = null }) {
@@ -182,13 +185,13 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
     for (;;) {
       // taskPhase asks this before the tries' verdict: the task goes to the planner's split (splitPath)
       const lastEnd = ends[ends.length - 1];
-      if (launch && lastEnd && lastEnd.outcome === 'ceiling' && lastEnd.reason === 'context') return { split: true, start, built: last, blocks, ceilings: ceilingsOf() };
+      if (launch && lastEnd && lastEnd.outcome === 'ceiling' && lastEnd.reason === 'context') return { split: true, trigger: 'ceiling', start, built: last, blocks, ceilings: ceilingsOf() };
       const verdict = tries.afterEnds({ ends, silences: silencesInARow(ends), tries: stepTries });
       if (verdict.kind === 'fault') stop('the Build worker printed nothing in two tries in a row');
       if (verdict.kind !== 'next') {
         if (launch && canSplit && verdict.kind === 'hold' && verdict.reason === 'ceiling' && canSplit()) {
           const p = judgeTry.partialSplitEnd(ends);
-          if (p) return { split: true, start, built: last, blocks, ceilings: ceilingsOf(), workLeft: p.open };
+          if (p) return { split: true, trigger: 'partial', start, built: last, blocks, ceilings: ceilingsOf(), workLeft: p.open };
         }
         const notRun = `the Build worker had no usable end in ${ends.length} tries (${why})`;
         const said = `no usable end in ${ends.length} tries`;
@@ -202,7 +205,7 @@ async function buildTries({ ctx, itemDir, workDir, github, base, material, signa
       const built = await step('Build', () => (launch
         ? launch({ ctx: buildCtx, material: handed, card: start.card, signal })
         : build.runBuild({ ctx: buildCtx, try: ends.length + 1, material: handed, signal })));
-      if (built.split) return { split: true, start, built: last, blocks, ceilings: ceilingsOf() };
+      if (built.split) return { split: true, trigger: 'fit', start, built: last, blocks, ceilings: ceilingsOf() };
       // afterWorker's order: a try that ended with a block is asked whether its card's Needs line gives the item back before
       // it is judged at all (launchEnd and buildEnd are skipped by a give-back), wider on or off
       const ended = built.outcome === 'ended' || built.outcome === 'ceiling';
@@ -468,13 +471,14 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     return null;
   };
   // run-item's splitPath, splitTask, splitPhase and planCheckPhase, then taskPhase's renumbering: -> null to go on, else the end.
-  // Reached by a context ceiling, a visit that does not fit, or (#7216) two partial ends with a split left, `workLeft` being that card's Open text
-  const splitPath = async (n, workLeft) => {
-    if (planCheck.noSplitLeft(splits, proc)) return { givenBack: 'large' };
+  // Reached by a context ceiling, a visit that does not fit, or (#7216) two partial ends with a split left, `workLeft` being that card's Open text;
+  // `trigger` is what asked it ('ceiling', 'fit' or 'partial'). Every give-back ends as `{ givenBack: 'large', words }`, the words the engine's give-back act is handed.
+  const splitPath = async (n, workLeft, trigger) => {
+    if (planCheck.noSplitLeft(splits, proc)) return { givenBack: 'large', words: planCheck.largeWords('no-split-left', proc, trigger === 'ceiling' ? 'build' : 'plan') };
     const of = plan.tasks.length;
     const sp = await splitTries({ ctx: planStation.splitCtx, itemDir, workDir, plan, n, doneWhen: planStation.doneWhen, proc, signal, scrub: planStation.scrub, workLeft });
     splitBlocks.push({ tokens: sp.tokens });
-    if (sp.givenBack) return { givenBack: 'large' };
+    if (sp.givenBack) return { givenBack: 'large', words: sp.givenBack };
     if (sp.held) return { held: sp.held };
     splits += 1;
     const check = await planCheckTries({
@@ -486,7 +490,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
     if (check.splitTokens) splitBlocks.push({ tokens: check.splitTokens });
     ({ splits } = check);
     planEnds = check.ends;
-    if (check.verdict === 'given-back') return { givenBack: check.need };
+    if (check.verdict === 'given-back') return { givenBack: check.need, words: check.words };
     if (check.verdict === 'held') return { held: check.reason };
     await step('Build', readPlan);
     const { built: done, trips, itemTrips } = checkpoint.renumberAfterSplit(tasks, { n, of, newOf: plan.tasks.length });
@@ -561,7 +565,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
       blocks.push(...visit.blocks);
       ceilings += visit.ceilings;
       if (visit.split) {
-        const end = await splitPath(n, visit.workLeft);
+        const end = await splitPath(n, visit.workLeft, visit.trigger);
         if (end && end.held) {
           // a split or its plan check that holds: scored on the tree the split left, as a held visit is
           const changed = changedFromBase(visit.start.tree);
@@ -776,7 +780,7 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
   const stepDef = planMod.splitStep(proc);
   const blocks = [];
   const out = (extra) => ({ ...extra, tokens: sumTokens(...blocks) });
-  const tooLarge = () => out({ givenBack: 'the split visit is too large to start' });
+  const tooLarge = () => out({ givenBack: planCheck.largeWords('split-too-large', proc) });
   const ends = [];
   let why = null;
   let visit = null;
@@ -805,7 +809,7 @@ async function splitTries({ ctx, itemDir, workDir, plan, n, doneWhen, proc, sign
       stop(`the split worker was stopped (${end.early.interrupted})`);
     }
     blocks.push(r.block);
-    if (end.ceiling) return out({ givenBack: 'the split visit ended at the ceiling' });
+    if (end.ceiling) return out({ givenBack: planCheck.largeWords('split-ceiling', proc) });
     if (end.passed) {
       await step('Plan', () => planMod.writePlan(itemDir, planMod.scrubPlan(end.plan, scrub)));
       return out({ passed: true });
@@ -842,7 +846,7 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
   let splits = splitsSoFar;
   const finish = (extra) => ({ splits, ends, ...extra, tokens: sumTokens(...blocks), splitTokens: splitBlocks.length ? sumTokens(...splitBlocks) : null });
   const givenBack = ({ need, words }) => finish({ verdict: 'given-back', need, words, planState });
-  const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-split-left', proc, 'build') });
+  const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-renumber', proc, 'build') });
   for (;;) {
     const plan = planState === 'written' ? planMod.readPlan(itemDir, { doneWhenCount: doneWhen.length }) : null;
     // the review notes' tasks are not the planner's (planCheckPhase's noteTasks): numbered as the split of task `split.n` renumbers them
@@ -851,8 +855,9 @@ async function planCheckTries({ ctx, splitCtx, itemDir, workDir, issue, keyFiles
     switch (v.kind) {
       case 'passed': return finish({ verdict: 'passed', planState });
       case 'split': {
-        // no split left is decided here, as the engine's planCheckPhase decides it: checkPlan reads no splits count
-        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc, buildSplit ? 'build' : 'plan'));
+        // no split left is decided here, as the engine's planCheckPhase decides it: checkPlan reads no splits count. The split was asked
+        // because a task does not fit a visit: the Plan sentence, as planCheckPhase words it at either station
+        if (planCheck.noSplitLeft(splits, proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, proc, 'plan'));
         if (buildSplit && !(v.tasks[0] >= buildSplit.n && v.tasks[0] <= buildSplit.n + plan.tasks.length - buildSplit.of)) return noRenumber();
         const s = await splitTries({ ctx: splitCtx, itemDir, workDir, plan, n: v.tasks[0], doneWhen, proc, signal, scrub });
         splitBlocks.push({ tokens: s.tokens });
@@ -985,7 +990,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     if (planned.planState !== 'written' || (check && check.verdict !== 'passed')) {
       const line = {
         item: n, testsFirstTime: false, filesChanged: [], filesBesideMerged: [], tokens: sumTokens(...planBlocks(), ...splitBlocks()), findings: null,
-        ...(planned.held ? { held: planned.reason } : {}), ...(check && check.verdict === 'given-back' ? { givenBack: check.need } : {}),
+        ...(planned.held ? { held: planned.reason } : {}), ...(check && check.verdict === 'given-back' ? { givenBack: check.need, givenBackWords: check.words } : {}),
       };
       const judged = { ceilings: planned.planState === 'ceiling' ? 1 : 0, trips: 0, testsLastTime: false, planState: planned.planState };
       const { pass, failed } = passOf({ ...line, ...judged });
@@ -1037,6 +1042,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const excused = new Set(); // the failing tests failedTest's backstop excused, every Test of the item's
   let held;
   let givenBack; // the need of a Build give-back: the item goes no further, as the engine's give-back act ends it
+  let givenBackWords; // the words that give-back carries (a split's or a plan check's; a card's Needs give-back has none)
   let issueOver; // the issue over Build's material limit: no worker starts, and the item fails with these words
   let changed = [];
   let final = null; // the last local commit and its tree, where the merged change's tests are laid over
@@ -1097,6 +1103,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
     buildBlocks.push(...visit.blocks);
     ceilings += visit.ceilings;
     ({ trips, held, givenBack } = visit);
+    givenBackWords = visit.words;
     issueOver = visit.overLimit;
     handed = visit.material;
     // a Build that ended with no change is scored as it is: nothing to test, and Review is not run on an empty diff; a give-back
@@ -1215,7 +1222,7 @@ async function score({ item, root, scratch, proc, card, models, route, deps, sig
   const line = {
     item: n, testsFirstTime: testsFirstTime === true, filesChanged: changed, filesBesideMerged: changed.filter((f) => !item.mergedFiles.includes(f)),
     tokens: sumTokens(...buildBlocks, ...reviewBlocks, ...planBlocks(), ...splitBlocks()), findings: doc, ...(held ? { held } : {}),
-    ...(givenBack ? { givenBack } : {}), ...(issueOver ? { overLimit: issueOver } : {}),
+    ...(givenBack ? { givenBack, ...(givenBackWords !== undefined ? { givenBackWords } : {}) } : {}), ...(issueOver ? { overLimit: issueOver } : {}),
     ...(excused.size > 0 ? { excusedTests: [...excused].sort() } : {}),
   };
   const judged = { ceilings, trips: trips + taskTrips, testsLastTime, ...(planned ? { planState: planned.planState } : {}) };
