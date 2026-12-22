@@ -1,0 +1,11 @@
+version: 1
+checks:
+  test: "npm test"
+ci:
+  - workflow: "macos-release-check.yml"
+    job: "pending"
+    startsOn: pull_request
+needs:
+  - "node"
+guarded:
+  - ".github/workflows/**"
