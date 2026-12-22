@@ -8,6 +8,7 @@ const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const {
   validateProcess, loadProcess, checkFit, tokensFor, workerSteps, knownSteps, BRIEFS_DIR, BRIEF_FRAGMENTS, routeSteps, routeWorkerSteps, LIMIT_KEYS, PROCESS_REQUIRED, WORKER_STEP_REQUIRED,
 } = require(path.join(LIB, 'engine', 'shapes'));
+const { sizeVisit } = require(path.join(LIB, 'engine', 'visit-size'));
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 
@@ -271,6 +272,8 @@ test('RF2: routeSteps throws naming an unknown route', () => {
 
 test('checkFit takes the share of a step from the limits of the routes that run it', () => {
   const p = copy(loadProcess());
+  delete task(p).send;
+  task(p).context = 120000;
   p.limits.medium.sendShare = 0.4;
   const byStep = new Map(checkFit(p).map((e) => [e.step, e]));
   assert.strictEqual(byStep.get('build.task').ok, false);
@@ -279,6 +282,34 @@ test('checkFit takes the share of a step from the limits of the routes that run 
   assert.strictEqual(byStep.get('build.implement').ok, true);
   assert.strictEqual(byStep.get('build.implement').limit, loadProcess().stations.build[0].context / 2);
 });
+
+test('a step\'s send ceiling replaces the route share', () => {
+  const p = copy(loadProcess());
+  p.limits.medium.sendShare = 0.4;
+  const byStep = new Map(checkFit(p).map((e) => [e.step, e]));
+  assert.strictEqual(byStep.get('build.task').limit, 60000);
+  assert.strictEqual(sizeVisit({ proc: p, route: 'medium', step: 'build.task', parts: [] }).may, 60000);
+  assert.strictEqual(byStep.get('plan.write').limit, 48000);
+});
+
+test('AC1.1: build.task holds 160000 and a medium task visit may be sent 60000', () => {
+  const r = sizeVisit({ proc: loadProcess(), route: 'medium', step: 'build.task', parts: [] });
+  assert.strictEqual(r.holds, 160000);
+  assert.strictEqual(r.may, 60000);
+});
+
+test('AC1.2: every other step\'s send cap is its value before #7222', () => {
+  const proc = loadProcess();
+  assert.deepStrictEqual(checkFit(proc).map((e) => [e.step, e.limit]),
+    [['plan.write', 60000], ['plan.split', 60000], ['build.implement', 60000], ['build.task', 60000], ['review.read', 40000]]);
+  const may = (step) => sizeVisit({ proc, route: 'medium', step, parts: [] }).may;
+  assert.deepStrictEqual(['plan.write', 'plan.split', 'review.read'].map(may), [60000, 60000, 40000]);
+});
+
+for (const bad of [0, 1.5, '60000', 200000]) {
+  rejects(`send ${JSON.stringify(bad)}`, (p) => { task(p).send = bad; }, 'build.task: send must be a positive integer no more than context');
+}
+rejects('a code step carrying send', (p) => { p.stations.schedule[0].send = 1; }, 'schedule.admit: a code step must not carry send');
 
 // ---- the shipped medium route (#7014) ----
 

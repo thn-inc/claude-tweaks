@@ -45,7 +45,8 @@ const PROCESS_REQUIRED = Object.freeze([
 const WORKER_STEP_REQUIRED = Object.freeze(['brief', 'tier', 'tools', 'turns', 'context', 'tries', 'due']);
 // The keys of a route's limits block (#7014): each is pinned by validateProcess; sendShare is a share, the rest are counts.
 const LIMIT_KEYS = Object.freeze(['sendShare', 'tasks', 'tripsPerTask', 'tripsPerItem', 'splits', 'reviewReads', 'fixReads', 'plan', 'card', 'keyFileWhole', 'keyFileOutline']);
-const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material']);
+// `send` (#7222) is optional: the most a visit of the step may be sent, in tokens, in place of its route's sendShare of context.
+const WORKER_ONLY_KEYS = Object.freeze([...WORKER_STEP_REQUIRED, 'material', 'send']);
 // The most reads of the whole change a route's limits may name (#7024); validateProcess refuses more.
 const REVIEW_READS_MAX = 1;
 
@@ -215,6 +216,9 @@ function validateStep(station, step, stations, briefs) {
     for (const key of ['turns', 'context', 'tries', 'due']) {
       if (key in step && !isPosInt(step[key])) errors.push(`${name}: ${key} must be a positive integer`);
     }
+    if ('send' in step && !(isPosInt(step.send) && (!isPosInt(step.context) || step.send <= step.context))) {
+      errors.push(`${name}: send must be a positive integer no more than context`);
+    }
     if ('material' in step) {
       if (!isObject(step.material)) errors.push(`${name}: material must be an object`);
       else {
@@ -287,7 +291,7 @@ const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
 // kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under the
 // share of the step's context ceiling its routes let a visit be sent (the smallest limits.{route}.sendShare among the
 // routes that run the step, half for a step on no route with a limits block): the rest is the worker's room to read
-// and reply. A brief counts at the larger of its pinned size and its measured size, so a brief written longer than
+// and reply. A step's own `send` (#7222) replaces that share: the limit is then `send` tokens. A brief counts at the larger of its pinned size and its measured size, so a brief written longer than
 // its pin fails the fit instead of hiding behind the pin.
 function stepSendShares(proc) {
   const shares = new Map();
@@ -317,7 +321,7 @@ function checkFit(proc, { measuredBriefs = {} } = {}) {
       sum += Math.max(briefs[f], measuredBriefs[f] ?? 0);
     }
     for (const chars of Object.values(step.material || {})) sum += tokensFor(chars, charsPerToken);
-    const limit = step.context * (shares.get(name) ?? 0.5);
+    const limit = step.send ?? step.context * (shares.get(name) ?? 0.5);
     out.push({ step: name, sum, limit, ok: sum < limit });
   }
   return out;
