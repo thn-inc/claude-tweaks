@@ -9,10 +9,10 @@
 //      { kind: 'passed' }
 //      { kind: 'split', tasks }                                  tasks that do not fit a build visit, in number order
 //      { kind: 'give-back-large', cause }                        cause: over-tasks | plan-ceiling | plan-too-large | no-split-left
-//    (largeWords also words the causes the plan check's callers name themselves: no-renumber, split-ceiling, split-too-large)
 //      { kind: 'give-back-path', task, file, reason, words }     reason: the door's code, words: door.REASON_WORDS[reason]
 //      { kind: 'give-back-need', task, word, words }             a need no engine worker may meet
 //      { kind: 'replan', missing: { doneWhen, noFiles } }        done-when lines no task holds, tasks that name no file
+//    (largeWords also words the causes the plan check's callers name themselves: no-renumber, split-ceiling, split-too-large)
 //    A plan state, a large cause, a door reason or a need word outside it is refused with a thrown Error, never given a verdict.
 //  - startSplit(s, cp, n, { event }) and splitTask(s, cp, n): the moves that begin a split of task n (run-item.js's plan check,
 //    and One task a visit's split at Build).

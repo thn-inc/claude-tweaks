@@ -1139,7 +1139,7 @@ test('AC3.1: a Build-time split that leaves the plan over the task limit gives b
   assert.deepStrictEqual(seen.map(({ where, need, words: w2, built }) => ({ where, need, words: w2, built })), [{ where: 'build', need: 'large', words, built: 'task 1 ("the step 1")' }]);
   assert.strictEqual(givenFirstLine(w), `The engine gives this item back: ${words}.`);
   assert.strictEqual(splits, 1, 'a split remains');
-  assert.ok(proc.limits.medium.splits > 1);
+  assert.ok(five.limits.medium.splits > 1);
 });
 
 test('AC3.1: a Build-time split the plan check cannot renumber gives back as no-renumber', async (t) => {

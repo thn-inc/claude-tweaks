@@ -88,6 +88,7 @@ test('AC10.1: the committed stamp holds a small-route entry', () => {
 test('AC5.1: the small route\'s stamp still holds: its files did not change', () => {
   const read = readStampFile(ROOT);
   assert.equal(read.ok, true, read.error);
+  assert.ok(read.stamps, 'the stamp file reads to stamps');
   assert.equal(routeState(ROOT, 'small').hash, read.stamps.routes.small.hash);
 });
 

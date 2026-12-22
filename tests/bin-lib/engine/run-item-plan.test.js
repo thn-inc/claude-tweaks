@@ -475,7 +475,7 @@ async function runOf(t, run) {
   return { w, r };
 }
 
-test('AC1.1 run: a 9-task plan gives the item back as large at Plan, with one finished plan.check event and no build.task visit', async (t) => {
+test('AC1.1 run: a plan one task past limits.medium.tasks gives the item back as large at Plan, with one finished plan.check event and no build.task visit', async (t) => {
   const w = await mediumAt(t, { wider: true });
   w.queue.push(reply(spread(proc.limits.medium.tasks + 1)));
   const r = await go(w);

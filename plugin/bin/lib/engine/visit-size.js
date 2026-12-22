@@ -1,7 +1,8 @@
 'use strict';
 // Size a visit before it starts (#7014). Pure: reads no file, spawns nothing, calls no network.
 // A visit is one worker step's brief plus the parts sent with it; the size is in tokens, each part rounded up on its own,
-// and it fits when it is no more than the step's own `send` (#7222) or, without one, the share of the step's context the route's limits let a visit be sent.
+// and it fits when it is no more than the step's own `send` (#7222) or, without one, the share of the step's context
+// the route's limits let a visit be sent.
 // Every later sizing (plan visit, task visit, split visit, review read, the door's "too large to plan") calls this.
 // keyFileLines words the split visit's list of key files by path and size; keyFileOutline, keyFileEntry and keyFileBound send and bound a large key file as an outline (#7198).
 const { routeSteps, knownSteps, tokensFor } = require('./shapes');

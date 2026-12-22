@@ -1789,10 +1789,14 @@ test('AC3.2: a split visit that ends at the ceiling, or is too large to start, c
   const ceil = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), split: () => ({ outcome: 'ceiling', reason: 'turns' }) });
   const a = await score({ fx: bigFixture(), launcher: ceil, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
   assert.strictEqual(a.r.line.givenBackWords, planCheckMod.largeWords('split-ceiling', PROC));
+  assert.strictEqual(a.r.line.notRun, undefined);
+  assert.strictEqual(a.r.line.givenBack, 'large');
   t.mock.method(planMod, 'splitVisit', () => ({ fits: false, size: { tokens: 1, may: 0, parts: [] } }));
   const big = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
   const b = await score({ fx: bigFixture(), launcher: big, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
   assert.strictEqual(b.r.line.givenBackWords, planCheckMod.largeWords('split-too-large', PROC));
+  assert.strictEqual(b.r.line.notRun, undefined);
+  assert.strictEqual(b.r.line.givenBack, 'large');
 });
 
 test('a split whose worker dies on every try is not run, never held (#7210)', async () => {

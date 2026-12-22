@@ -291,8 +291,8 @@ const BRIEF_FRAGMENTS = Object.freeze({ implement: Object.freeze(['needs']) });
 // kind, each counted at fit.charsPerToken characters to a token and rounded up on its own, stay strictly under the
 // share of the step's context ceiling its routes let a visit be sent (the smallest limits.{route}.sendShare among the
 // routes that run the step, half for a step on no route with a limits block): the rest is the worker's room to read
-// and reply. A step's own `send` (#7222) replaces that share: the limit is then `send` tokens. A brief counts at the larger of its pinned size and its measured size, so a brief written longer than
-// its pin fails the fit instead of hiding behind the pin.
+// and reply. A step's own `send` (#7222) replaces that share: the limit is then `send` tokens. A brief counts at the larger of its
+// pinned size and its measured size, so a brief written longer than its pin fails the fit instead of hiding behind the pin.
 function stepSendShares(proc) {
   const shares = new Map();
   for (const route of Object.keys(isObject(proc.limits) ? proc.limits : {})) {

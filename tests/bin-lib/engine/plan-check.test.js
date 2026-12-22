@@ -25,15 +25,15 @@ const check = (over = {}) => checkPlan({ proc, plan: aPlan(4), doneWhen: lines(4
 
 const LIMIT = proc.limits.medium.tasks;
 
-test('AC2.1: limits.medium.tasks is 10', () => {
-  assert.strictEqual(shapes.loadProcess().limits.medium.tasks, 10);
+test('#7222 AC2.1: limits.medium.tasks is 10', () => {
+  assert.strictEqual(proc.limits.medium.tasks, 10);
 });
 
-test('AC2.2: a plan of 10 tasks passes the plan check', () => {
+test('#7222 AC2.2: a plan of 10 tasks passes the plan check', () => {
   assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10) }), { kind: 'passed' });
 });
 
-test('AC2.2: 11 tasks are given back as large, over-tasks', () => {
+test('#7222 AC2.2: 11 tasks are given back as large, over-tasks', () => {
   assert.deepStrictEqual(check({ plan: aPlan(11), doneWhen: lines(11) }), { kind: 'give-back-large', cause: 'over-tasks' });
 });
 

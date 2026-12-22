@@ -130,8 +130,7 @@ function sumTokens(...blocks) {
 // `start` is the visit's recorded start (null: the base's tree and no card); `streams` the item's worker streams so far,
 // oldest first, to which each try's is added.
 // A try whose card's Needs line gives the item back (judge-try's givesBackAtBuild, under --wider) ends the visit with
-// `givenBack` (the need) and no tree: the engine's give-back act commits nothing and runs no Test or Review. A give-back by a split or the
-// plan check also carries `words`, the words the engine's give-back act is handed (the line's `givenBackWords`); a card's Needs line has none.
+// `givenBack` (the need) and no tree: the engine's give-back act commits nothing and runs no Test or Review. A card's Needs line carries no words.
 // `launch` (the medium route's task visit, taskBuilds) launches each try in place of build.runBuild: it is handed the try's
 // material and the recorded start's card, and returns runBuild's result, or `{ split: true }` for a visit that does not fit;
 // with it, taskPhase's order holds: a try that ended at the context ceiling is never sent again, and the visit ends `split`.

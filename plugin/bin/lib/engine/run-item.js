@@ -734,7 +734,8 @@ function judgePlan(s, cp, r, ends) {
 
 // The split's end (plan.js splitEnd): `ends` are the split's own ends. A passed split writes the changed plan to plan.json,
 // scrubbed, before the closing move (a kill between the two is finished by recoverRestart, which reads the changed plan by splitFrom), and uses one of the item's splits, even when the reply left the task as it was; the plan
-// check reads the plan again next. A ceiling gives the item back at Plan as large, at once.
+// check reads the plan again next. A ceiling gives the item back as large at once: at Plan, or at Build during a Build-time split with tasks built (atBuildSplit),
+// with the words largeWords('split-ceiling').
 function judgeSplit(s, cp, r, ends) {
   const end = planMod.splitEnd(r);
   if (end.early) return end.early;
