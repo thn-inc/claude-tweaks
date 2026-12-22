@@ -355,6 +355,8 @@ const READINGS = { instruction: { yes: false, why: 'none seen' }, sensitive: { y
 const noteReply = (notes) => ({ reply: JSON.stringify({ readings: READINGS, findings: notes.map((n) => ({ inside: true, ship: false, ...n })), verdicts: {} }) });
 const NOTE_1 = { where: 'src/a.js:2', text: 'The retry loop never stops on a 4xx. Stop it in `src/b.js` as well.' };
 const NOTE_2 = { where: 'src/b.js:1', text: 'The timeout is read twice. Read it once.' };
+const NOTE_5 = { where: 'src/a.js:1', text: 'The error text is lost. Keep it.' };
+const NOTE_6 = { where: 'src/b.js:3', text: 'The cap is a bare number. Name it.' };
 const atPhase = (phase) => (s, cp) => (checkpointMod.phaseOf(cp) === phase ? { end: `at-${phase}`, reason: null } : null);
 const sentBack = (w) => w.events().filter((e) => e.kind === 'sent-back');
 const planTasks = (w) => JSON.parse(fs.readFileSync(path.join(w.itemDir, 'plan.json'), 'utf8')).tasks;
@@ -1123,16 +1125,16 @@ const atChecked = (s, cp) => (cp.last.station === 'plan' && cp.last.step === 'ch
 
 test('a split after the notes made tasks: the plan check counts the planner\'s tasks alone, so no over-tasks give-back', async (t) => {
   const w = await fiveAtReview(t);
-  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2, NOTE_3, NOTE_4]));
+  w.reviewQueue.push(noteReply([NOTE_1, NOTE_2, NOTE_3, NOTE_4, NOTE_5, NOTE_6]));
   assert.strictEqual((await go(w, { deps: { beforeStep: atPhase('task') } })).end, 'at-task');
-  assert.strictEqual(planTasks(w).length, 9, 'five planner tasks and four note tasks: past limits.medium.tasks');
+  assert.strictEqual(planTasks(w).length, 11, 'five planner tasks and six note tasks: past limits.medium.tasks');
   assert.ok(planTasks(w).length > proc.limits.medium.tasks);
   const calls = [];
   w.queue.push(ceilingAtContext());
   const r = await go(w, { deps: { splitTask: splitThroughCheck(w, calls), beforeStep: atChecked } });
   assert.strictEqual(r.end, 'checked', JSON.stringify(r));
   assert.deepStrictEqual(calls, [6]);
-  assert.strictEqual(planOf(w).tasks.length, 10);
+  assert.strictEqual(planOf(w).tasks.length, 12);
   const checks = w.events().filter((e) => e.kind === 'finished' && e.station === 'plan' && e.step === 'check');
   assert.deepStrictEqual(checks.map((e) => e.outcome), ['passed']);
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back'), [], 'not given back');
