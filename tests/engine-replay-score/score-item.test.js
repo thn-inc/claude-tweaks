@@ -1752,6 +1752,51 @@ test('a task visit that ends at the context ceiling is split by the planner, nev
   assert.strictEqual(splitsOf(always).length, PROC.limits.medium.splits);
   assert.strictEqual(b.r.line.givenBack, 'large');
   assert.strictEqual(b.r.line.failed, 'given back');
+  assert.strictEqual(b.r.line.givenBackWords, planCheckMod.largeWords('no-split-left', PROC, 'build'));
+});
+
+test('AC3.2: a Build-time split that leaves the plan over the task limit is given back naming the task limit, as the engine words it', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  const two = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/b.js'])] };
+  proc.limits.medium.tasks = two.tasks.length;
+  const l = taskLauncher({ plan: two, splitReply: () => JSON.stringify({ v: 1, tasks: [task(2, ['src/b.js']), task(3, ['src/b.js'])] }), taskEnd: (n, k) => (n === 2 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ fx: threeFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 1);
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(r.line.givenBackWords, planCheckMod.largeWords('over-tasks', proc));
+});
+
+test('AC3.2: a plan given back at Plan carries the plan check\'s words', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.tasks = 1;
+  const l = planLauncher({ reply: () => JSON.stringify(THREE) });
+  const { r } = await score({ fx: threeFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, proc });
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(r.line.givenBackWords, planCheckMod.largeWords('over-tasks', proc));
+});
+
+test('AC3.2: a task visit that does not fit, with no split left, carries the fit sentence', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.splits = 0;
+  const l = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD, proc });
+  assert.strictEqual(r.line.givenBack, 'large');
+  assert.strictEqual(r.line.givenBackWords, planCheckMod.largeWords('no-split-left', proc, 'plan'));
+});
+
+test('AC3.2: a split visit that ends at the ceiling, or is too large to start, carries the shared split words', async (t) => {
+  const ceil = planLauncher({ reply: () => JSON.stringify(BIG_PLAN), split: () => ({ outcome: 'ceiling', reason: 'turns' }) });
+  const a = await score({ fx: bigFixture(), launcher: ceil, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(a.r.line.givenBackWords, planCheckMod.largeWords('split-ceiling', PROC));
+  assert.strictEqual(a.r.line.notRun, undefined);
+  assert.strictEqual(a.r.line.givenBack, 'large');
+  t.mock.method(planMod, 'splitVisit', () => ({ fits: false, size: { tokens: 1, may: 0, parts: [] } }));
+  const big = planLauncher({ reply: () => JSON.stringify(BIG_PLAN) });
+  const b = await score({ fx: bigFixture(), launcher: big, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD });
+  assert.strictEqual(b.r.line.givenBackWords, planCheckMod.largeWords('split-too-large', PROC));
+  assert.strictEqual(b.r.line.notRun, undefined);
+  assert.strictEqual(b.r.line.givenBack, 'large');
 });
 
 test('a split whose worker dies on every try is not run, never held (#7210)', async () => {
@@ -2083,6 +2128,19 @@ test('a replan after a split at Build with a task built gives the item back as l
   assert.strictEqual(splitsOf(l).length, 1);
   assert.strictEqual(l.calls.filter((c) => c.name.startsWith('plan-')).length, 1, 'no replan');
   assert.strictEqual(r.line.givenBack, 'large', JSON.stringify(r.line));
+  assert.strictEqual(r.line.givenBackWords, planCheckMod.largeWords('no-renumber', PROC, 'build'));
+});
+
+test('AC3.2: a Build-time split whose changed plan has a task that still does not fit, with no split left, carries the fit sentence, not the build one', async () => {
+  const proc = JSON.parse(JSON.stringify(PROC));
+  proc.limits.medium.splits = 1;
+  const two = { v: 1, tasks: [task(1, ['src/a.js']), task(2, ['src/a.js'])] };
+  const l = taskLauncher({ plan: two, splitReply: () => JSON.stringify({ v: 1, tasks: [task(2, ['src/a.js', 'src/b.js', 'src/c.js'])] }), taskEnd: (n, k) => (n === 2 && k === 1 ? { outcome: 'ceiling', reason: 'context', card: 'partial' } : {}) });
+  const { r } = await score({ fx: bigFixture(), launcher: l, route: 'medium', models: MEDIUM_MODELS, issue: BIG_ISSUE, card: BIG_CARD, proc });
+  assert.strictEqual(r.notRun, undefined, r.notRun);
+  assert.strictEqual(splitsOf(l).length, 1);
+  assert.strictEqual(r.line.givenBack, 'large', JSON.stringify(r.line));
+  assert.strictEqual(r.line.givenBackWords, planCheckMod.largeWords('no-split-left', proc, 'plan'));
 });
 
 // ---- the merged change's own tests, laid over (mergedTests) ----

@@ -458,7 +458,7 @@ const withTask2 = (over) => { const p = aPlan(); p.tasks[1] = aTask(2, over); re
 // The runs AC12.1 and AC13.1 read: every verdict of the plan check, each in its own world. `fake` replaces the act.
 const RUNS = [
   { name: 'passed', replies: [reply()] },
-  { name: 'over-tasks', wider: true, replies: [reply(spread(9))] },
+  { name: 'over-tasks', wider: true, replies: [reply(spread(proc.limits.medium.tasks + 1))] },
   { name: 'ceiling', wider: true, replies: [{ outcome: 'ceiling', reason: 'turns' }] },
   { name: 'replan then passed', replies: [reply(gapPlan()), reply()] },
   { name: 'replan with no try left', replies: [{ reply: 'not json' }, reply(gapPlan())] },
@@ -475,9 +475,9 @@ async function runOf(t, run) {
   return { w, r };
 }
 
-test('AC1.1 run: a 9-task plan gives the item back as large at Plan, with one finished plan.check event and no build.task visit', async (t) => {
+test('AC1.1 run: a plan one task past limits.medium.tasks gives the item back as large at Plan, with one finished plan.check event and no build.task visit', async (t) => {
   const w = await mediumAt(t, { wider: true });
-  w.queue.push(reply(spread(9)));
+  w.queue.push(reply(spread(proc.limits.medium.tasks + 1)));
   const r = await go(w);
   assert.deepStrictEqual([r.end, r.need], ['given-back', 'large']);
   const checks = checkEvents(w);
@@ -575,7 +575,7 @@ test('AC8.1: a give-back at Plan calls giveBack once with where plan; the run en
   const w = await mediumAt(t);
   const fake = { end: 'given-back', need: 'large', text: 'given back at Plan: large (fake)' };
   const act = t.mock.method(giveBackMod, 'giveBack', () => fake);
-  w.queue.push(reply(spread(9)));
+  w.queue.push(reply(spread(proc.limits.medium.tasks + 1)));
   const r = await go(w);
   assert.strictEqual(act.mock.callCount(), 1);
   const [, , args] = act.mock.calls[0].arguments;
@@ -943,4 +943,5 @@ test('a change answer to a plan hold during a Build-time split with a task built
   assert.deepStrictEqual(w.events().filter((e) => e.kind === 'given-back').map((e) => [e.where, e.need]), [['build', 'large']]);
   const body = givenComments(w)[0].body;
   assert.ok(body.includes('task 1 ("task 1")') && !body.includes('Nothing was built.'), body);
+  assert.strictEqual(body.split('\n')[0], `The engine gives this item back: ${planCheckMod.largeWords('no-renumber', proc, 'build')}.`);
 });

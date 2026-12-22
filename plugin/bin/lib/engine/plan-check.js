@@ -12,6 +12,7 @@
 //      { kind: 'give-back-path', task, file, reason, words }     reason: the door's code, words: door.REASON_WORDS[reason]
 //      { kind: 'give-back-need', task, word, words }             a need no engine worker may meet
 //      { kind: 'replan', missing: { doneWhen, noFiles } }        done-when lines no task holds, tasks that name no file
+//    (largeWords also words the causes the plan check's callers name themselves: no-renumber, split-ceiling, split-too-large)
 //    A plan state, a large cause, a door reason or a need word outside it is refused with a thrown Error, never given a verdict.
 //  - startSplit(s, cp, n, { event }) and splitTask(s, cp, n): the moves that begin a split of task n (run-item.js's plan check,
 //    and One task a visit's split at Build).
@@ -29,23 +30,38 @@ const { mv, put, without } = require('./item-state');
 const PLAN_STATES = Object.freeze(['written', 'ceiling', 'too-large']);
 const LARGE_FOR_STATE = Object.freeze({ ceiling: 'plan-ceiling', 'too-large': 'plan-too-large' });
 
-const LARGE_CAUSES = Object.freeze(['over-tasks', 'plan-ceiling', 'plan-too-large', 'no-split-left']);
+const LARGE_CAUSES = Object.freeze(['over-tasks', 'plan-ceiling', 'plan-too-large', 'no-split-left', 'no-renumber', 'split-ceiling', 'split-too-large']);
 
 const refuse = (state, by = 'checkPlan') => new Error(`${by}: ${state} is not a state the plan check knows; add it to the closed set`);
 
-// The words a large give-back carries (LARGE_WORDS of the plan, rendered: the task limit is the process data's, never a frozen string). `where` names the station asking: no-split-left has a Plan sentence (the plan check's split
-// with none left) and a Build sentence (One task a visit's splitTask after a build visit ended at the ceiling); the others are Plan's.
+// The words a large give-back carries (LARGE_WORDS of the plan, rendered: the task limit is the process data's, never a frozen string). `where` names the trigger, not
+// the station: no-split-left has a Plan sentence (a split asked because a task does not fit a visit, the plan check's or a task
+// visit's, with none left) and a Build sentence (a task's build visit that ended at the context ceiling, with none left).
+// no-renumber (a plan change around tasks already built) is Build's alone; split-ceiling and split-too-large (the split visit's
+// own ends) and the others read the same at either station.
 function largeWords(cause, proc, where = 'plan') {
   switch (cause) {
     case 'over-tasks': return `the plan needs more than ${proc.limits.medium.tasks} tasks`;
     case 'plan-ceiling': return 'the plan visit ended at the ceiling';
     case 'plan-too-large': return 'the plan visit is too large to start';
+    case 'split-ceiling': return 'the split visit ended at the ceiling';
+    case 'split-too-large': return 'the split visit is too large to start';
+    case 'no-renumber':
+      if (where === 'build') return 'the plan would change around the tasks already built';
+      throw refuse(where, 'largeWords');
     case 'no-split-left':
       if (where === 'plan') return 'a task does not fit a visit and the planner has no split left';
       if (where === 'build') return 'a build visit ended at the ceiling and the planner has no split left';
       throw refuse(where, 'largeWords');
     default: throw refuse(cause, 'largeWords');
   }
+}
+
+// The words a give-back during a task split carries, one mapping for run-item's splitPath and the replay harness's splitPath alike:
+// a split asked because the visit ended at the context ceiling takes Build's sentence, one asked because a visit does not fit
+// takes Plan's. A 'partial' trigger takes Plan's too, but never prints no-split-left: two partial ends ask a split only with one left.
+function splitWords(cause, proc, trigger) {
+  return largeWords(cause, proc, trigger === 'ceiling' ? 'build' : 'plan');
 }
 
 // The need and words a give-back verdict carries to the give-back act, one mapping for run-item's planCheckPhase and the replay
@@ -159,11 +175,11 @@ function startSplit(s, cp, n, { event } = {}) {
 }
 
 // A split asked for task `n` (One task a visit, at Build): none left is a give-back-large verdict, with no move and no
-// launch, which the caller words with largeWords('no-split-left', proc, 'build'); else the split begins. -> verdict | null
+// launch, which the caller words with largeWords('no-split-left', proc, 'build' or 'plan', by what asked the split); else the split begins. -> verdict | null
 function splitTask(s, cp, n) {
   if (noSplitLeft(cp.splits, s.proc)) return { kind: 'give-back-large', cause: 'no-split-left' };
   startSplit(s, cp, n);
   return null;
 }
 
-module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };
+module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, splitWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };

@@ -65,11 +65,22 @@ test('the Plan large form names its cause, keeps the Build large form, and reads
   assert.strictEqual(lines[lines.length - 1], '<!-- engine-given-back r#9 large -->');
   assert.ok(c.includes('Otherwise the planner gives\n  it back again, for the price of another plan.'));
   assert.deepStrictEqual(mk.readGivenBack(c), { station: 'Plan', need: 'large', words: null, points: '0.50' }, 'a plan given back as large reads back at Plan');
-  const build = gb.givenBackComment({ where: 'build', need: 'large', words: 'ignored', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });
-  assert.strictEqual(build.split('\n')[0], 'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.');
+  const build = gb.givenBackComment({ where: 'build', need: 'large', words: 'the plan would change around the tasks already built', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });
+  assert.strictEqual(build.split('\n')[0], 'The engine gives this item back: the plan would change around the tasks already built.');
   assert.deepStrictEqual(mk.readGivenBack(build), { station: 'Build', need: 'large', words: null, points: '1.00' });
   const nothingBuilt = gb.givenBackComment({ where: 'build', need: 'large', built: null, points: 1, repoName: 'r', number: 9, release: '1.0.0' });
   assert.strictEqual(mk.readGivenBack(nothingBuilt).station, 'Build', 'nothing built at Build is still the Build form');
+});
+
+test('AC3.1: the Build large form names its cause', () => {
+  const c = gb.givenBackComment({ where: 'build', need: 'large', words: 'the plan needs more than 10 tasks', built: 'x', points: 1, repoName: 'r', number: 9, release: '1.0.0' });
+  const lines = c.split('\n');
+  assert.strictEqual(lines[0], 'The engine gives this item back: the plan needs more than 10 tasks.');
+  assert.strictEqual(lines[1], "  Built, in the builder's words and not checked: x");
+  assert.strictEqual(lines[2], '  Spent 1.00 points. The engine has released its claim.');
+  assert.deepStrictEqual(mk.readGivenBack(c), { station: 'Build', need: 'large', words: null, points: '1.00' });
+  // an ending written before its words were kept (words undefined) reads as the old sentence
+  assert.strictEqual(gb.givenBackComment({ where: 'build', need: 'large', built: null, points: 1, repoName: 'r', number: 9, release: '1.0.0' }).split('\n')[0], 'The engine gives this item back: a build visit ended at the ceiling and the planner has no split left.');
 });
 
 test('a large give-back at Plan ends the run with given back at Plan: large; at Build it stays given back at Build: proved large', (t) => {

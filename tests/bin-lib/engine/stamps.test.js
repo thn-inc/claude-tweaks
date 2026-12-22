@@ -16,7 +16,7 @@ const ROOT = path.join(__dirname, '..', '..', '..');
 const BAR_TEXT = readText(path.join(ROOT, 'plugin/engine/bar.json'));
 const BAR = readBar(BAR_TEXT).bar;
 const COMMITTED = readText(path.join(ROOT, 'plugin/engine/scored.json'));
-const RULE = { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 2 };
+const RULE = { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 3 };
 
 const run = (passes, { of = 12, items = 'medium', date = '2026-12-12', points = 6.1 } = {}) => ({ date, items, of, passes, points });
 const against = (passes, of = 12) => ({ route: 'small', hash: 'a'.repeat(64), passes, date: '2026-12-11', of, points: 3.7, median: 0.31, ceilings: 9 });

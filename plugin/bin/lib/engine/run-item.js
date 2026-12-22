@@ -322,7 +322,7 @@ async function planPhase(s, cp) {
   if (cp.route === 'medium') {
     const split = atBuildSplit(s, cp);
     if (split.where === 'build') {
-      return giveBack.giveBack(s, cp, { ...split, need: 'large', words: planCheck.largeWords('no-split-left', s.proc, 'build'), spent: giveBack.spentOf(s), route: cp.route });
+      return giveBack.giveBack(s, cp, { ...split, need: 'large', words: planCheck.largeWords('no-renumber', s.proc, 'build'), spent: giveBack.spentOf(s), route: cp.route });
     }
   }
   const step = planMod.planStep(s.proc);
@@ -421,7 +421,7 @@ function planCheckPhase(s, cp) {
     mv(s, {}, F('given-back'));
     return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), { where, need, words, spent: giveBack.spentOf(s), built, route: cp.route });
   };
-  const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-split-left', s.proc, 'build') }, 'build');
+  const noRenumber = () => givenBack({ need: 'large', words: planCheck.largeWords('no-renumber', s.proc, 'build') }, 'build');
   // the tasks a split of task n in place made: n to n + (the plan's count - the count it was split from)
   const madeBySplit = (m) => m >= tasks.split.n && m <= tasks.split.n + plan.tasks.length - tasks.split.of;
   switch (verdict.kind) {
@@ -430,8 +430,9 @@ function planCheckPhase(s, cp) {
       mv(s, { last: { ...PLAN_CHECK, try: 1 }, ends: [], restarts: without(cp.restarts, [keyOf(PLAN_WRITE), keyOf(PLAN_SPLIT), 'silences']), planEnds: undefined }, F('passed'));
       return null; // the next phase is `task` (One task a visit)
     case 'split':
-      // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan
-      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc, backTo));
+      // no split left is decided here, not in checkPlan: checkPlan reads no splits count (the checkpoint's), only the plan.
+      // The split was asked because a task does not fit a visit: the Plan sentence, given back at `backTo` all the same
+      if (planCheck.noSplitLeft(cp.splits, s.proc)) return givenBack(planCheck.givingBack({ kind: 'give-back-large', cause: 'no-split-left' }, s.proc, 'plan'));
       if (atBuild && !madeBySplit(verdict.tasks[0])) return noRenumber();
       planCheck.startSplit(s, cp, verdict.tasks[0], { event: F('split') });
       return null;
@@ -475,7 +476,7 @@ async function splitPhase(s, cp) {
   const doneWhen = planMod.doneWhenLines(admitted.issue.body);
   const tooLarge = (line) => {
     s.say(`${stepColumn(PLAN_SPLIT)}too large to start · ${line}`);
-    return giveBack.giveBack(s, cp, { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit is too large to start', spent: giveBack.spentOf(s), route: cp.route });
+    return giveBack.giveBack(s, cp, { ...atBuildSplit(s, cp), need: 'large', words: planCheck.largeWords('split-too-large', s.proc), spent: giveBack.spentOf(s), route: cp.route });
   };
   const material = checkpoint.readMaterial(s.itemDir);
   const lastRefused = material === null ? undefined : material.splitRefused; // the last split try's refused reasons, dropped once a split passes (judgeSplit)
@@ -733,11 +734,12 @@ function judgePlan(s, cp, r, ends) {
 
 // The split's end (plan.js splitEnd): `ends` are the split's own ends. A passed split writes the changed plan to plan.json,
 // scrubbed, before the closing move (a kill between the two is finished by recoverRestart, which reads the changed plan by splitFrom), and uses one of the item's splits, even when the reply left the task as it was; the plan
-// check reads the plan again next. A ceiling gives the item back at Plan as large, at once.
+// check reads the plan again next. A ceiling gives the item back as large at once: at Plan, or at Build during a Build-time split with tasks built (atBuildSplit),
+// with the words largeWords('split-ceiling').
 function judgeSplit(s, cp, r, ends) {
   const end = planMod.splitEnd(r);
   if (end.early) return end.early;
-  if (end.ceiling) return { givesBack: { ...atBuildSplit(s, cp), need: 'large', words: 'the split visit ended at the ceiling', route: cp.route } };
+  if (end.ceiling) return { givesBack: { ...atBuildSplit(s, cp), need: 'large', words: planCheck.largeWords('split-ceiling', s.proc), route: cp.route } };
   if (end.passed) {
     const changed = end.plan;
     planMod.writePlan(s.itemDir, planMod.scrubPlan(changed, s.scrub));
@@ -993,7 +995,7 @@ async function taskPhase(s, cp) {
   if (!task) throw checkpoint.named('CHECKPOINT_INVALID', `task ${n} is not in plan.json`);
   const named = taskLine({ n, of, title: task.title });
   const last = cp.ends[cp.ends.length - 1];
-  if (last && last.outcome === 'ceiling' && last.reason === 'context') return splitPath(s, cp, n);
+  if (last && last.outcome === 'ceiling' && last.reason === 'context') return splitPath(s, cp, n, { trigger: 'ceiling' });
   const verdict = tries.afterEnds({ ends: cp.ends, silences: cp.restarts.silences || 0, tries: step.tries });
   if (verdict.kind === 'fault') return silenceFault(s, cp, TASK);
   if (verdict.kind === 'gap') {
@@ -1007,7 +1009,7 @@ async function taskPhase(s, cp) {
       const p = judgeTry.partialSplitEnd(cp.ends);
       if (p) {
         s.say(`${stepColumn(TASK)}partial card twice → task ${n} goes to the planner's split`);
-        return splitPath(s, cp, n, { workLeft: p.open });
+        return splitPath(s, cp, n, { workLeft: p.open, trigger: 'partial' });
       }
     }
     return hold(s, {
@@ -1050,10 +1052,10 @@ async function taskPhase(s, cp) {
   let input;
   try { input = taskMod.taskInput({ proc: s.proc, shared, task, material }); } catch (err) {
     // the task's own plan entry over its limit is a visit that cannot be sent, never smaller on a later pass: split as one that does not fit
-    if (err && err.code === taskMod.TASK_OVER) return splitPath(s, cp, n);
+    if (err && err.code === taskMod.TASK_OVER) return splitPath(s, cp, n, { trigger: 'fit' });
     return waitSetup(s, messageOf(err), TASK, pick ? { account: pick.account } : {});
   }
-  if (!taskMod.sizeTaskVisit({ proc: s.proc, input }).fits) return splitPath(s, cp, n);
+  if (!taskMod.sizeTaskVisit({ proc: s.proc, input }).fits) return splitPath(s, cp, n, { trigger: 'fit' });
   if (await stopped(s.signal)) return interruptedEnd(s);
   const installed = await buildInstall(s, pick, tryNo, TASK);
   if (installed !== undefined) return installed;
@@ -1071,7 +1073,9 @@ async function taskPhase(s, cp) {
 // no split left, the item is given back as large at Build, naming the tasks built; no hold. A split is not a trip.
 // A partial card's Open text (`workLeft`) is written to material.json first, cut to WORK_LEFT_MAX: a kill before splitTask's move
 // reruns into this same split with the same text, and splitPhase hands it to the planner. Without `workLeft` any left in material.json is dropped.
-async function splitPath(s, cp, n, { workLeft } = {}) {
+// `trigger` is what asked the split: 'ceiling' (the visit ended at the context ceiling), 'fit' (a visit that does not fit) or
+// 'partial' (two partial ends, which reach here only with a split left); a give-back words no split left by it.
+async function splitPath(s, cp, n, { workLeft, trigger } = {}) {
   const plan = writtenPlan(s);
   const tasks = checkpoint.tasksOf(cp);
   if (typeof workLeft === 'string' && workLeft !== '') {
@@ -1082,7 +1086,7 @@ async function splitPath(s, cp, n, { workLeft } = {}) {
   if (verdict === null) return null;
   if (verdict.kind !== 'give-back-large') throw new Error(`splitTask: ${verdict.kind} is not a verdict the task split knows`);
   return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), {
-    where: 'build', need: 'large', words: planCheck.largeWords(verdict.cause, s.proc, 'build'), spent: giveBack.spentOf(s),
+    where: 'build', need: 'large', words: planCheck.splitWords(verdict.cause, s.proc, trigger), spent: giveBack.spentOf(s),
     built: builtWords(tasks, plan), route: 'medium',
   });
 }

@@ -482,7 +482,7 @@ test('AC14.1: no flag behaves as today and writes the stamp when every item ran'
 });
 
 const stampOf = (root) => JSON.parse(fs.readFileSync(path.join(root, STAMP_PATH), 'utf8'));
-const REFUSAL = 'The medium route has had its 2 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.';
+const REFUSAL = 'The medium route has had its 3 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.';
 const mrun = (passes) => ({ date: '2026-12-12', items: 'medium', of: 12, passes, points: 6.1 });
 const under = (attempt, hash) => ({ hash: hash.repeat(64), scored: [], files: {}, runs: [mrun(10), mrun(8)], attempt, against: { route: 'small', hash: 'a'.repeat(64), passes: 3 } });
 const MEDIUM = ['schedule', 'build', 'test', 'review', 'merge', 'accept'];
@@ -491,11 +491,11 @@ function seedStamp(root, stamp) {
   return fs.readFileSync(path.join(root, STAMP_PATH));
 }
 
-test('AC16.1: the refusal of a third attempt happens before the fake scoreItem is called once', async () => {
+test('AC16.1: the refusal of a fourth attempt happens before the fake scoreItem is called once', async () => {
   let scored = 0;
   const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
   withRoutes(s.root, { medium: MEDIUM });
-  const before = seedStamp(s.root, { routes: {}, history: { medium: [under(1, 'c'), under(2, 'd')] } });
+  const before = seedStamp(s.root, { routes: {}, history: { medium: [under(1, 'c'), under(2, 'd'), under(3, 'e')] } });
   assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 1);
   assert.equal(scored, 0);
   assert.ok(s.err.includes(REFUSAL));
@@ -504,15 +504,26 @@ test('AC16.1: the refusal of a third attempt happens before the fake scoreItem i
   assert.equal(s.out.length, 0);
 });
 
-test('AC16.2: the real third attempt is refused before scoring', async () => {
+test('AC16.2: the real fourth attempt is refused before scoring', async () => {
   let scored = 0;
   const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
   withRoutes(s.root, { medium: MEDIUM });
-  const before = seedStamp(s.root, { routes: { medium: under(2, 'd') }, history: { medium: [under(1, 'c')] } });
+  const before = seedStamp(s.root, { routes: { medium: under(3, 'e') }, history: { medium: [under(1, 'c'), under(2, 'd')] } });
   assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 1);
   assert.equal(scored, 0);
   assert.ok(s.err.includes(REFUSAL));
   assert.ok(fs.readFileSync(path.join(s.root, STAMP_PATH)).equals(before));
+});
+
+test('AC4.2: a third attempt is scored, not refused', async () => {
+  let scored = 0;
+  const s = setup({ scoreItem: async ({ item }) => { scored += 1; return { line: lineOf(item.name) }; } });
+  withRoutes(s.root, { medium: MEDIUM });
+  seedStamp(s.root, { routes: { medium: under(2, 'd') }, history: { medium: [under(1, 'c')] } });
+  assert.equal(await run([replaySet([1], { sizes: { 1: 'medium' } }), '--route', 'medium'], s.deps), 0);
+  assert.equal(scored, 1);
+  assert.ok(!s.err.includes(REFUSAL));
+  assert.equal(stampOf(s.root).routes.medium.attempt, 3);
 });
 
 test('a medium run on the files of the current entry is not refused and adds a run', async () => {

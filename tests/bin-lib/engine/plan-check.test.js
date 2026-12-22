@@ -8,7 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, largeWords, splitWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
 const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
 const { taskInput } = require('../../../plugin/bin/lib/engine/task');
 const { keyFileEntry } = require('../../../plugin/bin/lib/engine/visit-size');
@@ -23,18 +23,32 @@ const card = { screens: ['src/ui/**'], conventions: [] };
 const release = { protectedNames: ['.github/workflows'], stamps: { ok: false } };
 const check = (over = {}) => checkPlan({ proc, plan: aPlan(4), doneWhen: lines(4), card, planState: 'written', pathReason: noPath, sizeOfTask: fits, release, ...over });
 
-test('AC1.1: 9 tasks give back large, over-tasks', () => {
-  assert.deepStrictEqual(check({ plan: aPlan(9), doneWhen: lines(9) }), { kind: 'give-back-large', cause: 'over-tasks' });
+const LIMIT = proc.limits.medium.tasks;
+
+test('#7222 AC2.1: limits.medium.tasks is 10', () => {
+  assert.strictEqual(proc.limits.medium.tasks, 10);
 });
 
-test('AC1.2: 8 tasks do not', () => {
-  assert.notStrictEqual(check({ plan: aPlan(8), doneWhen: lines(8) }).kind, 'give-back-large');
+test('#7222 AC2.2: a plan of 10 tasks passes the plan check', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10) }), { kind: 'passed' });
 });
 
-test('#7024: the review notes\' tasks are not counted against the task limit; the planner\'s own ninth task still is', () => {
-  // 8 planner tasks and 2 tasks review notes made (a split of a note's task included)
-  assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10), noteTasks: [9, 10] }), { kind: 'passed' });
-  assert.deepStrictEqual(check({ plan: aPlan(10), doneWhen: lines(10), noteTasks: [10] }), { kind: 'give-back-large', cause: 'over-tasks' });
+test('#7222 AC2.2: 11 tasks are given back as large, over-tasks', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(11), doneWhen: lines(11) }), { kind: 'give-back-large', cause: 'over-tasks' });
+});
+
+test('AC1.1: one task past limits.medium.tasks gives back large, over-tasks', () => {
+  assert.deepStrictEqual(check({ plan: aPlan(LIMIT + 1), doneWhen: lines(LIMIT + 1) }), { kind: 'give-back-large', cause: 'over-tasks' });
+});
+
+test('AC1.2: limits.medium.tasks tasks do not', () => {
+  assert.notStrictEqual(check({ plan: aPlan(LIMIT), doneWhen: lines(LIMIT) }).kind, 'give-back-large');
+});
+
+test('#7024: the review notes\' tasks are not counted against the task limit; the planner\'s own task past it still is', () => {
+  // the limit's planner tasks and 2 tasks review notes made (a split of a note's task included)
+  assert.deepStrictEqual(check({ plan: aPlan(LIMIT + 2), doneWhen: lines(LIMIT + 2), noteTasks: [LIMIT + 1, LIMIT + 2] }), { kind: 'passed' });
+  assert.deepStrictEqual(check({ plan: aPlan(LIMIT + 2), doneWhen: lines(LIMIT + 2), noteTasks: [LIMIT + 2] }), { kind: 'give-back-large', cause: 'over-tasks' });
 });
 
 test('AC2.1: planState ceiling gives back large, plan-ceiling', () => {
@@ -117,12 +131,34 @@ test('largeWords: no-split-left names the Plan sentence at plan and the Build se
   assert.strictEqual(largeWords('over-tasks', three, 'build'), 'the plan needs more than 3 tasks');
   assert.strictEqual(largeWords('plan-ceiling', proc, 'build'), 'the plan visit ended at the ceiling');
   assert.strictEqual(largeWords('plan-too-large', proc), 'the plan visit is too large to start');
-  assert.deepStrictEqual(Object.fromEntries(LARGE_CAUSES.map((c) => [c, largeWords(c, proc)])), {
-    'over-tasks': 'the plan needs more than 8 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling',
+  assert.deepStrictEqual(Object.fromEntries(LARGE_CAUSES.map((c) => [c, largeWords(c, proc, c === 'no-renumber' ? 'build' : 'plan')])), {
+    'over-tasks': 'the plan needs more than 10 tasks', 'plan-ceiling': 'the plan visit ended at the ceiling',
     'plan-too-large': 'the plan visit is too large to start', 'no-split-left': 'a task does not fit a visit and the planner has no split left',
+    'no-renumber': 'the plan would change around the tasks already built',
+    'split-ceiling': 'the split visit ended at the ceiling', 'split-too-large': 'the split visit is too large to start',
   });
   assert.throws(() => largeWords('huge', proc), { message: 'largeWords: huge is not a state the plan check knows; add it to the closed set' });
   assert.throws(() => largeWords('no-split-left', proc, 'merge'), { message: 'largeWords: merge is not a state the plan check knows; add it to the closed set' });
+});
+
+test('splitWords: a ceiling trigger takes the Build sentence, a fit or partial trigger the Plan sentence; other causes read the same', () => {
+  assert.strictEqual(splitWords('no-split-left', proc, 'ceiling'), 'a build visit ended at the ceiling and the planner has no split left');
+  assert.strictEqual(splitWords('no-split-left', proc, 'fit'), 'a task does not fit a visit and the planner has no split left');
+  assert.strictEqual(splitWords('no-split-left', proc, 'partial'), 'a task does not fit a visit and the planner has no split left');
+  for (const trigger of ['ceiling', 'fit', 'partial']) assert.strictEqual(splitWords('over-tasks', proc, trigger), 'the plan needs more than 10 tasks');
+});
+
+test('AC3.1: largeWords no-renumber names the built tasks, never no split left', () => {
+  assert.strictEqual(largeWords('no-renumber', proc, 'build'), 'the plan would change around the tasks already built');
+  assert.doesNotMatch(largeWords('no-renumber', proc, 'build'), /no split left/);
+  assert.ok(LARGE_CAUSES.includes('no-renumber'));
+  assert.throws(() => largeWords('no-renumber', proc, 'plan'), { message: 'largeWords: plan is not a state the plan check knows; add it to the closed set' });
+  assert.throws(() => largeWords('no-renumber', proc), { message: 'largeWords: plan is not a state the plan check knows; add it to the closed set' });
+  // the split visit's own ends read the same whatever station gives the item back
+  for (const where of [undefined, 'plan', 'build']) {
+    assert.strictEqual(largeWords('split-ceiling', proc, where), 'the split visit ended at the ceiling');
+    assert.strictEqual(largeWords('split-too-large', proc, where), 'the split visit is too large to start');
+  }
 });
 
 test('AC5.1: needs network gives back', () => {
@@ -165,7 +201,7 @@ test('the order: large before replan before path before need before split', () =
     const plan = aPlan(count, { 1: { files: screen ? ['src/ui/x.tsx'] : ['src/a.js'], needs: need ? [{ word: 'tool', words: 'a new tool', doneWhen: [] }] : [] }, 2: files ? { files: [] } : {}, 3: doneWhen ? { doneWhen: [2] } : {} });
     return check({ plan, doneWhen: lines(count), pathReason: door.pathReason, sizeOfTask });
   };
-  assert.deepStrictEqual(broken(9), { kind: 'give-back-large', cause: 'over-tasks' });
+  assert.deepStrictEqual(broken(proc.limits.medium.tasks + 1), { kind: 'give-back-large', cause: 'over-tasks' });
   assert.deepStrictEqual(broken(4), { kind: 'replan', missing: { doneWhen: [3], noFiles: [2] } });
   assert.deepStrictEqual(broken(4, { doneWhen: false, files: false }), { kind: 'give-back-path', task: 1, file: 'src/ui/x.tsx', reason: 'screen-path', words: 'a screen path' });
   assert.deepStrictEqual(broken(4, { doneWhen: false, files: false, screen: false }), { kind: 'give-back-need', task: 1, word: 'tool', words: 'a new tool' });

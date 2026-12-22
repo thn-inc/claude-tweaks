@@ -79,8 +79,9 @@ test('AC2: planInput orders the brief, the item, the done-when lines, the key fi
     conventions: [{ read: 'docs/c.md', text: 'CONV' }],
   });
   const at = (s) => r.text.indexOf(s);
-  assert.ok(at('BRIEF 30 8') === 0);
-  const order = ['BRIEF 30 8', 'BODY', '1. one', '#### a.js', '## Conventions', '#### docs/c.md'].map(at);
+  const head = `BRIEF 30 ${proc.limits.medium.tasks}`;
+  assert.ok(at(head) === 0);
+  const order = [head, 'BODY', '1. one', '#### a.js', '## Conventions', '#### docs/c.md'].map(at);
   assert.deepStrictEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(order.every((i) => i >= 0));
   assert.strictEqual(r.text.split('\n').filter((l) => l === 'Not in the working copy: gone.js').length, 1);
@@ -125,7 +126,7 @@ test("planInput hands the maintainer's note last, as a note part sized like the 
 test('planInput fills the brief with the limits a reply is refused for', () => {
   const r = plan.planInput({ proc, brief: '{turns} {tasks} {titleMax} {wordsMax} {planChars}', issue: 'I', doneWhen: [], keyFiles: [], conventions: [] });
   const { PLAN_TITLE_MAX, PLAN_WORDS_MAX } = require(path.join(LIB, 'shapes'));
-  assert.ok(r.text.startsWith(`30 8 ${PLAN_TITLE_MAX} ${PLAN_WORDS_MAX} ${proc.limits.medium.plan}\n`), r.text);
+  assert.ok(r.text.startsWith(`30 ${proc.limits.medium.tasks} ${PLAN_TITLE_MAX} ${PLAN_WORDS_MAX} ${proc.limits.medium.plan}\n`), r.text);
 });
 
 test('planInput: a missing text adds a missing part under its heading; none adds nothing', () => {

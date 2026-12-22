@@ -1084,7 +1084,7 @@ for (const [name, verdict] of [['a replan', { kind: 'replan', missing: { doneWhe
     t.mock.method(planCheckMod, 'checkPlan', () => verdict);
     const r = await runToTest(w);
     assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
-    assert.deepStrictEqual(seen.map(({ where, need, words, built }) => ({ where, need, words, built })), [{ where: 'build', need: 'large', words: 'a build visit ended at the ceiling and the planner has no split left', built: BUILT_WORDS }]);
+    assert.deepStrictEqual(seen.map(({ where, need, words, built }) => ({ where, need, words, built })), [{ where: 'build', need: 'large', words: planCheckMod.largeWords('no-renumber', proc, 'build'), built: BUILT_WORDS }]);
     const checked = w.events().filter((e) => e.kind === 'finished' && e.station === 'plan' && e.step === 'check');
     assert.deepStrictEqual(checked.map((e) => e.outcome), ['given-back']);
     assert.strictEqual(w.launches.length, 0, 'no planner and no task worker');
@@ -1098,6 +1098,7 @@ test('a split of a task the Build-time split made goes on with the split, and a 
   const atSplit = (s, cp) => (checkpointMod.phaseOf(cp) === 'split' ? { end: 'at-split', reason: null } : null);
   assert.strictEqual((await go(w, { deps: { beforeStep: atSplit } })).end, 'at-split');
   assert.deepStrictEqual([w.cp().splitting, w.cp().tasks.split], [3, { n: 2, of: 3 }]);
+  planCheckMod.checkPlan.mock.restore(); // a second mock over the first would leave the first in place after the test ends
   const seen = watchGiveBack(t);
   const w2 = await splitAtCheck(t);
   t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'give-back-need', task: 2, word: 'network', words: 'fetches a page' }));
@@ -1116,6 +1117,65 @@ test('a give-back-need during a Build-time split with tasks built posts a commen
   assert.match(posted[0].body, /gives this item back at Build/);
   assert.ok(posted[0].body.includes(BUILT_WORDS), posted[0].body);
   assert.ok(!/Nothing was built/.test(posted[0].body), posted[0].body);
+});
+
+const givenFirstLine = (w) => {
+  const posted = w.comments.filter((c) => /engine-given-back/.test(String(c.body)));
+  assert.strictEqual(posted.length, 1, JSON.stringify(w.comments));
+  return String(posted[0].body).split('\n')[0];
+};
+
+test('AC3.1: a Build-time split that leaves the plan over the task limit gives back naming the task limit, not no split left', async (t) => {
+  const seen = watchGiveBack(t);
+  // the task limit at the plan's own count: the split of task 2 into two halves leaves one task over it
+  const five = { ...proc, limits: { ...proc.limits, medium: { ...proc.limits.medium, tasks: 5 } } };
+  const w = await mediumAtCheck(t, { wider: true });
+  withReplies(w);
+  w.queue.push(edit('v1'), ceilingAt('context'), { reply: JSON.stringify(halves) });
+  let splits; // the checkpoint's count as the last step began: the give-back removes the item's folder
+  const r = await runToTest(w, { ctx: { process: five }, deps: { beforeStep: (s, cp) => { splits = cp.splits; return afterTest(s, cp); } } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  const words = planCheckMod.largeWords('over-tasks', five);
+  assert.deepStrictEqual(seen.map(({ where, need, words: w2, built }) => ({ where, need, words: w2, built })), [{ where: 'build', need: 'large', words, built: 'task 1 ("the step 1")' }]);
+  assert.strictEqual(givenFirstLine(w), `The engine gives this item back: ${words}.`);
+  assert.strictEqual(splits, 1, 'a split remains');
+  assert.ok(five.limits.medium.splits > 1);
+});
+
+test('AC3.1: a Build-time split the plan check cannot renumber gives back as no-renumber', async (t) => {
+  const seen = watchGiveBack(t);
+  const w = await splitAtCheck(t);
+  t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'replan', missing: { doneWhen: [], noFiles: [3] } }));
+  const r = await runToTest(w);
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  const words = planCheckMod.largeWords('no-renumber', proc, 'build');
+  assert.deepStrictEqual(seen.map((o) => [o.where, o.words]), [['build', words]]);
+  assert.strictEqual(givenFirstLine(w), `The engine gives this item back: ${words}.`);
+  assert.doesNotMatch(givenFirstLine(w), /no split left/);
+});
+
+test('AC3.1: a plan check split with no split left during a Build-time split gives back at Build naming the fit', async (t) => {
+  const seen = watchGiveBack(t);
+  const w = await splitAtCheck(t);
+  const one = { ...proc, limits: { ...proc.limits, medium: { ...proc.limits.medium, splits: 1 } } };
+  t.mock.method(planCheckMod, 'checkPlan', () => ({ kind: 'split', tasks: [3] }));
+  const r = await runToTest(w, { ctx: { process: one } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  assert.deepStrictEqual(seen.map((o) => [o.where, o.words, o.built]), [['build', planCheckMod.largeWords('no-split-left', one, 'plan'), BUILT_WORDS]]);
+});
+
+test('AC3.1: a task visit that does not fit, with no split left, gives back naming the fit, not the ceiling', async (t) => {
+  const taskMod = require(path.join(LIB, 'engine', 'task'));
+  t.mock.method(taskMod, 'sizeTaskVisit', () => ({ fits: false }));
+  const seen = watchGiveBack(t);
+  const none = { ...proc, limits: { ...proc.limits, medium: { ...proc.limits.medium, splits: 0 } } };
+  const w = await mediumAtCheck(t, { wider: true });
+  const r = await runToTest(w, { ctx: { process: none } });
+  assert.deepStrictEqual([r.end, r.need], ['given-back', 'large'], JSON.stringify(r));
+  assert.strictEqual(w.launches.length, 0);
+  const words = planCheckMod.largeWords('no-split-left', none, 'plan');
+  assert.deepStrictEqual(seen.map((o) => [o.where, o.words, o.built]), [['build', words, null]]);
+  assert.strictEqual(givenFirstLine(w), `The engine gives this item back: ${words}.`);
 });
 
 test('a task whose done-when is already met ends done with no edit: nothing is committed and its own Test decides', async (t) => {
