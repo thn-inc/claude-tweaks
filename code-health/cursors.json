@@ -334,5 +334,9 @@
   "plugin/bin/lib/run-liveness": {
     "lastSweptMs": 1794452963512,
     "lastHash": "f585d1fb63a314fa9f3acc282fc99a00d028a36d"
+  },
+  "plugin/bin/lib/accept": {
+    "lastSweptMs": 1797908852591,
+    "lastHash": "4ec7aab681d0d60630a0e92972d211ce5579a79e"
   }
 }

@@ -1,24 +1,6 @@
 [
   {
     "runId": "codehealth-2026-07-20-skills-sweep",
-    "runAt": "2026-07-20T04:52:45.644Z",
-    "fingerprints": [
-      "codehealth-c6921089",
-      "codehealth-5d4f02ff",
-      "codehealth-3f6a0111",
-      "codehealth-e4f301b8",
-      "codehealth-da9472a4",
-      "codehealth-27a1202e",
-      "codehealth-7ef244fc",
-      "codehealth-b5da64de",
-      "codehealth-e4d81619",
-      "codehealth-8ca41704",
-      "codehealth-4cde1517",
-      "codehealth-db8fb994"
-    ]
-  },
-  {
-    "runId": "codehealth-2026-07-20-skills-sweep",
     "runAt": "2026-07-20T04:52:58.076Z",
     "fingerprints": [
       "codehealth-fa67ba8b",
@@ -576,6 +558,11 @@
   {
     "runId": "2026-11-12T030922Z-code-health-run-liveness",
     "runAt": "2026-11-12T03:09:23.213Z",
+    "fingerprints": []
+  },
+  {
+    "runId": "2026-12-22T03:07:31Z",
+    "runAt": "2026-12-22T03:07:32.254Z",
     "fingerprints": []
   }
 ]
