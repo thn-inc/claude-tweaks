@@ -113,6 +113,7 @@ files:
 ## Origin
 
 Built by record #6390 (factory v7 slice 2, storyboard 1's scoring task). Record #7008 (factory v7 slice 4, walk 0's score) added the pass per item, the trips back, the merged change's own tests, `--route`/`--items` and the score block. Record #7016 (factory v7 slice 4, the limits table and the Needs line) added `--wider`, so the small route is scored with and without the Needs lines, and the sandbox-refusal trip. Record #7007 (factory v7 slice 4) added `tools/engine-replay-set.js`, which builds the 12 medium items' folders, `size` file included, by the rule fixed on 2026-12-11. Record #7009 gave each route its own stamp, the bar and the attempts.
+- Updated by #7222 (run `2026-12-22T070505-spec-7222`): a line given back by the plan check or a split carries `givenBackWords`, the engine's own words for the cause, and the medium route may spend 3 scored attempts.
 - Updated by #7021 (Planner visit and its plan): the medium route replays the plan station.
 - Updated by #7022 (Plan check and the planner split): on the medium route the plan check and the planner split run after the plan station, and an item the check gives back at Plan carries `givenBack`.
 - Updated at wrap-up of #7024 (run `2026-12-14T124118-spec-7024`): the medium route's Review read is sized and cut at whole files, each review note is made a task with one read of its fix, and step 4 lists the medium route's Review reasons for an item that could not run.
