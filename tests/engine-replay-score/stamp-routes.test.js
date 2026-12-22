@@ -16,7 +16,7 @@ const {
 const REPO = path.join(__dirname, '..', '..');
 const BAR = readBar(readText(path.join(REPO, 'plugin/engine/bar.json'))).bar;
 const ROWS = { small: ROUTE_ROWS.small, medium: { files: ['plugin/engine/briefs/plan.md'], dirs: [] } };
-const REFUSAL = 'The medium route has had its 2 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.';
+const REFUSAL = 'The medium route has had its 3 scored attempts and met its bar in neither. Medium items stay with the session lane in this order.';
 
 const PROCESS = {
   version: 1,
@@ -275,7 +275,11 @@ test('a medium stamp with no small run on the medium items freezes against null 
   assert.equal(s.routes.medium.verdict, 'under its bar');
 });
 
-test('AC4.2: the real third attempt is refused', () => {
+test('AC4.1: bar.json medium.attempts is 3 and the bar is otherwise unchanged', () => {
+  assert.deepEqual(BAR.medium, { passes: 9, of: 12, fixed: '2026-12-11', beats: 'small', attempts: 3 });
+});
+
+test('AC4.2: a third medium attempt on changed files is accepted', () => {
   const root = fixtureRoot();
   let s = record(null, 'medium', run(10), state(root, 'medium'));
   s = record(s, 'medium', run(8), state(root, 'medium'));
@@ -289,18 +293,24 @@ test('AC4.2: the real third attempt is refused', () => {
   assert.equal(verdictOf(s), 'under its bar');
   assert.equal(attemptRefusal(s, { route: 'medium', state: second, bar: BAR }), null);
   appendTo(root, 'plugin/engine/briefs/plan.md');
-  assert.equal(attemptRefusal(s, { route: 'medium', state: state(root, 'medium'), bar: BAR }), REFUSAL);
+  const third = state(root, 'medium');
+  assert.equal(attemptRefusal(s, { route: 'medium', state: third, bar: BAR }), null);
+  s = record(s, 'medium', run(10), third);
+  assert.equal(s.routes.medium.attempt, 3);
+  assert.equal(s.history.medium.length, 2);
 });
 
-test('AC4.1: with two earlier medium stamps under their bar, a new medium state is refused', () => {
+test('AC4.3: a fourth attempt after three misses is refused', () => {
   const root = fixtureRoot();
   const st = state(root, 'medium');
   const under = (attempt) => ({ hash: 'c'.repeat(64), scored: [], files: {}, runs: [run(10), run(8)], attempt, against: { route: 'small', hash: 'a'.repeat(64), passes: 3 } });
-  const stamps = { v: 2, routes: {}, history: { medium: [under(1), under(2)] } };
+  const stamps = { v: 2, routes: {}, history: { medium: [under(1), under(2), under(3)] } };
   assert.equal(attemptRefusal(stamps, { route: 'medium', state: st, bar: BAR }), REFUSAL);
+  const real = { v: 2, routes: { medium: under(3) }, history: { medium: [under(1), under(2)] } };
+  assert.equal(attemptRefusal(real, { route: 'medium', state: st, bar: BAR }), REFUSAL);
   const current = { ...stamps, routes: { medium: { hash: st.hash, scored: st.scored, files: st.files, runs: [run(10)] } } };
   assert.equal(attemptRefusal(current, { route: 'medium', state: st, bar: BAR }), null);
-  const met = { ...stamps, history: { medium: [under(1), { ...under(2), runs: [run(10), run(9)] }] } };
+  const met = { ...stamps, history: { medium: [under(1), under(2), { ...under(3), runs: [run(10), run(9)] }] } };
   assert.equal(attemptRefusal(met, { route: 'medium', state: st, bar: BAR }), null);
   assert.equal(attemptRefusal(stamps, { route: 'small', state: state(root, 'small'), bar: BAR }), null);
   assert.equal(attemptRefusal(null, { route: 'medium', state: st, bar: BAR }), null);
