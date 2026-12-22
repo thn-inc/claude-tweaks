@@ -74,6 +74,7 @@ files:
   - On a current release, the session queue's pull counting a given-back small item in `left for the engine`.
 
 ## Origin
+- Updated during the build of #7222 (run `2026-12-22T070505-spec-7222`): step 1's Build large form names its cause on the first line, as the Plan form does, and a plan is given back as large past 10 tasks.
 - Updated during the build of #7116 (run `2026-12-15T054004-spec-7116`): step 3 says how a session's queue pull believes the given-back comment (an author with write access), and adds a red flag. `files:` adds `plugin/bin/lib/engine/admin-labels.js` and `plugin/bin/lib/dispatch/door-github.js`.
 - Updated at wrap-up of #7023 (run `2026-12-14T100426-spec-7023`): step 1 names the medium route's give-back as large at Build (the built tasks named by title) and the Build-time split's give-backs at Build.
 - Updated during the build of #7022 (run `2026-12-14T082322-spec-7022`): step 1 gives the Plan give-backs the plan check makes (large causes, a refused path as need `protected`, a need with its task), and two red flags; step 2 gives the run line `given back at Plan: large`. `files:` adds `plugin/bin/lib/engine/plan-check.js`.
