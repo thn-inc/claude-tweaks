@@ -8,7 +8,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', '..', '..', 'plugin', 'bin', 'lib');
 const shapes = require(path.join(LIB, 'engine', 'shapes'));
 const door = require(path.join(LIB, 'engine', 'door'));
-const { checkPlan, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
+const { checkPlan, largeWords, splitWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, givingBack, noSplitLeft } = require('../../../plugin/bin/lib/engine/plan-check');
 const { parseSplit } = require('../../../plugin/bin/lib/engine/plan');
 const { taskInput } = require('../../../plugin/bin/lib/engine/task');
 const { keyFileEntry } = require('../../../plugin/bin/lib/engine/visit-size');
@@ -139,6 +139,13 @@ test('largeWords: no-split-left names the Plan sentence at plan and the Build se
   });
   assert.throws(() => largeWords('huge', proc), { message: 'largeWords: huge is not a state the plan check knows; add it to the closed set' });
   assert.throws(() => largeWords('no-split-left', proc, 'merge'), { message: 'largeWords: merge is not a state the plan check knows; add it to the closed set' });
+});
+
+test('splitWords: a ceiling trigger takes the Build sentence, a fit or partial trigger the Plan sentence; other causes read the same', () => {
+  assert.strictEqual(splitWords('no-split-left', proc, 'ceiling'), 'a build visit ended at the ceiling and the planner has no split left');
+  assert.strictEqual(splitWords('no-split-left', proc, 'fit'), 'a task does not fit a visit and the planner has no split left');
+  assert.strictEqual(splitWords('no-split-left', proc, 'partial'), 'a task does not fit a visit and the planner has no split left');
+  for (const trigger of ['ceiling', 'fit', 'partial']) assert.strictEqual(splitWords('over-tasks', proc, trigger), 'the plan needs more than 10 tasks');
 });
 
 test('AC3.1: largeWords no-renumber names the built tasks, never no split left', () => {

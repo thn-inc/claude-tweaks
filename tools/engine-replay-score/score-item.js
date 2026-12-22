@@ -473,7 +473,7 @@ function taskBuilds({ ctx, name, itemDir, workDir, github, base, proc, projectCa
   // Reached by a context ceiling, a visit that does not fit, or (#7216) two partial ends with a split left, `workLeft` being that card's Open text;
   // `trigger` is what asked it ('ceiling', 'fit' or 'partial'). Every give-back ends as `{ givenBack: 'large', words }`, the words the engine's give-back act is handed.
   const splitPath = async (n, workLeft, trigger) => {
-    if (planCheck.noSplitLeft(splits, proc)) return { givenBack: 'large', words: planCheck.largeWords('no-split-left', proc, trigger === 'ceiling' ? 'build' : 'plan') };
+    if (planCheck.noSplitLeft(splits, proc)) return { givenBack: 'large', words: planCheck.splitWords('no-split-left', proc, trigger) };
     const of = plan.tasks.length;
     const sp = await splitTries({ ctx: planStation.splitCtx, itemDir, workDir, plan, n, doneWhen: planStation.doneWhen, proc, signal, scrub: planStation.scrub, workLeft });
     splitBlocks.push({ tokens: sp.tokens });

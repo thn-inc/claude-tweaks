@@ -57,6 +57,13 @@ function largeWords(cause, proc, where = 'plan') {
   }
 }
 
+// The words a give-back during a task split carries, one mapping for run-item's splitPath and the replay harness's splitPath alike:
+// a split asked because the visit ended at the context ceiling takes Build's sentence, one asked because a visit does not fit
+// takes Plan's. A 'partial' trigger takes Plan's too, but never prints no-split-left: two partial ends ask a split only with one left.
+function splitWords(cause, proc, trigger) {
+  return largeWords(cause, proc, trigger === 'ceiling' ? 'build' : 'plan');
+}
+
 // The need and words a give-back verdict carries to the give-back act, one mapping for run-item's planCheckPhase and the replay
 // harness's planCheckTries alike: a large cause takes its Plan sentence, a path the door's words after the file, a need the
 // planner's words and its task. Any other verdict is refused. -> { need, words }
@@ -175,4 +182,4 @@ function splitTask(s, cp, n) {
   return null;
 }
 
-module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };
+module.exports = { checkPlan, givingBack, noSplitLeft, largeWords, splitWords, LARGE_CAUSES, taskVisitParts, sizeOfTaskFor, replanOf, PLAN_STATES, startSplit, splitTask };

@@ -1086,7 +1086,7 @@ async function splitPath(s, cp, n, { workLeft, trigger } = {}) {
   if (verdict === null) return null;
   if (verdict.kind !== 'give-back-large') throw new Error(`splitTask: ${verdict.kind} is not a verdict the task split knows`);
   return giveBack.giveBack(s, checkpoint.readCheckpoint(s.itemDir), {
-    where: 'build', need: 'large', words: planCheck.largeWords(verdict.cause, s.proc, trigger === 'ceiling' ? 'build' : 'plan'), spent: giveBack.spentOf(s),
+    where: 'build', need: 'large', words: planCheck.splitWords(verdict.cause, s.proc, trigger), spent: giveBack.spentOf(s),
     built: builtWords(tasks, plan), route: 'medium',
   });
 }
