@@ -268,5 +268,8 @@
   },
   "doc:decisions/0028-write-gate-recognises-shapes-and-denies-the-unreadable": {
     "lastAuditedMs": 1797833664576
+  },
+  "doc:decisions/0035-acceptance-verdicts-are-a-revocation-input-only": {
+    "lastAuditedMs": 1798092730039
   }
 }

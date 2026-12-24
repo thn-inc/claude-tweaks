@@ -1,12 +1,5 @@
 [
   {
-    "runId": "2026-08-12T06:20:05.701Z",
-    "runAt": "2026-08-12T06:20:06.435Z",
-    "fingerprints": [
-      "docshealth-015b3320"
-    ]
-  },
-  {
     "runId": "2026-08-13T06:20:45.043Z",
     "runAt": "2026-08-13T06:20:46.109Z",
     "fingerprints": [
@@ -539,5 +532,10 @@
     "fingerprints": [
       "docshealth-1d9e5de3"
     ]
+  },
+  {
+    "runId": "2026-12-24T06:12:09.289Z",
+    "runAt": "2026-12-24T06:12:09.710Z",
+    "fingerprints": []
   }
 ]
