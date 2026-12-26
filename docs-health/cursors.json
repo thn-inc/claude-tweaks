@@ -271,5 +271,8 @@
   },
   "doc:decisions/0035-acceptance-verdicts-are-a-revocation-input-only": {
     "lastAuditedMs": 1798092730039
+  },
+  "doc:decisions/0036-evals-harness-and-benchmark-workflow-deleted": {
+    "lastAuditedMs": 1798265473626
   }
 }
