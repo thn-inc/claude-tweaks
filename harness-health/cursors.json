@@ -402,5 +402,9 @@
   "skill:plugin-workflow-script": {
     "lastAuditedSha": null,
     "lastAuditedMs": 1798175973248
+  },
+  "skill:skill-prose-human-ask-addition": {
+    "lastAuditedSha": null,
+    "lastAuditedMs": 1798262212666
   }
 }
