@@ -3623,6 +3623,26 @@ function ambiguousTargetWord(info, raw, from) {
   return fields;
 }
 
+// #4211: the ambiguity of the word kept when its token is cut at a bare `>` (`cut` > 0 in the
+// substituted token; -1 or 0 means no cut). A reference after the cut belongs to the re-scanned
+// rest, so it does not make the kept piece ambiguous; the earlier redirect is still opened.
+function ambiguousCutWord(info, raw, cut) {
+  if (!info || typeof raw !== 'string') return null;
+  if (cut > 0) {
+    const rc = raw.indexOf('>', 1);
+    if (rc !== -1) return info.at >= rc ? null : ambiguousTargetWord(info, raw.slice(0, rc), 0);
+  }
+  return ambiguousTargetWord(info, raw, 0);
+}
+
+// #4211: the index of the first bare `>` after the first character of a word whose span kinds are
+// known (-1 when none, or when the kinds are not known).
+function bareGtAfterStart(tok, kinds) {
+  if (!kinds || typeof tok !== 'string') return -1;
+  for (let j = 1; j < tok.length; j += 1) if (tok[j] === '>' && kinds[j] === 'b') return j;
+  return -1;
+}
+
 // The redirection targets of one segment as values, before any cwd resolves them: the scan
 // above without its last step. bash-prefilter.js's hasFileRedirection reads them (#4281), and
 // fileWriteTargets builds its entries from them (writeTarget), so a word from a lost cwd keeps
@@ -3633,7 +3653,32 @@ function redirectRawTargets(t, quoting) {
   const kindsOf = quoting && quoting.spanKinds && maskArithmetic(quoting.raw, quoting.spanKinds);
   // The span kinds of token k when they still describe t[k] (no substitution rewrote it), else null.
   const kindsAt = (k) => (kindsOf && t[k] === quoting.raw[k] ? kindsOf[k] : null);
+  // #4211: the first bare `>` after the start of word token k (-1 when none). When a substitution
+  // rewrote the token its kinds are gone, but a `>` before the reference sits at the same index in
+  // the source, so it is found there (f12: `/main/leak>$V` with a whitespace-valued V).
+  const cutAt = (k) => {
+    const kk = kindsAt(k);
+    if (kk) return bareGtAfterStart(t[k], kk);
+    const info = amb ? amb.get(k) : null;
+    if (!kindsOf || typeof t[k] !== 'string' || typeof quoting.raw[k] !== 'string') return -1;
+    // f15: a value without whitespace leaves no ambiguity record, so the cut is trusted when the
+    // text up to it and the `>` itself survived the substitution unchanged.
+    const rc = bareGtAfterStart(quoting.raw[k], kindsOf[k]);
+    if (rc <= 0 || (info && rc >= info.at)) return -1;
+    if (t[k].slice(0, rc + 1) === quoting.raw[k].slice(0, rc + 1)) return rc;
+    // f33: a reference before the `>` changed the prefix (`ok$WT>/x`); one reference per token, so
+    // the `>` and all after it survived, and the cut is the same distance from the end.
+    const tailRaw = quoting.raw[k].slice(rc);
+    return t[k].endsWith(tailRaw) && t[k].length > tailRaw.length ? t[k].length - tailRaw.length : -1;
+  };
+  // #4211: the later targets of a chained redirect, flushed after the first (or after its drop).
+  let later = [];
+  // f33: the token index re-scanned after cutAt cut its word at a bare `>`. Its prefix was already
+  // consumed as the earlier redirect's word (a `$VAR` in it is fine), so the `>` is an operator.
+  let resumed = -1;
   for (let i = compoundBodyEnd(t, quoting); i < t.length; i += 1) {
+    out.push(...later);
+    later = [];
     let rawTarget = null;
     let targetKinds = null; // rawTarget's span kinds, when known (wordBeforeCloser)
     let plainFd = null; // the fd prefix of a plain `>` ('' when unprefixed); null for any other operator
@@ -3657,6 +3702,10 @@ function redirectRawTargets(t, quoting) {
       let opEnd = leadingRedirectOpEnd(raw, kinds, nest);
       const leading = opEnd !== null;
       if (!leading) opEnd = gluedRedirectOpEnd(raw, kinds, nest);
+      if (opEnd === null && resumed === i && !isNested(nest)) {
+        const rc = bareGtAfterStart(raw, kinds);
+        if (rc > 0) opEnd = rc + ((raw[rc + 1] === '>' || raw[rc + 1] === '|') && kinds[rc + 1] === 'b' ? 2 : 1);
+      }
       if (opEnd !== null) {
         // substituteVars rewrites at most one `$` reference per token, so exactly one
         // side of the operator changed: read the target from whichever side survived.
@@ -3666,6 +3715,72 @@ function redirectRawTargets(t, quoting) {
         else if (t[i].startsWith(head)) rawTarget = t[i].slice(head.length);
         else if (t[i].endsWith(tail)) rawTarget = tail;
         if (rawTarget === tail) targetKinds = kinds.slice(opEnd);
+        let split = false;
+        let takeNext = false;
+        let plainNext = false; // the next token follows a plain `>`/`>>`/`>|`, not `>&`: an fd-like word is a file
+        // #4211: a chained redirect (`a>b>c`, `2>/dev/null>x`) is one token; bash writes every
+        // target. Only a bare `>` splits (a quoted one is file text), and only before a bare `)`,
+        // which ends the word. The first piece stays the target below; each later one is its own.
+        // The cuts are found in the source (`kinds`), so a `$VAR` substituted into the target side
+        // (rawTarget differs from tail) maps back through the common prefix and suffix of the two.
+        if (rawTarget !== null) {
+          const rk = kinds.slice(opEnd);
+          const sub = rawTarget;
+          const delta = sub.length - tail.length;
+          let pre = 0;
+          while (pre < tail.length && pre < sub.length && tail[pre] === sub[pre]) pre += 1;
+          let suf = 0;
+          while (suf < tail.length - pre && suf < sub.length - pre && tail[tail.length - 1 - suf] === sub[sub.length - 1 - suf]) suf += 1;
+          const map = (x) => (x >= tail.length - suf ? x + delta : x);
+          const same = (a, b) => delta === 0 && sub === tail ? true : (b <= pre || a >= tail.length - suf);
+          const refInfo = amb ? amb.get(i) : null;
+          const cut = [];
+          for (let j = 0; j < tail.length; j += 1) {
+            if (rk[j] !== 'b') continue;
+            if (tail[j] === ')') break;
+            if (tail[j] !== '>') continue;
+            if (j > 0) cut.push(j);
+            // `>>` and `>|` are one operator: its second character is no further cut.
+            if ((tail[j + 1] === '>' || tail[j + 1] === '|') && rk[j + 1] === 'b') j += 1;
+          }
+          if (cut.length) {
+            const firstEnd = cut[0];
+            // #4248: a whitespace-valued reference makes only the piece it sits in ambiguous.
+            const ambigIn = (a, b) => (refInfo && refInfo.at >= opEnd + a && refInfo.at < opEnd + b
+              ? ambiguousTargetWord(refInfo, raw.slice(0, opEnd + b), opEnd + a) : null);
+            let from = firstEnd;
+            cut.slice(1).concat([tail.length]).forEach((end) => {
+              let s = from + 1;
+              if (s < end && (tail[s] === '>' || tail[s] === '|') && rk[s] === 'b') s += 1;
+              if (end > s) {
+                const wkinds = same(s, end) ? rk.slice(s, end) : null;
+                let w = wordBeforeCloser(sub.slice(map(s), map(end)), wkinds);
+                const pa = ambigIn(s, end);
+                if (pa !== null && pa !== 1) w = '';
+                else if (pa === 1) w = w.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+                const bareFirst = rk[s] === 'b';
+                // A later `>&file` after a plain `>` is the csh form that writes the file (as the
+                // ampOp branch below); only an fd dup (`2`, `-`) or nothing is dropped. After `>>`
+                // or `>|` (s skipped a character) a bare `&` is a syntax error: nothing is written.
+                if (w[0] === '&' && bareFirst && s === from + 1) {
+                  const rest = w.slice(1);
+                  if (rest !== '' && !isFdDupTarget(rest)) later.push(rest);
+                  // `x>ok>& file`: the token ends in `>&`, the word is the next token (f7).
+                  else if (rest === '' && end === tail.length && w === sub.slice(map(s), map(end))) takeNext = true;
+                } else if (w !== '' && !((w[0] === '(' || w[0] === '&') && bareFirst)) later.push(w);
+              } else if (end === tail.length) {
+                // `x>ok> /main/leak`, `x>ok>> f`: the token ends in a bare operator; the file is the next token (f9).
+                takeNext = true;
+                plainNext = true;
+              }
+              from = end;
+            });
+            rawTarget = sub.slice(0, map(firstEnd));
+            targetKinds = same(0, firstEnd) ? rk.slice(0, firstEnd) : null;
+            ambig = ambigIn(0, firstEnd);
+            split = true;
+          }
+        }
         // A plain `>` is not the second character of `>>` or `&>`. Its fd prefix is the
         // head's digits when the operator starts the token (`2>`, all bare there); a
         // glued word before it (`x2>`, `"2">`) is a word, not an fd.
@@ -3677,7 +3792,26 @@ function redirectRawTargets(t, quoting) {
         ampOp = raw[opEnd] === '&' && kinds[opEnd] === 'b';
         bareParen = raw[opEnd] === '(' && kinds[opEnd] === 'b';
         // #4248: a bare reference inside the glued target is an ambiguous redirect.
-        ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
+        if (!split) ambig = amb ? ambiguousTargetWord(amb.get(i), raw, opEnd) : null;
+        if (takeNext && t[i + 1] !== undefined) {
+          const first = rawTarget;
+          const firstAmbig = ambig;
+          i += 1; // the word of `>&` is the next token: consume it so it is not re-scanned
+          let nk = kindsAt(i);
+          let nTok = t[i];
+          // `x>ok>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned.
+          const nCut = cutAt(i);
+          const nAmbig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], nCut) : null;
+          if (nCut > 0) { nTok = nTok.slice(0, nCut); nk = nk ? nk.slice(0, nCut) : null; i -= 1; resumed = i + 1; }
+          let nw = wordBeforeCloser(nTok, nk);
+          if (nAmbig === 1) nw = nw.replace(/^[ \t\n]+|[ \t\n]+$/g, '');
+          const nParen = nk ? nk[0] === 'b' : false;
+          if (nw !== '' && nAmbig === null || nAmbig === 1 && nw !== '') {
+            if ((plainNext || !isFdDupTarget(nw)) && !(nw[0] === '(' && nParen)) later.push(nw);
+          }
+          rawTarget = first;
+          ambig = firstAmbig;
+        }
       }
     }
     if (rawTarget === null) continue;
@@ -3702,9 +3836,13 @@ function redirectRawTargets(t, quoting) {
       if (word === '') {
         if (rawTarget !== whole) continue; // `>&)`: the word ends at the closer, a syntax error
         i += 1; // consume the word token too, as above
-        ambig = amb ? ambiguousTargetWord(amb.get(i), quoting.raw[i], 0) : null;
         targetKinds = kindsAt(i);
-        word = t[i] === undefined ? undefined : wordBeforeCloser(t[i], targetKinds);
+        let wTok = t[i];
+        // `x>& f>g`: the word ends at a bare `>`; the rest is a redirect of its own, re-scanned (#4211).
+        const wCut = wTok === undefined ? -1 : cutAt(i);
+        ambig = amb ? ambiguousCutWord(amb.get(i), quoting.raw[i], wCut) : null;
+        if (wCut > 0) { wTok = wTok.slice(0, wCut); targetKinds = targetKinds ? targetKinds.slice(0, wCut) : null; i -= 1; resumed = i + 1; }
+        word = wTok === undefined ? undefined : wordBeforeCloser(wTok, targetKinds);
       } else if (targetKinds) targetKinds = targetKinds.slice(1);
       const stdout = plainFd === '' || Number(plainFd) === 1; // Number(null) is 0: not stdout
       if (word === undefined || !stdout || isFdDupTarget(word)) continue;
@@ -3720,6 +3858,7 @@ function redirectRawTargets(t, quoting) {
     }
     out.push(rawTarget);
   }
+  out.push(...later);
   return out;
 }
 

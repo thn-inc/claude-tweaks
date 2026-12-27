@@ -1417,16 +1417,14 @@ test('AC1.1 #4294: an expansion the prefix cannot see open, or a misread ANSI-C 
   assert.deepStrictEqual(fileWriteTargets('echo ${M:-`d}`\\ >x}', '/r'), [{ action: 'write', file: path.resolve('/r', 'x}') }]);
 });
 
-// A chained glued redirect resolves one joined name, as the plain word does at base (`echo foo>x>y` gives
-// `x>y`): bash 3.2, bash 5 and zsh write both files, so a later protected target is missed. `echo $M\ >ok>/main/leak`
-// writes `ok` in the cwd and `/main/leak`, and the scanner names the one cwd file `ok>/main/leak`. This is a
-// fail-open gap, tracked in #4328, that the escaped-blank rule inherits and does not widen.
-test('AC1.1 #4294: a chained glued redirect resolves one joined name, a tracked gap (#4328)', () => {
-  for (const [command, name] of [
-    ['echo $M\\ >x>y', 'x>y'], ['echo foo>x>y', 'x>y'],
-    ['echo $M\\ >ok>/main/leak', 'ok>/main/leak'], ['echo foo>ok>/main/leak', 'ok>/main/leak'],
+// A chained glued redirect resolves every target since #4211: bash 3.2, bash 5 and zsh write both files, so
+// `echo $M\ >ok>/main/leak` names `ok` in the cwd and `/main/leak`. (Was a tracked gap, #4328, pinned as one joined name.)
+test('AC1.1 #4294: a chained glued redirect resolves every target (#4211)', () => {
+  for (const [command, names] of [
+    ['echo $M\\ >x>y', ['x', 'y']], ['echo foo>x>y', ['x', 'y']],
+    ['echo $M\\ >ok>/main/leak', ['ok', '/main/leak']], ['echo foo>ok>/main/leak', ['ok', '/main/leak']],
   ]) {
-    assert.deepStrictEqual(fileWriteTargets(command, '/r'), [{ action: 'write', file: path.resolve('/r', name) }], command);
+    assert.deepStrictEqual(fileWriteTargets(command, '/r'), names.map((n) => ({ action: 'write', file: path.resolve('/r', n) })), command);
   }
 });
 
@@ -4527,4 +4525,59 @@ test('#4245: a heredoc body line ending in a backslash-newline inside && joins t
   const m = [{ action: 'copy', file: path.resolve('/M/b') }];
   assert.deepStrictEqual(fileWriteTargets('bash <<EOF\ncd /M &\\\n& cp x b\nEOF', '/r'), m);
   assert.deepStrictEqual(fileWriteTargets("bash <<'EOF'\ncd /M &\\\n& cp x b\nEOF", '/r'), m);
+});
+
+// #4211: a chained redirect is one token, and bash writes every target; a quoted `>` is file text.
+test('#4211: every target of a chained redirect resolves; a quoted > stays in the name', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('echo a>b>c', '/r'), w('b', 'c'));
+  assert.deepStrictEqual(fileWriteTargets('echo a>b>>c>|d', '/r'), w('b', 'c', 'd'));
+  assert.deepStrictEqual(fileWriteTargets('cmd 2>/dev/null>x', '/r'), w('x'));
+  assert.deepStrictEqual(fileWriteTargets('echo a>"b>c"', '/r'), w('b>c'));
+  assert.deepStrictEqual(fileWriteTargets("echo a>'b>c'>d", '/r'), w('b>c', 'd'));
+});
+
+// #4211 review finding: a `$VAR` substituted into a later piece must not hide the split, and a
+// whitespace-valued reference makes only its own piece an ambiguous redirect.
+test('#4211: a $VAR in a chained redirect still splits; ambiguity is per piece', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>$WT/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>$WT/a>ok', '/r'), w('/main/a', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets("V='x y'; echo a>b>$V", '/r'), w('b'));
+});
+
+// #4211 f33: a whitespace-free $VAR before the bare `>` of a next-token word still cuts there.
+test('#4211 f33: a $VAR before the > in the word after >& still splits', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('WT=a; echo x>& ok$WT>/main/leak', '/r'), w('oka', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('WT=a; echo x>ok>& ok$WT>/main/leak', '/r'), w('ok', 'oka', '/main/leak'));
+});
+
+// #4211 review finding f6: a later `>&file` after a plain `>` writes the file (csh form); an fd dup
+// writes nothing, and `>>&f` is a syntax error.
+test('#4211: a later >&file piece resolves like the first one; a later fd dup does not', () => {
+  const w = (...names) => names.map((n) => ({ action: 'write', file: path.resolve('/r', n) }));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&/main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>&/main/leak>ok', '/r'), w('/main/leak', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&2', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>&-', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>>&f', '/r'), w('ok'));
+  // f7: the spaced form takes the word from the next token, as the first target does.
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& /main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>& /main/leak>ok', '/r'), w('/main/leak', 'ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& 2', '/r'), w('ok'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>& /main/leak>z', '/r'), w('ok', '/main/leak', 'z'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>& "/main/le>ak"', '/r'), w('/main/le>ak'));
+  // f9: a token ending in a bare plain operator takes the file from the next token.
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok> /main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>> /main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok>| /main/leak', '/r'), w('ok', '/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets('echo x>ok> 2', '/r'), w('ok', '2'));
+  // f12: a whitespace-valued reference after the cut makes only the later piece ambiguous.
+  assert.deepStrictEqual(fileWriteTargets("V='x y'; echo x>& /main/leak>$V", '/r'), w('/main/leak'));
+  assert.deepStrictEqual(fileWriteTargets("V='x y'; echo x>ok>& /main/leak>$V", '/r'), w('ok', '/main/leak'));
+  // f15: a plain (whitespace-free) reference after the cut leaves no ambiguity record.
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>& ok>$WT/leak', '/r'), w('ok', '/main/leak'));
+  // (fileWriteTargets reports a repeated target once, so the second `ok` folds into the first.)
+  assert.deepStrictEqual(fileWriteTargets('WT=/main; echo x>ok>& ok2>$WT/leak', '/r'), w('ok', 'ok2', '/main/leak'));
 });
