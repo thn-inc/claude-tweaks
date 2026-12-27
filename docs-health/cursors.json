@@ -274,5 +274,8 @@
   },
   "doc:decisions/0036-evals-harness-and-benchmark-workflow-deleted": {
     "lastAuditedMs": 1798265473626
+  },
+  "doc:decisions/0037-deferral-routing-is-decided-in-code-with-a-fixed-precedence": {
+    "lastAuditedMs": 1798351874693
   }
 }
