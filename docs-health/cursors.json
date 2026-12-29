@@ -277,5 +277,8 @@
   },
   "doc:decisions/0037-deferral-routing-is-decided-in-code-with-a-fixed-precedence": {
     "lastAuditedMs": 1798351874693
+  },
+  "doc:decisions/0038-a-user-wide-factory-policy-layer-sits-below-repository-policy": {
+    "lastAuditedMs": 1798524784553
   }
 }
