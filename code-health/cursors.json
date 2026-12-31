@@ -338,5 +338,9 @@
   "plugin/bin/lib/accept": {
     "lastSweptMs": 1797908852591,
     "lastHash": "4ec7aab681d0d60630a0e92972d211ce5579a79e"
+  },
+  "plugin/bin/lib/ci-audit": {
+    "lastSweptMs": 1798690149988,
+    "lastHash": "b8fb132e8fc1cf70dc1e9818a84f426979022b04"
   }
 }
